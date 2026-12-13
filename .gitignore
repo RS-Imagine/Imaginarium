@@ -1,0 +1,7 @@
+/target/
+/build/
+/node_modules/
+/.wrangler/
+.env*
+.dev.vars*
+!.dev.vars.example

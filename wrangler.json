@@ -1,11 +1,11 @@
 {
-  "name": "imaginarium-studio-preview",
+  "name": "imaginarium",
   "main": "build/index.js",
   "compatibility_date": "2026-12-08",
   "workers_dev": true,
   "preview_urls": false,
   "vars": {
-    "STUDIO_ORIGIN": "https://imaginarium-studio-preview.rs-imagine.workers.dev"
+    "STUDIO_ORIGIN": "https://your-site.invalid"
   },
   "version_metadata": {
     "binding": "STUDIO_VERSION_METADATA"
@@ -13,7 +13,7 @@
   "r2_buckets": [
     {
       "binding": "STUDIO_BUCKET",
-      "bucket_name": "replace-with-private-bucket",
+      "bucket_name": "imaginarium-private",
       "remote": false
     }
   ],
@@ -55,10 +55,5 @@
       "fallthrough": false
     }
   ],
-  "secrets": {
-    "required": [
-      "IMAGINARIUM_STUDIO_PASSWORD"
-    ]
-  },
   "keep_vars": true
 }

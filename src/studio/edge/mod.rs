@@ -51,7 +51,7 @@ impl Studio {
         let origin = env.var(ORIGIN_BINDING).ok()?.to_string();
         let url = Url::parse(&origin).ok()?;
         if url.origin().ascii_serialization() != origin
-            || !(routes::preview_origin(&origin) || is_local_https(&url))
+            || !(site_origin(&url) || is_local_https(&url))
         {
             return None;
         }
@@ -78,6 +78,26 @@ fn valid_version_id(id: &str) -> bool {
         })
 }
 
+// Trust only the operator's canonical HTTPS origin. Dispatch still checks
+// the exact request origin and validates the source of every POST.
+fn site_origin(url: &Url) -> bool {
+    let Some(host) = url.domain() else {
+        return false;
+    };
+    url.scheme() == "https"
+        && host.len() <= 253
+        && host.contains('.')
+        && !host.ends_with(".invalid")
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 fn is_local_https(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str() == Some("127.0.0.1") && url.port().is_some()
 }
@@ -93,7 +113,10 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     };
     let result = match Studio::configured(&env) {
         Some(studio) => dispatch(&mut request, &studio).await,
-        None => problem(503, "试用 Studio 尚未完成私有配置。"),
+        None => problem(
+            503,
+            "站点尚未就绪，请检查 HTTPS 来源、Studio 登录配置和私有存储绑定。",
+        ),
     };
     let mut response = match result {
         Ok(response) => response,

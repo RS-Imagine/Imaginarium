@@ -1,0 +1,27 @@
+{
+  "name": "imaginarium",
+  "private": true,
+  "scripts": {
+    "build": "sh build-worker.sh",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  },
+  "cloudflare": {
+    "bindings": {
+      "STUDIO_BUCKET": {
+        "description": "为本站创建全新的私有 R2 桶。使用未被占用的小写名称，不要复用已有桶或开启公开访问。"
+      },
+      "STUDIO_ORIGIN": {
+        "description": "填完整的 HTTPS 来源，格式为 https://所选Worker名.你的子域.workers.dev 。使用实际小写域名，结尾不加斜线，不含路径。"
+      },
+      "IMAGINARIUM_STUDIO_USERNAME": {
+        "description": "自设 Studio 登录名，必填，不含空白，最多 64 字节。请保存在密码管理器。"
+      },
+      "IMAGINARIUM_STUDIO_PASSWORD": {
+        "description": "必填。用密码管理器生成并保存独立随机密码，建议 24 位以上，至少 16 个字符、6 种不同字符，最多 256 字节。"
+      }
+    }
+  }
+}

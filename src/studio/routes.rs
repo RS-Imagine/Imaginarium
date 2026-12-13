@@ -1,27 +1,6 @@
 //! The reader and its legacy links share one publication namespace.
 use super::model::{Kind, valid_id};
 
-// Only the configured origin passes dispatch. Do not derive it from Host.
-pub(super) fn preview_origin(origin: &str) -> bool {
-    // The existing Studio preview is a single pinned alternative, not a wildcard.
-    if origin == "https://imaginarium-studio-preview.rs-imagine.workers.dev" {
-        return true;
-    }
-    let Some(label) = origin
-        .strip_prefix("https://imaginarium-reader-preview.")
-        .and_then(|host| host.strip_suffix(".workers.dev"))
-    else {
-        return false;
-    };
-    (1..=63).contains(&label.len())
-        && label != "replace-me"
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
 pub(super) fn valid_slug(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && !valid_id(value)
