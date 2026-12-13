@@ -26,7 +26,6 @@ use super::{
 };
 use repository::{Grant, Repository, SESSION_SECONDS, Save, now_millis};
 
-const ORIGIN_BINDING: &str = "STUDIO_ORIGIN";
 const BUCKET_BINDING: &str = "STUDIO_BUCKET";
 const VERSION_BINDING: &str = "STUDIO_VERSION_METADATA";
 const USERNAME_BINDING: &str = "IMAGINARIUM_STUDIO_USERNAME";
@@ -37,7 +36,7 @@ const COOKIE_FLAGS: &str = "Secure; HttpOnly; SameSite=Strict; Path=/";
 struct Studio {
     origin: String,
     owner: OwnerLogin,
-    version_id: String,
+    session_scope: String,
     data: Repository,
 }
 
@@ -47,14 +46,7 @@ struct VersionMetadata {
 }
 
 impl Studio {
-    fn configured(env: &Env) -> Option<Self> {
-        let origin = env.var(ORIGIN_BINDING).ok()?.to_string();
-        let url = Url::parse(&origin).ok()?;
-        if url.origin().ascii_serialization() != origin
-            || !(site_origin(&url) || is_local_https(&url))
-        {
-            return None;
-        }
+    fn configured(env: &Env, origin: String) -> Option<Self> {
         let metadata = env.object_var::<VersionMetadata>(VERSION_BINDING).ok()?;
         if !valid_version_id(&metadata.id) {
             return None;
@@ -62,9 +54,9 @@ impl Studio {
         let username = Zeroizing::new(env.secret(USERNAME_BINDING).ok()?.to_string());
         let password = Zeroizing::new(env.secret(PASSWORD_BINDING).ok()?.to_string());
         Some(Self {
+            session_scope: format!("{}\0{}", metadata.id, origin),
             origin,
             owner: OwnerLogin::configured(&username, &password)?,
-            version_id: metadata.id,
             data: Repository(env.bucket(BUCKET_BINDING).ok()?),
         })
     }
@@ -78,13 +70,13 @@ fn valid_version_id(id: &str) -> bool {
         })
 }
 
-// Trust only the operator's canonical HTTPS origin. Dispatch still checks
-// the exact request origin and validates the source of every POST.
+// Use the routed request URL only. Never reconstruct it from forwarding headers.
 fn site_origin(url: &Url) -> bool {
     let Some(host) = url.domain() else {
         return false;
     };
     url.scheme() == "https"
+        && url.port().is_none()
         && host.len() <= 253
         && host.contains('.')
         && !host.ends_with(".invalid")
@@ -111,12 +103,17 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     } else {
         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     };
-    let result = match Studio::configured(&env) {
-        Some(studio) => dispatch(&mut request, &studio).await,
-        None => problem(
-            503,
-            "站点尚未就绪，请检查 HTTPS 来源、Studio 登录配置和私有存储绑定。",
-        ),
+    let url = request.url()?;
+    let result = if !url.username().is_empty()
+        || url.password().is_some()
+        || !(site_origin(&url) || is_local_https(&url))
+    {
+        problem(421, "请使用本站的 HTTPS 地址。")
+    } else {
+        match Studio::configured(&env, url.origin().ascii_serialization()) {
+            Some(studio) => dispatch(&mut request, &studio).await,
+            None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
+        }
     };
     let mut response = match result {
         Ok(response) => response,
@@ -175,7 +172,7 @@ async fn dispatch(request: &mut Request, studio: &Studio) -> Result<Response> {
 
     let Some(token_hash) = cookie(request.headers())?
         .as_deref()
-        .and_then(|raw| session_hash(&studio.version_id, raw))
+        .and_then(|raw| session_hash(&studio.session_scope, raw))
     else {
         return unauthorized(read);
     };
@@ -486,7 +483,7 @@ async fn login(request: &mut Request, studio: &Studio, url: &Url) -> Result<Resp
         return login_page(401, Some("账号或密码不正确。"));
     }
     let raw = random_hex::<32>()?;
-    let hash = session_hash(&studio.version_id, &raw).expect("generated token is valid");
+    let hash = session_hash(&studio.session_scope, &raw).expect("generated token is valid");
     let csrf = random_hex::<32>()?;
     studio.data.start_session(&hash, &csrf).await?;
     with_cookie(redirect("/studio/articles")?, &raw, SESSION_SECONDS)

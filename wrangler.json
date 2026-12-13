@@ -4,9 +4,6 @@
   "compatibility_date": "2026-12-08",
   "workers_dev": true,
   "preview_urls": false,
-  "vars": {
-    "STUDIO_ORIGIN": "https://your-site.invalid"
-  },
   "version_metadata": {
     "binding": "STUDIO_VERSION_METADATA"
   },

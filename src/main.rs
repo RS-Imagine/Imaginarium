@@ -6,15 +6,57 @@ mod live_assets;
 
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("deploy-config") => deploy_config(),
         Some("reader-assets") => reader_assets(),
         Some("studio") if env::args().nth(2).as_deref() == Some("build-preview") => {
             live_assets::build()
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "reader-assets | studio build-preview",
+            "reader-assets | studio build-preview | deploy-config",
         )),
     }
+}
+
+// Generate beside the checked-in config so module and asset paths stay relative
+// to the repository root. Preserve the name and bindings chosen at import.
+fn deploy_config() -> io::Result<()> {
+    let domain = env::var_os("IMAGINARIUM_CUSTOM_DOMAIN")
+        .unwrap_or_default()
+        .into_string()
+        .map_err(|_| io::Error::other("IMAGINARIUM_CUSTOM_DOMAIN 必须为 ASCII 域名"))?
+        .to_ascii_lowercase();
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read("wrangler.json")?)?;
+    if config.get("route").is_some() || config.get("routes").is_some() {
+        return Err(io::Error::other("检测到已有路由，请先核对部署配置。"));
+    }
+    config["preview_urls"] = false.into();
+    config["workers_dev"] = domain.is_empty().into();
+    if !domain.is_empty() {
+        let valid = domain.len() <= 253
+            && domain != "workers.dev"
+            && !domain.ends_with(".workers.dev")
+            && domain.rsplit_once('.').is_some_and(|(_, tld)| {
+                tld.len() >= 2
+                    && tld.bytes().all(|b| b.is_ascii_alphabetic())
+                    && !matches!(tld, "invalid" | "localhost" | "local" | "test" | "example")
+            })
+            && domain.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        if !valid {
+            return Err(io::Error::other(
+                "IMAGINARIUM_CUSTOM_DOMAIN 只能填写单个 ASCII 域名，不含协议、通配符、端口或路径。",
+            ));
+        }
+        config["routes"] = serde_json::json!([{"pattern": domain, "custom_domain": true}]);
+    }
+    fs::write("wrangler.deploy.json", serde_json::to_vec_pretty(&config)?)
 }
 
 fn reader_assets() -> io::Result<()> {
