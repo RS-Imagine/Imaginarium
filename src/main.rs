@@ -21,12 +21,29 @@ fn main() -> io::Result<()> {
 // Generate beside the checked-in config so module and asset paths stay relative
 // to the repository root. Preserve the name and bindings chosen at import.
 fn deploy_config() -> io::Result<()> {
-    let domain = env::var_os("IMAGINARIUM_CUSTOM_DOMAIN")
-        .unwrap_or_default()
-        .into_string()
-        .map_err(|_| io::Error::other("IMAGINARIUM_CUSTOM_DOMAIN 必须为 ASCII 域名"))?
-        .to_ascii_lowercase();
+    const DOMAIN_VAR: &str = "IMAGINARIUM_CUSTOM_DOMAIN";
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read("wrangler.json")?)?;
+    let domain = match env::var(DOMAIN_VAR) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => match config
+            .get("vars")
+            .and_then(|vars| vars.get(DOMAIN_VAR))
+        {
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| {
+                    io::Error::other("wrangler.json 中的 IMAGINARIUM_CUSTOM_DOMAIN 必须是字符串。")
+                })?
+                .to_owned(),
+            None => String::new(),
+        },
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(io::Error::other(
+                "IMAGINARIUM_CUSTOM_DOMAIN 必须为 ASCII 域名",
+            ));
+        }
+    }
+    .to_ascii_lowercase();
     if config.get("route").is_some() || config.get("routes").is_some() {
         return Err(io::Error::other("检测到已有路由，请先核对部署配置。"));
     }
