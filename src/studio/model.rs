@@ -1,0 +1,310 @@
+use serde::{Deserialize, Serialize};
+
+pub(super) use crate::studio_identifiers::valid_id;
+
+pub(super) const MARKDOWN_LIMIT: usize = if cfg!(target_arch = "wasm32") {
+    8 * 1024
+} else {
+    128 * 1024
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Article,
+    Short,
+}
+
+impl Kind {
+    pub(super) fn from_segment(segment: &str) -> Option<Self> {
+        match segment {
+            "articles" => Some(Self::Article),
+            "shorts" => Some(Self::Short),
+            _ => None,
+        }
+    }
+
+    pub(super) fn segment(self) -> &'static str {
+        match self {
+            Self::Article => "articles",
+            Self::Short => "shorts",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Article => "文章",
+            Self::Short => "短记",
+        }
+    }
+
+    pub(super) fn display_title(self, title: &str) -> &str {
+        if self == Self::Short && title.trim().is_empty() {
+            "无标题短记"
+        } else {
+            title
+        }
+    }
+
+    pub(super) fn list_url(self) -> String {
+        format!("/studio/{}", self.segment())
+    }
+
+    pub(super) fn new_url(self) -> String {
+        format!("{}/new", self.list_url())
+    }
+
+    pub(super) fn edit_url(self, id: &str) -> String {
+        format!("{}/{id}/edit", self.list_url())
+    }
+
+    pub(super) fn preview_url(self, id: &str) -> String {
+        format!("{}/{id}/preview", self.list_url())
+    }
+
+    pub(super) fn publication_url(self, id: &str) -> String {
+        format!("{}/{id}/publication", self.list_url())
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PublicationFilter {
+    #[default]
+    All,
+    Published,
+    Draft,
+}
+
+impl PublicationFilter {
+    pub(super) const OPTIONS: [Self; 3] = [Self::All, Self::Published, Self::Draft];
+
+    pub(super) fn value(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Published => "published",
+            Self::Draft => "draft",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Published => "已发布",
+            Self::Draft => "草稿",
+        }
+    }
+
+    pub(super) fn matches(self, published: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Published => published,
+            Self::Draft => !published,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ArticleFilter<'a> {
+    pub(super) keyword: &'a str,
+    pub(super) publication: PublicationFilter,
+}
+
+impl<'a> ArticleFilter<'a> {
+    pub(super) fn new(kind: Kind, keyword: &'a str, publication: &str) -> Self {
+        if kind == Kind::Short {
+            return Self::default();
+        }
+        Self {
+            keyword: keyword.trim(),
+            publication: match publication {
+                "published" => PublicationFilter::Published,
+                "draft" => PublicationFilter::Draft,
+                _ => PublicationFilter::All,
+            },
+        }
+    }
+
+    pub(super) fn active(self) -> bool {
+        !self.keyword.is_empty() || self.publication != PublicationFilter::All
+    }
+}
+
+pub(super) fn matches_article_keyword(title: &str, summary: &str, needle: &str) -> bool {
+    format!("{title} {summary}").to_lowercase().contains(needle)
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+pub(super) struct Fields {
+    pub(super) title: String,
+    pub(super) summary: String,
+    pub(super) authors: String,
+    pub(super) markdown: String,
+}
+
+impl Fields {
+    pub(super) fn normalize(&mut self, kind: Kind) {
+        self.title = self.title.trim().to_owned();
+        self.summary = if kind == Kind::Article {
+            self.summary.trim().to_owned()
+        } else {
+            String::new()
+        };
+        self.authors = self.authors.trim().to_owned();
+        self.markdown = self.markdown.replace("\r\n", "\n");
+    }
+
+    pub(super) fn validate(&self, kind: Kind) -> Result<(), &'static str> {
+        if kind == Kind::Article && self.title.is_empty() {
+            return Err("请填写文章标题。");
+        }
+        if self.title.chars().count() > 160 {
+            return Err("标题最多 160 个字符。");
+        }
+        if self.summary.chars().count() > 500 {
+            return Err("摘要最多 500 个字符。");
+        }
+        if self.authors.chars().count() > 200 {
+            return Err("署名最多 200 个字符。");
+        }
+        if self.markdown.len() > MARKDOWN_LIMIT {
+            return Err(if cfg!(target_arch = "wasm32") {
+                "正文超过线上试用的 8 KiB 上限，请缩短后重试。"
+            } else {
+                "正文超过 128 KiB，请缩短后重试。"
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn display_title(&self, kind: Kind) -> &str {
+        kind.display_title(&self.title)
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+pub(super) struct Draft {
+    pub(super) id: String,
+    pub(super) revision: u64,
+    pub(super) updated_at: i64,
+    pub(super) fields: Fields,
+}
+
+pub(super) struct DraftListRow {
+    pub(super) draft: Draft,
+    pub(super) publication: PublicationStatus,
+}
+
+pub(super) enum PublicationStatus {
+    Draft,
+    #[cfg(target_arch = "wasm32")]
+    Published,
+    #[cfg(target_arch = "wasm32")]
+    Changed,
+    #[cfg(target_arch = "wasm32")]
+    Unknown,
+}
+
+impl PublicationStatus {
+    pub(super) fn badge(&self, kind: Kind) -> (&'static str, &'static str) {
+        match self {
+            Self::Draft => ("draft", "草稿"),
+            #[cfg(target_arch = "wasm32")]
+            Self::Published if kind == Kind::Short => ("published", "已发布 · 原稿保留"),
+            #[cfg(target_arch = "wasm32")]
+            Self::Published => ("published", "已发布"),
+            #[cfg(target_arch = "wasm32")]
+            Self::Changed => ("changed", "已发布 · 有未发布修改"),
+            #[cfg(target_arch = "wasm32")]
+            Self::Unknown => ("unknown", "状态待确认"),
+        }
+    }
+}
+
+/// Only the current section can supply a path. Query values are decoded once
+/// and serialized from the list allowlist, never copied from a return URL.
+#[derive(Clone, PartialEq)]
+pub(super) struct ListContext {
+    pub(super) kind: Kind,
+    query: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ListQuery {
+    q: Option<String>,
+    filter: Option<String>,
+    cursor: Option<String>,
+    #[serde(rename = "saved")]
+    _saved: Option<u64>,
+}
+
+impl ListContext {
+    pub(super) fn parse(kind: Kind, raw: Option<&str>) -> Self {
+        let mut context = Self {
+            kind,
+            query: String::new(),
+        };
+        let Ok(params) = serde_urlencoded::from_str::<ListQuery>(raw.unwrap_or_default()) else {
+            return context;
+        };
+        let keyword = params.q.as_deref().unwrap_or_default();
+        let status = params.filter.as_deref().unwrap_or("all");
+        if keyword.len() > 1024
+            || keyword.contains('\u{fffd}')
+            || keyword.chars().any(char::is_control)
+            || !matches!(status, "all" | "draft" | "published")
+            || (kind == Kind::Short && (params.q.is_some() || params.filter.is_some()))
+        {
+            return context;
+        }
+        let keyword = keyword.trim();
+        let mut fields = Vec::new();
+        if !keyword.is_empty() {
+            fields.push(("q", keyword));
+        }
+        if status != "all" {
+            fields.push(("filter", status));
+        }
+        if let Some(cursor) = params.cursor.as_deref() {
+            if cursor.is_empty()
+                || cursor.len() > 1024
+                || cursor.starts_with("//")
+                || !cursor
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_./+=~".contains(&c))
+            {
+                return context;
+            }
+            fields.push(("cursor", cursor));
+        }
+        context.query = serde_urlencoded::to_string(fields).unwrap_or_default();
+        context
+    }
+
+    fn attach(&self, mut path: String) -> String {
+        if !self.query.is_empty() {
+            path.push('?');
+            path.push_str(&self.query);
+        }
+        path
+    }
+
+    pub(super) fn list_url(&self) -> String {
+        self.attach(self.kind.list_url())
+    }
+    pub(super) fn new_url(&self) -> String {
+        self.attach(self.kind.new_url())
+    }
+    pub(super) fn edit_url(&self, id: &str) -> String {
+        self.attach(self.kind.edit_url(id))
+    }
+    pub(super) fn preview_url(&self, id: &str) -> String {
+        self.attach(self.kind.preview_url(id))
+    }
+    pub(super) fn publication_url(&self, id: &str) -> String {
+        self.attach(self.kind.publication_url(id))
+    }
+    pub(super) fn saved_url(&self, id: &str, revision: u64) -> String {
+        let sep = if self.query.is_empty() { '?' } else { '&' };
+        format!("{}{sep}saved={revision}", self.edit_url(id))
+    }
+}

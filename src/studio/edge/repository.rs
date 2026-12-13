@@ -1,0 +1,409 @@
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use subtle::ConstantTimeEq;
+use worker::{Bucket, Conditional, Date, Error, Include, Object, Result};
+
+use super::super::model::{Draft, Fields, Kind, MARKDOWN_LIMIT, valid_id};
+use super::random_hex;
+
+const PREFIX: &str = "studio/v1";
+const SESSION: &str = "studio/v1/control/session.json";
+const PAGE_SIZE: u32 = 20;
+const RECORD_LIMIT: u64 = 16 * 1024;
+pub(super) const SESSION_SECONDS: u64 = 8 * 3600;
+
+pub(super) struct Repository(pub(super) Bucket);
+
+pub(super) struct Grant {
+    pub(super) csrf: String,
+    etag: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    token_hash: String,
+    csrf: String,
+    expires_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LoginAttempts {
+    minute: u64,
+    in_minute: u8,
+    day: u64,
+    in_day: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct DraftHeader {
+    pub(super) revision: u64,
+    pub(super) updated_at: i64,
+    body_id: String,
+    pub(super) title: String,
+    pub(super) summary: String,
+    authors: String,
+}
+
+pub(super) enum Save {
+    Saved(u64),
+    Revoked,
+    Conflict,
+    Missing,
+}
+
+pub(super) fn now_millis() -> u64 {
+    Date::now().as_millis()
+}
+
+impl Repository {
+    /// Reserve one attempt before verifying credentials, or return the delay for a retry.
+    pub(super) async fn reserve_login_attempt(&self, bucket: u8) -> Result<Option<u64>> {
+        let key = format!("{PREFIX}/control/login/{bucket:02}.json");
+        for _ in 0..3 {
+            let current = self.record::<LoginAttempts>(&key).await?;
+            let seconds = now_millis() / 1000;
+            let minute = seconds / 60;
+            let day = seconds / 86_400;
+            let (condition, mut attempts) = match current {
+                Some((etag, data)) => (matching(etag), data),
+                None => (
+                    absent(),
+                    LoginAttempts {
+                        minute,
+                        in_minute: 0,
+                        day,
+                        in_day: 0,
+                    },
+                ),
+            };
+            if attempts.day < day {
+                attempts.day = day;
+                attempts.in_day = 0;
+            }
+            if attempts.minute < minute {
+                attempts.minute = minute;
+                attempts.in_minute = 0;
+            }
+            if attempts.in_day >= 36 {
+                return Ok(Some(86_400 - seconds % 86_400));
+            }
+            if attempts.in_minute >= 6 {
+                return Ok(Some(60 - seconds % 60));
+            }
+            attempts.in_day += 1;
+            attempts.in_minute += 1;
+            if self
+                .0
+                .put(&key, encode(&attempts)?)
+                .only_if(condition)
+                .execute()
+                .await?
+                .is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(1))
+    }
+
+    pub(super) async fn start_session(&self, token_hash: &str, csrf: &str) -> Result<()> {
+        let session = Session {
+            token_hash: token_hash.to_owned(),
+            csrf: csrf.to_owned(),
+            expires_at: now_millis() / 1000 + SESSION_SECONDS,
+        };
+        self.0.put(SESSION, encode(&session)?).execute().await?;
+        Ok(())
+    }
+
+    pub(super) async fn session(&self, token_hash: &str) -> Result<Option<Grant>> {
+        let Some((etag, Some(session))) = self.record::<Option<Session>>(SESSION).await? else {
+            return Ok(None);
+        };
+        if session.expires_at <= now_millis() / 1000
+            || !bool::from(session.token_hash.as_bytes().ct_eq(token_hash.as_bytes()))
+        {
+            return Ok(None);
+        }
+        Ok(Some(Grant {
+            csrf: session.csrf,
+            etag,
+        }))
+    }
+
+    pub(super) async fn logout(&self, grant: &Grant) -> Result<()> {
+        // A login that replaced this session in the meantime keeps its own cookie valid.
+        self.0
+            .put(SESSION, "null".to_owned())
+            .only_if(matching(grant.etag.clone()))
+            .execute()
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn list(
+        &self,
+        kind: Kind,
+        cursor: Option<String>,
+    ) -> Result<(Vec<Draft>, Option<String>)> {
+        let prefix = draft_prefix(kind);
+        let mut list = self
+            .0
+            .list()
+            .prefix(&prefix)
+            .include(vec![Include::CustomMetadata])
+            .limit(PAGE_SIZE);
+        if let Some(cursor) = cursor {
+            list = list.cursor(cursor);
+        }
+        let page = list.execute().await?;
+        let next = if page.truncated() {
+            Some(
+                page.cursor()
+                    .filter(|cursor| !cursor.is_empty())
+                    .ok_or_else(invalid_object)?,
+            )
+        } else {
+            None
+        };
+        let mut drafts = Vec::new();
+        for object in page.objects() {
+            let key = object.key();
+            let Some(id) = key.strip_prefix(&prefix).filter(|id| valid_id(id)) else {
+                continue;
+            };
+            let mut metadata = object.custom_metadata()?;
+            drafts.push(Draft {
+                id: id.to_owned(),
+                revision: 0,
+                updated_at: metadata
+                    .get("updated")
+                    .and_then(|value| value.parse().ok())
+                    .ok_or_else(invalid_object)?,
+                fields: Fields {
+                    title: metadata.remove("title").unwrap_or_default(),
+                    summary: metadata.remove("summary").unwrap_or_default(),
+                    ..Fields::default()
+                },
+            });
+        }
+        Ok((drafts, next))
+    }
+
+    pub(super) async fn get(&self, kind: Kind, id: &str) -> Result<Option<Draft>> {
+        if !valid_id(id) {
+            return Ok(None);
+        }
+        let key = format!("{}{id}", draft_prefix(kind));
+        // A competing save may retire the body between these reads. Re-read the pointer once.
+        for _ in 0..2 {
+            let Some((_, header)) = self.record::<DraftHeader>(&key).await? else {
+                return Ok(None);
+            };
+            let Some(markdown) = self.markdown(kind, id, &header).await? else {
+                continue;
+            };
+            return Ok(Some(Draft {
+                id: id.to_owned(),
+                revision: header.revision,
+                updated_at: header.updated_at,
+                fields: Fields {
+                    title: header.title,
+                    summary: header.summary,
+                    authors: header.authors,
+                    markdown,
+                },
+            }));
+        }
+        Err(invalid_object())
+    }
+
+    pub(super) async fn draft_header(&self, kind: Kind, id: &str) -> Result<Option<DraftHeader>> {
+        let key = format!("{}{id}", draft_prefix(kind));
+        Ok(self
+            .record::<DraftHeader>(&key)
+            .await?
+            .map(|(_, header)| header))
+    }
+
+    pub(super) async fn revision(&self, kind: Kind, id: &str) -> Result<Option<u64>> {
+        Ok(self
+            .draft_header(kind, id)
+            .await?
+            .map(|header| header.revision))
+    }
+
+    pub(super) async fn save(
+        &self,
+        kind: Kind,
+        id: &str,
+        revision: Option<u64>,
+        fields: &Fields,
+        token_hash: &str,
+    ) -> Result<Save> {
+        let key = format!("{}{id}", draft_prefix(kind));
+        let current = self.record::<DraftHeader>(&key).await?;
+        let (condition, previous_body) = match (revision, current) {
+            (Some(revision), Some((etag, current))) if revision == current.revision => {
+                (matching(etag), Some(body_key(kind, id, &current.body_id)?))
+            }
+            (Some(_), Some(_)) => return Ok(Save::Conflict),
+            (Some(_), None) => return Ok(Save::Missing),
+            (None, Some(_)) => return self.check_create_retry(kind, id, fields).await,
+            (None, None) => (absent(), None),
+        };
+        let header = DraftHeader {
+            revision: revision.unwrap_or(0) + 1,
+            updated_at: now_millis() as i64,
+            body_id: random_hex::<16>()?,
+            title: fields.title.clone(),
+            summary: fields.summary.clone(),
+            authors: fields.authors.clone(),
+        };
+        let content = body_key(kind, id, &header.body_id)?;
+        let encoded = encode(&header)?;
+        let summary: String = fields.summary.chars().take(144).collect();
+        if self
+            .0
+            .put(&content, fields.markdown.as_bytes().to_vec())
+            .only_if(absent())
+            .execute()
+            .await?
+            .is_none()
+        {
+            return Err(invalid_object());
+        }
+        // Recheck after staging content. R2 cannot transact across the session and draft keys.
+        if self.session(token_hash).await?.is_none() {
+            let _ = self.0.delete(&content).await;
+            return Ok(Save::Revoked);
+        }
+        // In case of an ambiguous transport failure retain the staged body: it may be referenced.
+        if self
+            .0
+            .put(&key, encoded)
+            .custom_metadata([
+                ("title".to_owned(), fields.title.clone()),
+                ("summary".to_owned(), summary),
+                ("updated".to_owned(), header.updated_at.to_string()),
+            ])
+            .only_if(condition)
+            .execute()
+            .await?
+            .is_none()
+        {
+            let _ = self.0.delete(&content).await;
+            return if revision.is_some() {
+                Ok(Save::Conflict)
+            } else {
+                self.check_create_retry(kind, id, fields).await
+            };
+        }
+        if let Some(previous) = previous_body {
+            let _ = self.0.delete(previous).await;
+        }
+        Ok(Save::Saved(header.revision))
+    }
+
+    async fn check_create_retry(&self, kind: Kind, id: &str, fields: &Fields) -> Result<Save> {
+        match self.get(kind, id).await? {
+            Some(draft) if &draft.fields == fields => Ok(Save::Saved(draft.revision)),
+            _ => Ok(Save::Conflict),
+        }
+    }
+
+    async fn markdown(&self, kind: Kind, id: &str, header: &DraftHeader) -> Result<Option<String>> {
+        let Some(object) = self
+            .0
+            .get(body_key(kind, id, &header.body_id)?)
+            .execute()
+            .await?
+        else {
+            return Ok(None);
+        };
+        if object.size() > MARKDOWN_LIMIT as u64 {
+            return Err(invalid_object());
+        }
+        body(&object)?.text().await.map(Some)
+    }
+
+    pub(super) async fn record<T: DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<(String, T)>> {
+        self.record_at_most(key, RECORD_LIMIT).await
+    }
+
+    pub(super) async fn record_at_most<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        limit: u64,
+    ) -> Result<Option<(String, T)>> {
+        let Some(object) = self.0.get(key).execute().await? else {
+            return Ok(None);
+        };
+        if object.size() > limit {
+            return Err(invalid_object());
+        }
+        let bytes = body(&object)?.bytes().await?;
+        let record = serde_json::from_slice(&bytes).map_err(|_| invalid_object())?;
+        Ok(Some((object.etag(), record)))
+    }
+
+    pub(super) async fn put_image(&self, id: &str, bytes: Vec<u8>) -> Result<()> {
+        self.0
+            .put(image_key(id), bytes)
+            .only_if(absent())
+            .execute()
+            .await?
+            .ok_or_else(invalid_object)?;
+        Ok(())
+    }
+
+    pub(super) async fn image(&self, id: &str) -> Result<Option<Object>> {
+        self.0.get(image_key(id)).execute().await
+    }
+}
+
+pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    serde_json::to_vec(value).map_err(|_| invalid_object())
+}
+
+fn draft_prefix(kind: Kind) -> String {
+    format!("{PREFIX}/drafts/{}/", kind.segment())
+}
+
+fn body_key(kind: Kind, id: &str, version: &str) -> Result<String> {
+    if !valid_id(version) {
+        return Err(invalid_object());
+    }
+    Ok(format!(
+        "{PREFIX}/bodies/{}/{id}/{version}.md",
+        kind.segment()
+    ))
+}
+
+fn image_key(id: &str) -> String {
+    format!("{PREFIX}/media/{id}.png")
+}
+
+fn body(object: &Object) -> Result<worker::ObjectBody<'_>> {
+    object.body().ok_or_else(invalid_object)
+}
+
+pub(super) fn matching(etag: String) -> Conditional {
+    Conditional {
+        etag_matches: Some(etag),
+        ..Conditional::default()
+    }
+}
+
+pub(super) fn absent() -> Conditional {
+    Conditional {
+        etag_does_not_match: Some("*".to_owned()),
+        ..Conditional::default()
+    }
+}
+
+pub(super) fn invalid_object() -> Error {
+    Error::RustError("unexpected Studio R2 object".to_owned())
+}

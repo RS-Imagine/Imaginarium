@@ -1,0 +1,64 @@
+{
+  "name": "imaginarium-studio-preview",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-08",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "STUDIO_ORIGIN": "https://imaginarium-studio-preview.rs-imagine.workers.dev"
+  },
+  "version_metadata": {
+    "binding": "STUDIO_VERSION_METADATA"
+  },
+  "r2_buckets": [
+    {
+      "binding": "STUDIO_BUCKET",
+      "bucket_name": "replace-with-private-bucket",
+      "remote": false
+    }
+  ],
+  "assets": {
+    "directory": "./target/reader-assets",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/",
+      "/index.html",
+      "/feed.xml",
+      "/sitemap.xml",
+      "/robots.txt",
+      "/search",
+      "/search/",
+      "/about",
+      "/about/*",
+      "/studio",
+      "/studio/*",
+      "/articles",
+      "/articles/*",
+      "/shorts",
+      "/shorts/*",
+      "/published",
+      "/published/*",
+      "/posts",
+      "/posts/*"
+    ],
+    "binding": "ASSETS"
+  },
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "rules": [
+    {
+      "type": "CompiledWasm",
+      "globs": [
+        "**/*.wasm"
+      ],
+      "fallthrough": false
+    }
+  ],
+  "secrets": {
+    "required": [
+      "IMAGINARIUM_STUDIO_PASSWORD"
+    ]
+  },
+  "keep_vars": true
+}

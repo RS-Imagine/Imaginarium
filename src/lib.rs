@@ -1,0 +1,19 @@
+pub mod content;
+#[cfg(target_arch = "wasm32")]
+pub mod markdown;
+#[cfg(not(all(target_arch = "wasm32", feature = "studio-live-client")))]
+pub mod notes;
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub mod shorts_ui;
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub mod studio;
+#[cfg(target_arch = "wasm32")]
+#[path = "studio/identifiers.rs"]
+mod studio_identifiers;
+#[cfg(all(target_arch = "wasm32", feature = "studio-live-client"))]
+#[path = "studio/live_client.rs"]
+mod studio_live_client;
+#[cfg(not(all(target_arch = "wasm32", feature = "studio-live-client")))]
+pub mod theme;
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub mod ui;
