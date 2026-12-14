@@ -12,18 +12,30 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["studio-worker"]
-studio-worker = ["dep:worker"]
-studio-live-client = ["dep:wasm-bindgen", "dep:web-sys"]
+studio-worker = ["dep:worker", "dep:png", "dep:zip", "dep:toml"]
+studio-live-client = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+png = "0.18.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png = "0.18.1"
+pulldown-cmark = { version = "0.13", default-features = false }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+toml = "0.8"
+zip = { version = "2.6", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dioxus = { version = "0.7", default-features = false, features = ["macro", "html", "signals", "hooks"] }
 dioxus-ssr = "0.7"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 http = "1"
+blake3 = { version = "1", features = ["pure"] }
 serde = { version = "1", features = ["derive"] }
 serde_urlencoded = "0.7"
 subtle = "2"
@@ -33,8 +45,12 @@ futures-util = "0.3"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 sha2 = "0.10"
 worker = { version = "0.9", optional = true }
+png = { version = "0.18.1", optional = true }
+toml = { version = "0.8", optional = true }
+zip = { version = "2.6", default-features = false, optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "Node", "NodeList", "Window"] }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "Node", "NodeList", "Window", "Url", "UrlSearchParams", "DomParser", "SupportedType", "Request", "RequestInit", "RequestCredentials", "RequestMode", "Response", "Headers", "HtmlFormElement", "FormData", "SubmitEvent", "MouseEvent", "Location", "AbortController", "AbortSignal", "BeforeUnloadEvent", "HtmlDialogElement", "KeyboardEvent"] }
 
 # Keep size-oriented browser settings away from the Worker and Studio builds.
 [profile.reader-shell]

@@ -10,9 +10,6 @@
   },
   "cloudflare": {
     "bindings": {
-      "IMAGINARIUM_CUSTOM_DOMAIN": {
-        "description": "可选。首次部署可留空，使用 workers.dev。绑定自定义域时推荐在 Settings → Build → Build variables and secrets 设置同名构建变量，再运行 npm run deploy。仅在运行时设置此字段不会绑定域名。"
-      },
       "STUDIO_BUCKET": {
         "description": "为本站创建全新的私有 R2 桶。使用未被占用的小写名称，不要复用已有桶或开启公开访问。"
       },

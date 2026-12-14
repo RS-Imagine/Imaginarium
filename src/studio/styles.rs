@@ -946,10 +946,87 @@ fn controls(css: &mut String) {
         ".studio-media-reference",
         &[("overflow-wrap", "anywhere")],
     );
+    rule(
+        css,
+        ".studio-media-grid",
+        &[
+            ("display", "grid"),
+            (
+                "grid-template-columns",
+                "repeat(auto-fit,minmax(min(100%,13rem),1fr))",
+            ),
+            ("gap", ".75rem"),
+            ("margin", "0"),
+            ("padding", "0"),
+            ("list-style", "none"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-media-card",
+        &[
+            ("display", "grid"),
+            ("gap", ".375rem"),
+            ("align-content", "start"),
+            ("min-width", "0"),
+            ("padding", ".75rem"),
+            ("border-radius", ".875rem"),
+            ("overflow-wrap", "anywhere"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-media-card img",
+        &[
+            ("display", "block"),
+            ("width", "100%"),
+            ("height", "8rem"),
+            ("object-fit", "contain"),
+            ("background", "var(--paper)"),
+            ("border-radius", ".625rem"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-workspace-status",
+        &[
+            ("position", "absolute"),
+            ("width", "1px"),
+            ("height", "1px"),
+            ("overflow", "hidden"),
+            ("clip-path", "inset(50%)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-image-dialog",
+        &[
+            ("width", "min(92vw,50rem)"),
+            ("max-height", "90vh"),
+            ("color", "var(--ink)"),
+            ("padding", "1rem"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-image-dialog::backdrop",
+        &[("background", "rgba(24,18,14,.50)")],
+    );
+    rule(
+        css,
+        ".studio-image-dialog img",
+        &[
+            ("display", "block"),
+            ("max-width", "100%"),
+            ("max-height", "75vh"),
+            ("margin", ".75rem auto 0"),
+            ("object-fit", "contain"),
+        ],
+    );
     rule(css, ".studio label", &[("font-weight", "600")]);
     rule(
         css,
-        ".studio :is(input:not([type=hidden]), textarea)",
+        ".studio :is(input:not([type=hidden]), textarea, select)",
         &[
             ("width", "100%"),
             ("min-width", "0"),
@@ -1373,7 +1450,10 @@ fn content(css: &mut String) {
         css,
         ".studio-preview-heading h2",
         &[
-            ("font-family", "'Noto Serif CJK SC', 'Songti SC', serif"),
+            (
+                "font-family",
+                "var(--reading-override, 'Noto Serif CJK SC', 'Songti SC', serif)",
+            ),
             ("font-size", "clamp(1.375rem, 3.5vw, 2rem)"),
         ],
     );

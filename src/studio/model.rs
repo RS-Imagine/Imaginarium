@@ -1,3 +1,4 @@
+use super::dates::Dates;
 use serde::{Deserialize, Serialize};
 
 pub(super) use crate::studio_identifiers::valid_id;
@@ -128,15 +129,26 @@ impl<'a> ArticleFilter<'a> {
     }
 }
 
-pub(super) fn matches_article_keyword(title: &str, summary: &str, needle: &str) -> bool {
-    format!("{title} {summary}").to_lowercase().contains(needle)
+pub(super) fn matches_article_keyword(
+    title: &str,
+    summary: &str,
+    slug: &str,
+    needle: &str,
+) -> bool {
+    format!("{title} {summary} {slug}")
+        .to_lowercase()
+        .contains(needle)
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 pub(super) struct Fields {
+    #[serde(flatten)]
+    pub(super) dates: Dates,
     pub(super) title: String,
     pub(super) summary: String,
     pub(super) authors: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) author_names: Option<Vec<String>>,
     pub(super) markdown: String,
 }
 
@@ -152,7 +164,31 @@ impl Fields {
         self.markdown = self.markdown.replace("\r\n", "\n");
     }
 
+    pub(super) fn byline(&self) -> Vec<&str> {
+        match self.author_names.as_deref() {
+            Some(names) => names.iter().map(String::as_str).collect(),
+            None if !self.authors.trim().is_empty() => vec![self.authors.trim()],
+            None => Vec::new(),
+        }
+    }
+
+    pub(super) fn author_input(&self) -> String {
+        self.byline().join("\n")
+    }
+
+    pub(super) fn author_names(input: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for line in input.lines() {
+            let name = line.trim();
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
     pub(super) fn validate(&self, kind: Kind) -> Result<(), &'static str> {
+        self.dates.resolve(kind == Kind::Short, 0, 0)?;
         if kind == Kind::Article && self.title.is_empty() {
             return Err("请填写文章标题。");
         }
@@ -164,6 +200,17 @@ impl Fields {
         }
         if self.authors.chars().count() > 200 {
             return Err("署名最多 200 个字符。");
+        }
+        if let Some(names) = &self.author_names {
+            if names
+                .iter()
+                .any(|name| name.encode_utf16().count() > 80 || name.chars().any(char::is_control))
+            {
+                return Err("每位作者最多 80 个字符，不能含控制字符。");
+            }
+            if serde_json::to_vec(names).map_or(true, |encoded| encoded.len() > 600) {
+                return Err("署名名单过长，请减少署名或缩短姓名。");
+            }
         }
         if self.markdown.len() > MARKDOWN_LIMIT {
             return Err(if cfg!(target_arch = "wasm32") {

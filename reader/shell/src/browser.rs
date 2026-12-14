@@ -22,11 +22,11 @@ struct Shell {
     loading: RefCell<Option<AbortController>>,
 }
 
-fn required<T>(value: Option<T>) -> Result<T> {
+pub(super) fn required<T>(value: Option<T>) -> Result<T> {
     value.ok_or(JsValue::UNDEFINED)
 }
 
-fn target(event: &Event, selector: &str) -> Option<Element> {
+pub(super) fn target(event: &Event, selector: &str) -> Option<Element> {
     event
         .target()?
         .dyn_into::<Element>()
@@ -36,17 +36,48 @@ fn target(event: &Event, selector: &str) -> Option<Element> {
 }
 
 // A listener has document lifetime. JS owns the closure after registration.
-fn listen(target: &EventTarget, name: &str, f: impl FnMut(Event) + 'static) -> Result<()> {
+pub(super) fn listen(
+    target: &EventTarget,
+    name: &str,
+    f: impl FnMut(Event) + 'static,
+) -> Result<()> {
     let callback = Closure::wrap(Box::new(f) as Box<dyn FnMut(Event)>);
     target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
     callback.forget();
     Ok(())
 }
 
+fn jump_to_legacy_short(window: &Window) -> Result<bool> {
+    let location = window.location();
+    if let Some(href) = super::legacy_note_href(&location.pathname()?, &location.hash()?) {
+        location.replace(&href)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 #[wasm_bindgen(start)]
 pub fn start() -> Result<()> {
     let window = required(web_sys::window())?;
     let document = required(window.document())?;
+    if document
+        .query_selector("body[data-cloudink-shell]")?
+        .is_some()
+    {
+        // CloudInk still owns its original short-note anchors. The native
+        // root adapter's legacy-permalink rewrite must never run here.
+        return super::cloudink::start(window, document);
+    }
+    if jump_to_legacy_short(&window)? {
+        return Ok(());
+    }
+    let legacy_window = window.clone();
+    listen(&window, "hashchange", move |_| {
+        let _ = jump_to_legacy_short(&legacy_window);
+    })?;
+    if window.location().pathname()? != "/" {
+        return Ok(());
+    }
     let status = required(document.get_element_by_id("view-status"))?;
     let nav = required(document.query_selector(".primary-nav")?)?;
     let mut links = Vec::new();

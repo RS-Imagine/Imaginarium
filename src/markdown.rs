@@ -22,14 +22,24 @@ pub fn render(source: &str, heading_prefix: &str) -> Markdown {
         None,
         true,
         cfg!(target_arch = "wasm32"),
+        None,
+        false,
     )
     .expect("draft Markdown renders without publication checks")
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "studio-live-client"))]
 pub(crate) fn render_live(source: &str, private_media: bool) -> Markdown {
-    render_markdown(source, "studio-live-", None, false, private_media)
-        .expect("live Markdown renders without publication checks")
+    render_markdown(
+        source,
+        "studio-live-",
+        None,
+        false,
+        private_media,
+        None,
+        false,
+    )
+    .expect("live Markdown renders without publication checks")
 }
 
 #[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
@@ -37,7 +47,51 @@ pub(crate) fn render_public(
     source: &str,
     private_link: &dyn Fn(&str) -> bool,
 ) -> Result<Markdown, &'static str> {
-    render_markdown(source, "", Some(private_link), true, false)
+    render_markdown(source, "", Some(private_link), true, false, None, false)
+}
+
+/// Render a read-only rehearsal without any image or raw HTML network loads.
+/// Publication validation is unchanged for native readers.
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub(crate) fn render_public_without_images(
+    source: &str,
+    private_link: &dyn Fn(&str) -> bool,
+) -> Result<Markdown, &'static str> {
+    render_markdown(source, "", Some(private_link), true, false, None, true)
+}
+
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub(crate) fn render_public_rehearsal_media(
+    source: &str,
+    private_link: &dyn Fn(&str) -> bool,
+    image_url: &mut dyn FnMut(&str) -> Option<String>,
+) -> Result<Markdown, &'static str> {
+    render_markdown(
+        source,
+        "",
+        Some(private_link),
+        true,
+        false,
+        Some(image_url),
+        true,
+    )
+}
+
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub(crate) fn render_public_media(
+    source: &str,
+    private_link: &dyn Fn(&str) -> bool,
+    image_url: &mut dyn FnMut(&str) -> Option<String>,
+) -> Result<Markdown, &'static str> {
+    render_markdown(
+        source,
+        "",
+        Some(private_link),
+        true,
+        false,
+        Some(image_url),
+        false,
+    )
 }
 
 fn render_markdown(
@@ -46,6 +100,8 @@ fn render_markdown(
     publication: Option<&dyn Fn(&str) -> bool>,
     linkify: bool,
     private_media: bool,
+    mut image_url: Option<&mut dyn FnMut(&str) -> Option<String>>,
+    without_images: bool,
 ) -> Result<Markdown, &'static str> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_HEADING_ATTRIBUTES;
@@ -62,6 +118,11 @@ fn render_markdown(
 
     while let Some(event) = input.next() {
         match event {
+            Event::Html(raw) | Event::InlineHtml(raw) if without_images => {
+                // Retain the source text, not markup. Even malformed tags
+                // cannot fall through to the HTML-writing event.
+                output.push(Event::Text(raw));
+            }
             Event::Html(_) | Event::InlineHtml(_) => {
                 if publication.is_some() {
                     return Err("公开发布暂不支持原始 HTML，请改用 Markdown。");
@@ -122,10 +183,11 @@ fn render_markdown(
                 }
             }
             Event::Start(Tag::Link { ref dest_url, .. }) => {
-                if publication.is_some_and(|private_link| private_link(dest_url)) {
+                let private = publication.is_some_and(|private_link| private_link(dest_url));
+                if private && !without_images {
                     return Err("正文包含私有 Studio 链接，请移除后再发布。");
                 }
-                let keep = linkify && safe_link(dest_url);
+                let keep = !private && linkify && safe_link(dest_url);
                 links.push(keep);
                 if keep {
                     output.push(event);
@@ -136,14 +198,40 @@ fn render_markdown(
                     output.push(event);
                 }
             }
-            Event::Start(Tag::Image { ref dest_url, .. }) => {
-                if publication.is_some() {
-                    return Err("公开发布暂不支持带图片的正文。草稿仍可保存和私有预览。");
-                }
-                let keep = safe_image(dest_url, private_media);
-                images.push(keep);
-                if keep {
-                    output.push(event);
+            Event::Start(Tag::Image { .. }) if without_images && image_url.is_none() => {
+                output.push(Event::Text(hidden_image(&mut input).into()));
+            }
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let destination = match (publication.is_some(), image_url.as_deref_mut()) {
+                    (true, Some(map)) => match map(&dest_url) {
+                        Some(path) => Some(path.into()),
+                        None if without_images => {
+                            output.push(Event::Text(hidden_image(&mut input).into()));
+                            continue;
+                        }
+                        None => {
+                            return Err(
+                                "公开正文只支持 Studio 上传的图片，每篇最多引用 12 张不同图片。",
+                            );
+                        }
+                    },
+                    (true, None) => return Err("此处不支持发布图片。"),
+                    (false, _) if safe_image(&dest_url, private_media) => Some(dest_url),
+                    _ => None,
+                };
+                images.push(destination.is_some());
+                if let Some(dest_url) = destination {
+                    output.push(Event::Start(Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }));
                 }
             }
             Event::End(TagEnd::Image) => {
@@ -188,6 +276,40 @@ fn render_markdown(
     })
 }
 
+fn hidden_image<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> String {
+    let mut remaining = 160;
+    let mut depth = 1;
+    let mut label = String::new();
+    for event in events {
+        let text = match event {
+            Event::Start(Tag::Image { .. }) => {
+                depth += 1;
+                continue;
+            }
+            Event::End(TagEnd::Image) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+                continue;
+            }
+            Event::Text(text) | Event::Code(text) => text,
+            Event::SoftBreak | Event::HardBreak => " ".into(),
+            _ => continue,
+        };
+        for ch in text.chars().filter(|ch| !ch.is_control()).take(remaining) {
+            label.push(ch);
+            remaining -= 1;
+        }
+    }
+    let label = label.trim();
+    if label.is_empty() {
+        "［图片未加载］".to_owned()
+    } else {
+        format!("［图片未加载：{label}］")
+    }
+}
+
 pub fn slug_is_safe(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -196,7 +318,7 @@ pub fn slug_is_safe(value: &str) -> bool {
 }
 
 fn safe_image(url: &str, private_media: bool) -> bool {
-    if private_media && crate::studio_identifiers::private_image_id(url).is_some() {
+    if private_media && crate::studio_identifiers::private_media(url).is_some() {
         return true;
     }
     crate::content::PUBLIC_IMAGES

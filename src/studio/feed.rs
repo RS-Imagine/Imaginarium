@@ -1,7 +1,7 @@
 //! RSS uses public list metadata only. No draft, snapshot or media reads.
+use super::dates::PublishedDates;
+use super::site::SiteSettings;
 use super::{model::Kind, routes::detail_path};
-use crate::content::SITE_NAME;
-use chrono::{DateTime, Utc};
 use std::fmt::Write;
 
 pub(super) struct Item {
@@ -9,7 +9,7 @@ pub(super) struct Item {
     pub key: String,
     pub title: String,
     pub summary: String,
-    pub published_at: i64,
+    pub dates: PublishedDates,
 }
 
 fn escape(value: &str) -> String {
@@ -29,22 +29,26 @@ fn escape(value: &str) -> String {
     out
 }
 
-pub(super) fn render(origin: &str, mut items: Vec<Item>, partial: bool) -> Option<String> {
-    items.sort_by_key(|i| std::cmp::Reverse(i.published_at));
+pub(super) fn render(
+    origin: &str,
+    mut items: Vec<Item>,
+    partial: bool,
+    site: &SiteSettings,
+) -> Option<String> {
+    items.retain(|item| item.kind == Kind::Article);
+    items.sort_by_key(|i| std::cmp::Reverse(i.dates.at));
     items.truncate(50);
     let mut xml =
         String::from(r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>"#);
     let scope = if partial {
-        "仅从文章和短记各自前两页发布记录中选取，可能遗漏较早创建后重新发布的内容。"
+        "记录超过本次索引窗口，可能遗漏较早创建的文章。"
     } else {
         ""
     };
-    write!(xml,"<title>{}</title><link>{}/</link><description>文章与短记，按公开发布时间倒序，最多 50 条。{scope}</description><language>zh-CN</language>",escape(SITE_NAME),escape(origin)).ok()?;
+    write!(xml,"<title>{}</title><link>{}/</link><description>{} 仅订阅文章，按原始公开日期倒序，最多 50 条。{scope}</description><language>zh-CN</language>",escape(&site.title),escape(origin),escape(&site.description)).ok()?;
     for item in items {
         let link = escape(&format!("{origin}{}", detail_path(item.kind, &item.key)));
-        let date = DateTime::<Utc>::from_timestamp_millis(item.published_at)?
-            .format("%a, %d %b %Y %H:%M:%S GMT")
-            .to_string();
+        let date = item.dates.rss()?;
         // RSS readers may interpret description as HTML after XML decoding.
         let summary = escape(&escape(&item.summary));
         write!(xml,"<item><title>{}</title><link>{link}</link><guid>{link}</guid><category>{}</category><pubDate>{date}</pubDate><description>{summary}</description></item>",escape(&item.title),item.kind.label()).ok()?;
@@ -60,16 +64,12 @@ pub(super) fn sitemap(origin: &str, items: Vec<Item>, partial: bool) -> Option<S
     };
     use std::collections::BTreeMap;
     let mut paths = BTreeMap::new();
-    for path in ["/", ABOUT_URL, ARTICLES_URL, SHORTS_URL] {
+    for path in ["/", ABOUT_URL, ARTICLES_URL, SHORTS_URL, "/archive/"] {
         paths.insert(path.to_owned(), None);
     }
     for item in items {
         let path = detail_path(item.kind, &item.key);
-        let time = DateTime::<Utc>::from_timestamp_millis(item.published_at)?;
-        paths.insert(
-            path,
-            Some(time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-        );
+        paths.insert(path, Some(item.dates.last_modified()?));
     }
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
@@ -95,21 +95,36 @@ pub(super) fn sitemap(origin: &str, items: Vec<Item>, partial: bool) -> Option<S
     Some(xml)
 }
 
-pub(super) fn query(raw: &str) -> Result<String, ()> {
+pub(super) struct SearchRequest {
+    pub keyword: String,
+    pub start: usize,
+}
+
+pub(super) fn query(raw: &str) -> Result<SearchRequest, ()> {
+    query_with_limit(raw, 1024)
+}
+
+pub(super) fn query_with_limit(raw: &str, max_start: usize) -> Result<SearchRequest, ()> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Query {
         q: Option<String>,
+        start: Option<usize>,
     }
     if raw.len() > 1024 {
         return Err(());
     }
-    let q = serde_urlencoded::from_str::<Query>(raw)
-        .map_err(|_| ())?
-        .q
-        .unwrap_or_default();
+    let Query { q, start } = serde_urlencoded::from_str(raw).map_err(|_| ())?;
+    let q = q.unwrap_or_default();
+    let start = start.unwrap_or(0);
     if q.encode_utf16().count() > 64 || q.chars().any(|c| c.is_control() || c == '\u{fffd}') {
         return Err(());
     }
-    Ok(q.trim().to_owned())
+    if start > max_start || (start > 0 && q.trim().is_empty()) {
+        return Err(());
+    }
+    Ok(SearchRequest {
+        keyword: q.trim().to_owned(),
+        start,
+    })
 }

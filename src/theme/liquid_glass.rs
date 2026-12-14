@@ -293,6 +293,11 @@ fn system(css: &mut String) {
         radial-gradient(ellipse 77% 66% at 96% 94%,var(--im-sun),transparent 74%);
   min-height: 100vh;
 }
+  .reader-site :is(.site-name,.workspace-brand,.home-heading h1) { overflow-wrap: anywhere; }
+  .site-footer { color: var(--muted); font-size: .875rem; padding-block: .75rem 1.5rem; }
+  .published-authors { gap: .375rem .55rem; flex-wrap: wrap; margin-block: .45rem; }
+  .published-authors .author-chip { display: inline-flex; align-items: center; gap: .375rem; }
+  .published-author-avatar { inline-size: 20px; block-size: 20px; border-radius: 50%; object-fit: cover; flex: none; }
 @media (forced-colors: none) {
   body.glass-app {
     background-color: var(--im-scene);

@@ -1,7 +1,23 @@
+mod aliases;
+mod authors;
+mod backup;
+mod cloudink_adopt;
+#[allow(dead_code)] // Prepared for a separate, explicit preview integration.
+mod cloudink_attested;
+mod cloudink_capture;
+#[allow(dead_code)] // Separately wired only by the dedicated preview Worker.
+mod cloudink_managed_preview;
+mod cloudink_public;
+mod cloudink_reader;
+mod cloudink_release;
+mod cloudink_source;
 mod media;
 mod publications;
 mod publishing;
 mod repository;
+mod restore_preview;
+mod site;
+mod site_icons;
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -15,16 +31,18 @@ use worker::{Context, Env, Headers, Method, Request, Response, Result, Url, even
 use zeroize::Zeroizing;
 
 use super::{
-    LOGIN, live_assets,
+    LOGIN,
+    dates::Dates,
+    live_assets,
     model::{
-        ArticleFilter, DraftListRow, Fields, Kind, ListContext, PublicationFilter,
+        ArticleFilter, Draft, DraftListRow, Fields, Kind, ListContext, PublicationFilter,
         PublicationStatus, matches_article_keyword, valid_id,
     },
     owner_login::{OwnerLogin, hex, session_hash},
     routes, styles,
     ui::{self, SaveState},
 };
-use repository::{Grant, Repository, SESSION_SECONDS, Save, now_millis};
+use repository::{DRAFT_PAGE_SIZE, Grant, Repository, SESSION_SECONDS, Save, now_millis};
 
 const BUCKET_BINDING: &str = "STUDIO_BUCKET";
 const VERSION_BINDING: &str = "STUDIO_VERSION_METADATA";
@@ -38,6 +56,7 @@ struct Studio {
     owner: OwnerLogin,
     session_scope: String,
     data: Repository,
+    cloudink_source: Option<cloudink_source::Source>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +77,7 @@ impl Studio {
             origin,
             owner: OwnerLogin::configured(&username, &password)?,
             data: Repository(env.bucket(BUCKET_BINDING).ok()?),
+            cloudink_source: cloudink_source::Source::configured(env),
         })
     }
 }
@@ -96,23 +116,76 @@ fn is_local_https(url: &Url) -> bool {
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let content_policy = if matches!(routes::reader(&request.path()), routes::Reader::Search) {
-        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    let content_policy = if matches!(
+        routes::reader(&request.path()),
+        routes::Reader::List(Kind::Short) | routes::Reader::Numbered(Kind::Short, _)
+    ) {
+        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+    } else if matches!(routes::reader(&request.path()), routes::Reader::Search) {
+        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     } else if !routes::studio(&request.path()) {
-        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     } else {
         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     };
     let url = request.url()?;
+    let mut formal_indexable = false;
     let result = if !url.username().is_empty()
         || url.password().is_some()
         || !(site_origin(&url) || is_local_https(&url))
     {
         problem(421, "请使用本站的 HTTPS 地址。")
     } else {
-        match Studio::configured(&env, url.origin().ascii_serialization()) {
-            Some(studio) => dispatch(&mut request, &studio).await,
-            None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
+        use cloudink_release::Selection;
+        match cloudink_release::select(&env, &url) {
+            Selection::Invalid => problem(421, "当前地址未配置为正式站点。"),
+            Selection::WwwAlias(canonical) => {
+                cloudink_release::redirect_alias(&url, &canonical, request.method())
+            }
+            Selection::Canonical => {
+                let read = matches!(request.method(), Method::Get | Method::Head);
+                let path = url.path();
+                if read && matches!(path, "/admin" | "/admin/") {
+                    Response::empty().and_then(|response| {
+                        let mut response = response.with_status(302);
+                        response.headers_mut().set("location", "/studio/")?;
+                        Ok(response)
+                    })
+                } else if path.starts_with(site_icons::PREFIX)
+                    || cloudink_public::native_route(&url)
+                {
+                    formal_indexable = read
+                        && url.query().is_none()
+                        && matches!(routes::reader(path), routes::Reader::Detail(..));
+                    dispatch_native(&mut request, &env, &url).await
+                } else {
+                    formal_indexable = read && cloudink_public::formal_indexable(&url);
+                    cloudink_public::dispatch(
+                        &env,
+                        &url,
+                        request.method(),
+                        cloudink_public::Mode::Formal,
+                    )
+                    .await
+                }
+            }
+            Selection::Inactive => {
+                match cloudink_managed_preview::ManagedPreview::read(&env, &url).await {
+                    Ok(Some(connection)) => {
+                        dispatch_managed_preview(&env, &url, request.method(), &connection).await
+                    }
+                    Err(_) => problem(503, "无法验证这个只读预览的绑定。没有使用其他来源。"),
+                    Ok(None) => {
+                        if let Some(mode) = cloudink_public::preview_mode(&env, &url)
+                            && !(mode.combines() && cloudink_public::native_route(&url))
+                        {
+                            cloudink_public::dispatch(&env, &url, request.method(), mode).await
+                        } else {
+                            dispatch_native(&mut request, &env, &url).await
+                        }
+                    }
+                }
+            }
         }
     };
     let mut response = match result {
@@ -124,10 +197,14 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
         ("referrer-policy", "same-origin"),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),
-        ("x-robots-tag", "noindex, nofollow"),
         ("strict-transport-security", "max-age=31536000"),
     ] {
         response.headers_mut().set(name, value)?;
+    }
+    if !(formal_indexable && matches!(response.status_code(), 200 | 301)) {
+        response
+            .headers_mut()
+            .set("x-robots-tag", "noindex, nofollow")?;
     }
     if !response.headers().has("content-security-policy")? {
         response
@@ -137,7 +214,48 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     Ok(response)
 }
 
-async fn dispatch(request: &mut Request, studio: &Studio) -> Result<Response> {
+async fn dispatch_managed_preview(
+    env: &Env,
+    url: &Url,
+    method: Method,
+    connection: &cloudink_managed_preview::ManagedPreview,
+) -> Result<Response> {
+    if !cloudink_public::needs_attested_source(url, &method) {
+        // Styles, robots, unknown paths and rejected methods never touch the
+        // source release. In particular, this still cannot expose Studio.
+        return cloudink_public::dispatch(env, url, method, cloudink_public::Mode::Preview).await;
+    }
+    let media = url.path().starts_with("/cloudink-media/");
+    let unavailable = || {
+        if media {
+            Response::empty().map(|response| response.with_status(404))
+        } else {
+            problem(
+                503,
+                "无法校验 CloudInk 的当前发布内容。没有回退到其他数据。",
+            )
+        }
+    };
+    let Ok(evidence) = connection.evidence().await else {
+        return unavailable();
+    };
+    let response =
+        cloudink_public::dispatch_attested(env, url, method, &evidence, connection.source_origin())
+            .await?;
+    if connection.finish(&evidence).await.is_err() {
+        return unavailable();
+    }
+    Ok(response)
+}
+
+async fn dispatch_native(request: &mut Request, env: &Env, url: &Url) -> Result<Response> {
+    match Studio::configured(env, url.origin().ascii_serialization()) {
+        Some(studio) => dispatch(request, &studio, env).await,
+        None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
+    }
+}
+
+async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<Response> {
     let url = request.url()?;
     if url.origin().ascii_serialization() != studio.origin || url.scheme() != "https" {
         return problem(421, "请使用 Studio 的专用 HTTPS 地址。");
@@ -151,6 +269,12 @@ async fn dispatch(request: &mut Request, studio: &Studio) -> Result<Response> {
         return problem(403, "表单来源无效，请在当前 Studio 页面重新提交。");
     }
     let path = url.path();
+    if path.starts_with(site_icons::PREFIX) && read {
+        return site_icons::read(studio, path, method == Method::Head).await;
+    }
+    if read && let routes::Reader::PublishedImage(kind, slug, image) = routes::reader(path) {
+        return media::published_download(studio, kind, slug, image, method == Method::Head).await;
+    }
     if !routes::studio(path) {
         return if read {
             publishing::read(studio, &url).await
@@ -179,15 +303,77 @@ async fn dispatch(request: &mut Request, studio: &Studio) -> Result<Response> {
     let Some(grant) = studio.data.session(&token_hash).await? else {
         return unauthorized(read);
     };
+    if path.starts_with(cloudink_capture::PREFIX) {
+        return cloudink_capture::run(env, studio, &grant, &url, request).await;
+    }
+    match (path, read) {
+        (site_icons::UPLOAD, false) => {
+            return site_icons::upload(studio, &grant, &token_hash, request).await;
+        }
+        (site_icons::RESET, false) => {
+            return site_icons::reset(studio, &grant, &token_hash, request).await;
+        }
+        (site_icons::PREVIEW, true) => {
+            return site_icons::preview(studio, method == Method::Head).await;
+        }
+        _ => {}
+    }
+    if path == backup::EXPORT && !read {
+        return backup::export(studio, &grant, &token_hash, request).await;
+    }
+    if path == restore_preview::PAGE && !read {
+        return restore_preview::check(studio, &grant, &token_hash, request).await;
+    }
+    if path == cloudink_source::PAGE {
+        return if read {
+            cloudink_source::page(studio, &grant).await
+        } else {
+            problem(405, "CloudInk 来源只支持读取。")
+        };
+    }
+    if path.starts_with(cloudink_adopt::PREFIX) {
+        return cloudink_adopt::run(request, studio, &grant, &url, env, &token_hash).await;
+    }
+    if path == cloudink_reader::PAGE || path.starts_with(cloudink_reader::PREFIX) {
+        return if read {
+            cloudink_reader::page(
+                studio,
+                &grant,
+                &url,
+                method == Method::Head,
+                cloudink_adopt::enabled(env, &url),
+            )
+            .await
+        } else {
+            problem(405, "CloudInk 读者预览只支持读取。")
+        };
+    }
+    if path == site::PAGE {
+        return if read {
+            site::page(studio, &grant, &url).await
+        } else {
+            site::save(studio, &grant, &token_hash, request).await
+        };
+    }
+    if path == "/studio/settings/publish" && !read {
+        return site::publish(studio, &grant, &token_hash, request).await;
+    }
+    if path == authors::PAGE {
+        return if read {
+            authors::page(&grant, &url)
+        } else {
+            authors::save(request, studio, &grant, &token_hash).await
+        };
+    }
     if path == media::PAGE {
         return if read {
-            media::page(&grant, &url)
+            media::page(studio, &grant, &url).await
         } else {
             media::upload(request, studio, &grant, &token_hash).await
         };
     }
-    if read && let Some(id) = super::private_image_id(path) {
-        return media::download(studio, id, method == Method::Head).await;
+    if read && let Some(file) = crate::studio_identifiers::private_media(path) {
+        return media::serve(studio, file, method == Method::Head).await;
     }
     if read {
         if path.starts_with(live_assets::PREFIX) {
@@ -267,11 +453,14 @@ async fn dispatch(request: &mut Request, studio: &Studio) -> Result<Response> {
                 &grant,
                 kind,
                 ui::SAVED_PREVIEW_TITLE,
-                ui::preview(context, &draft),
+                ui::preview(context, &draft, site::preview_font(studio).await?),
             )
         }
         (Some(id), Some("publication"), None, true) => {
             publishing::manage(studio, &grant, &context, id, None).await
+        }
+        (Some(id), Some("legacy-link"), None, false) => {
+            aliases::save(request, studio, &grant, &context, id, &token_hash).await
         }
         (Some(id), Some("publication"), None, false) => {
             publishing::change(request, studio, &grant, &context, id, &token_hash).await
@@ -295,6 +484,11 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
             .find_map(|(name, value)| (name == key).then_some(value))
     };
     let keyword = parameter("q");
+    if keyword.as_ref().is_some_and(|value| {
+        value.len() > 1024 || value.contains('\u{fffd}') || value.chars().any(char::is_control)
+    }) {
+        return problem(400, "关键词无效，请输入一行较短的文字。");
+    }
     let filter = ArticleFilter::new(
         kind,
         keyword.as_deref().unwrap_or_default(),
@@ -308,98 +502,32 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
         return problem(400, "草稿分页链接无效，请返回第一页。");
     }
     let first = cursor.is_none();
-    let (drafts, next) = studio
-        .data
-        .list(kind, cursor.map(|value| value.into_owned()))
-        .await?;
-    let total = (first && next.is_none()).then_some(drafts.len());
-    let rows: Vec<_> = {
-        // The draft cursor bounds the candidates. The publication gate decides current visibility.
-        let needle = filter.keyword.to_lowercase();
-        let needle = needle.as_str();
-        stream::iter(drafts)
-            .map(|mut draft| async move {
-                let needs_summary =
-                    !needle.is_empty() && !draft.fields.title.to_lowercase().contains(needle);
-                let mut header = if needs_summary {
-                    // R2 list metadata contains an excerpt. Match the full summary from the draft header.
-                    let Some(header) = studio.data.draft_header(kind, &draft.id).await? else {
-                        return Ok::<_, worker::Error>(None);
-                    };
-                    if !matches_article_keyword(&header.title, &header.summary, needle) {
-                        return Ok(None);
-                    }
-                    Some(header)
-                } else {
-                    None
-                };
-                let publication = match studio.data.publication(kind, &draft.id).await {
-                    Ok(state) => {
-                        if !filter.publication.matches(state.visible.is_some()) {
-                            return Ok(None);
-                        }
-                        match state.visible {
-                            None => PublicationStatus::Draft,
-                            Some(visible) if kind == Kind::Short => {
-                                if visible.revision == 0 {
-                                    PublicationStatus::Unknown
-                                } else {
-                                    PublicationStatus::Published
-                                }
-                            }
-                            Some(visible) => {
-                                if header.is_none() {
-                                    header = studio
-                                        .data
-                                        .draft_header(kind, &draft.id)
-                                        .await
-                                        .ok()
-                                        .flatten();
-                                }
-                                match header.as_ref().map(|header| header.revision) {
-                                    Some(revision)
-                                        if revision != 0 && revision == visible.revision =>
-                                    {
-                                        PublicationStatus::Published
-                                    }
-                                    Some(revision)
-                                        if visible.revision != 0 && revision > visible.revision =>
-                                    {
-                                        PublicationStatus::Changed
-                                    }
-                                    _ => PublicationStatus::Unknown,
-                                }
-                            }
-                        }
-                    }
-                    Err(_) if filter.publication == PublicationFilter::All => {
-                        PublicationStatus::Unknown
-                    }
-                    Err(error) => return Err(error),
-                };
-                if let Some(header) = header {
-                    if !needs_summary
-                        && !needle.is_empty()
-                        && !matches_article_keyword(&header.title, &header.summary, needle)
-                    {
-                        return Ok(None);
-                    }
-                    if needs_summary
-                        || draft.updated_at != header.updated_at
-                        || draft.fields.title != header.title
-                    {
-                        draft.fields.summary = header.summary;
-                    }
-                    draft.updated_at = header.updated_at;
-                    draft.fields.title = header.title;
-                }
-                Ok(Some(DraftListRow { draft, publication }))
-            })
+    let mut next = cursor.map(|value| value.into_owned());
+    let mut rows = Vec::new();
+    let mut inspected = 0;
+    let needle = filter.keyword.to_lowercase();
+    // R2 cursors represent all candidates, not just matches. Bound the scan
+    // and preserve the first unscanned cursor, even on a page with no hits.
+    // The unfiltered list still costs one page. Subsequent filtered requests
+    // can continue scanning without skipping candidates or repeating a hit.
+    let pages = if filter.active() { 8 } else { 1 };
+    for _ in 0..pages {
+        let limit = DRAFT_PAGE_SIZE - rows.len() as u32;
+        let (drafts, cursor) = studio.data.list_page(kind, next.take(), limit).await?;
+        inspected += drafts.len();
+        next = cursor;
+        let found: Vec<_> = stream::iter(drafts)
+            .map(|draft| private_list_row(studio, kind, filter.publication, &needle, draft))
             .buffered(4)
             .try_filter_map(|draft| async move { Ok(draft) })
             .try_collect()
-            .await?
-    };
+            .await?;
+        rows.extend(found);
+        if next.is_none() || rows.len() == DRAFT_PAGE_SIZE as usize {
+            break;
+        }
+    }
+    let total = (first && next.is_none()).then_some(inspected);
     let listing = ui::draft_list(context, &rows, total, filter);
     let location = kind.list_url();
     let mut destination = url.clone();
@@ -441,6 +569,66 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
             }
         },
     )
+}
+
+async fn private_list_row(
+    studio: &Studio,
+    kind: Kind,
+    filter: PublicationFilter,
+    needle: &str,
+    mut draft: Draft,
+) -> Result<Option<DraftListRow>> {
+    let state = match studio.data.publication(kind, &draft.id).await {
+        Ok(state) if filter.matches(state.visible.is_some()) => Some(state),
+        Ok(_) => return Ok(None),
+        Err(_) if filter == PublicationFilter::All && needle.is_empty() => None,
+        Err(error) => return Err(error),
+    };
+    let slug = state
+        .as_ref()
+        .and_then(|state| state.slug.as_deref())
+        .unwrap_or_default();
+    let live = state
+        .as_ref()
+        .and_then(|state| state.visible.as_ref())
+        .map(|visible| visible.revision);
+    // List metadata contains a summary excerpt. Read the full summary when
+    // title and canonical slug alone cannot settle a keyword match.
+    let needs_full_summary = !needle.is_empty()
+        && !draft.fields.title.to_lowercase().contains(needle)
+        && !slug.to_lowercase().contains(needle);
+    let header = if needs_full_summary {
+        let Some(header) = studio.data.draft_header(kind, &draft.id).await? else {
+            return Ok(None);
+        };
+        Some(header)
+    } else if live.is_some() {
+        studio
+            .data
+            .draft_header(kind, &draft.id)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let publication = match (state.is_some(), live, header.as_ref().map(|h| h.revision)) {
+        (true, None, _) => PublicationStatus::Draft,
+        (true, Some(live), Some(rev)) if live != 0 && live == rev => PublicationStatus::Published,
+        (true, Some(live), Some(rev)) if live != 0 && rev > live => PublicationStatus::Changed,
+        _ => PublicationStatus::Unknown,
+    };
+    if let Some(header) = header {
+        draft.fields.title = header.title;
+        draft.fields.summary = header.summary;
+        draft.updated_at = header.updated_at;
+    }
+    if !needle.is_empty()
+        && !matches_article_keyword(&draft.fields.title, &draft.fields.summary, slug, needle)
+    {
+        return Ok(None);
+    }
+    Ok(Some(DraftListRow { draft, publication }))
 }
 
 #[derive(Deserialize)]
@@ -506,12 +694,16 @@ struct TokenForm {
 #[derive(Deserialize)]
 struct DraftForm {
     csrf: String,
+    date: Option<String>,
+    updated: Option<String>,
     draft_id: Option<String>,
     revision: Option<u64>,
     title: String,
     #[serde(default)]
     summary: String,
+    #[serde(default)]
     authors: String,
+    author_names: Option<String>,
     markdown: String,
 }
 
@@ -540,14 +732,51 @@ async fn save(
         }
         _ => return problem(400, "草稿版本缺失，请重新打开编辑页。"),
     };
+    let prior = match revision {
+        Some(expected) => studio
+            .data
+            .draft_header(kind, id)
+            .await?
+            .filter(|header| header.revision == expected),
+        None => None,
+    };
+    let dates = Dates::form(form.date, form.updated, prior.as_ref().map(|p| &p.dates));
+    let mut author_names = form.author_names.as_deref().map(Fields::author_names);
+    let mut legacy_byline = form.authors;
+    if let (Some(input), Some(prior)) = (&form.author_names, &prior)
+        && prior.author_names.is_none()
+        && input.replace("\r\n", "\n") == prior.authors.trim()
+    {
+        // Preserve an existing single-value byline verbatim when the editor
+        // didn't touch it. It may exceed the new per-author length limit.
+        author_names = None;
+        legacy_byline = prior.authors.clone();
+    } else if author_names.is_some() {
+        legacy_byline.clear();
+    }
     let mut fields = Fields {
+        dates,
         title: form.title,
         summary: form.summary,
-        authors: form.authors,
+        authors: legacy_byline,
+        author_names,
         markdown: form.markdown,
     };
     fields.normalize(kind);
-    if let Err(message) = fields.validate(kind) {
+    let validation = if let Some(prior) = prior
+        && prior.dates.date != fields.dates.date
+        && (prior.adoption.is_some() || studio.data.publication(kind, id).await?.generation != 0)
+    {
+        fields.dates.date = prior.dates.date;
+        Err(if prior.adoption.is_some() {
+            "私有修改稿保留旧站原发布日期或时间。"
+        } else {
+            "首次发布后不能改动原发布日期或时间。"
+        })
+    } else {
+        fields.validate(kind)
+    };
+    if let Err(message) = validation {
         return editor(
             studio,
             grant,
@@ -749,10 +978,15 @@ fn screen_at(
     title: &str,
     page: Element,
 ) -> Result<Response> {
-    Ok(
+    let mut response =
         Response::from_html(ui::workspace(title, kind, &grant.csrf, page, false, false))?
-            .with_status(status),
-    )
+            .with_status(status);
+    if live_assets::AVAILABLE {
+        response
+            .headers_mut()
+            .set("content-security-policy", live_assets::EDITOR_CSP)?;
+    }
+    Ok(response)
 }
 
 async fn editor(
@@ -782,7 +1016,29 @@ async fn editor(
         fields,
         state,
         &grant.csrf,
-        drafts.as_deref(),
+        ui::EditorResources {
+            drafts: drafts.as_deref(),
+            date_locked: revision.is_some()
+                && ((cloudink_adopt::reserved_draft_id(id)
+                    && studio
+                        .data
+                        .draft_header(kind, id)
+                        .await
+                        .map_or(true, |row| {
+                            row.is_some_and(|header| header.adoption.is_some())
+                        }))
+                    || studio
+                        .data
+                        .publication(kind, id)
+                        .await
+                        .map_or(true, |state| state.generation != 0)),
+            // A settings read failure must not discard unsaved form input.
+            reading_font: if live_assets::AVAILABLE {
+                site::preview_font(studio).await.unwrap_or_default()
+            } else {
+                Default::default()
+            },
+        },
     );
     let mut response = Response::from_html(ui::workspace(
         &ui::editor_title(kind, revision.is_some()),

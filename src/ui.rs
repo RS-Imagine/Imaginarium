@@ -6,6 +6,7 @@ use crate::content::{
 use crate::{
     markdown,
     notes::{PublishedShort, SHORTS_URL, calendar_url, permalink},
+    studio::site::SiteSettings,
 };
 use dioxus::prelude::*;
 
@@ -25,11 +26,11 @@ pub(crate) fn list_marker_for(path: &str, query: Option<&str>) -> bool {
 }
 
 #[component]
-pub fn Document(
+pub(crate) fn Document(
     share: Option<SharePreview>,
     route: String,
     title: Option<String>,
-    description: &'static str,
+    site: SiteSettings,
     #[props(default)] calendar_clock: bool,
     #[props(default)] reader_shell: bool,
     #[props(default)] rss: bool,
@@ -38,9 +39,11 @@ pub fn Document(
     children: Element,
 ) -> Element {
     let document_title = match title.as_deref() {
-        Some(title) => format!("{title} · {SITE_NAME}"),
-        None => SITE_NAME.to_owned(),
+        Some(title) => format!("{title} · {}", site.title),
+        None => site.title.clone(),
     };
+    use_context_provider(|| site.clone());
+    let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
 
     rsx! {
         Fragment {
@@ -59,9 +62,15 @@ pub fn Document(
                         meta { name: "twitter:description", content: "{preview.summary}" }
                     }
                 } else {
-                    meta { name: "description", content: description }
+                    meta { name: "description", content: "{site.description}" }
                 }
+                meta { property: "og:site_name", content: "{site.title}" }
                 title { "{document_title}" }
+                if let Some(id) = &site.icon_id {
+                    link { rel: "icon", r#type: "image/png", sizes: "32x32", href: "/site-icon/32.png?v={id}" }
+                    link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
+                    link { rel: "manifest", href: "/site-icon/manifest.webmanifest?v={id}" }
+                }
                 link { rel: "stylesheet", href: "/theme.css" }
                 if list_marker { link { rel: "stylesheet", href: crate::theme::LIST_MARKER_PATH } }
                 if let Some(path) = canonical.filter(|path| !path.is_empty()) {
@@ -69,34 +78,37 @@ pub fn Document(
                 }
                 if route == ABOUT_URL {
                     meta { property: "og:title", content: ABOUT_TITLE }
-                    meta { property: "og:description", content: description }
+                    meta { property: "og:description", content: "{site.description}" }
                     meta { property: "og:type", content: "website" }
                 }
-                if rss { link { rel: "alternate", r#type: "application/rss+xml", title: SITE_NAME, href: "/feed.xml" } }
-                if reader_shell {
+                if rss { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
+                if reader_shell || route == SHORTS_URL || route.starts_with("/shorts/page/") {
                     script { r#type: "module", src: "/reader/shell/start.js" }
                 }
                 if calendar_clock {
                     script { r#type: "module", src: "/reader/calendar-clock/start.js" }
                 }
             }
-            body { class: "glass-app reader-site",
+            body { class: "glass-app reader-site", "data-reading-font": site.reading_font.key(),
                 a { class: "skip-link", href: "#main", "跳到正文" }
                 header { class: "frame workspace-header",
-                    a { class: "tap-link workspace-brand", lang: SITE_NAME_LANG, href: "/", "{SITE_NAME}" }
+                    a { class: "tap-link workspace-brand", lang: language, href: "/", "{site.title}" }
                 }
-                Masthead { route, list_marker }
+                Masthead { route, list_marker, site: site.clone() }
                 if reader_shell {
                     div { id: "view-status", role: "status", aria_atomic: "true" }
                 }
                 main { id: "main", class: "frame", tabindex: "-1", {children} }
+                if !site.footer.is_empty() {
+                    footer { class: "frame site-footer", "{site.footer}" }
+                }
             }
         }
     }
 }
 
 #[component]
-fn Masthead(route: String, list_marker: bool) -> Element {
+fn Masthead(route: String, list_marker: bool, site: SiteSettings) -> Element {
     reader_masthead(
         &route,
         "/",
@@ -108,6 +120,7 @@ fn Masthead(route: String, list_marker: bool) -> Element {
         ],
         !matches!(route.as_str(), "/" | ARTICLES_URL | ABOUT_URL),
         list_marker,
+        &site,
     )
 }
 
@@ -117,7 +130,10 @@ pub(crate) fn reader_masthead(
     destinations: &[(&str, Glyph, &str)],
     show_intro: bool,
     list_marker: bool,
+    site: &SiteSettings,
 ) -> Element {
+    let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
+    let initial = site.title.chars().next().unwrap_or('I');
     let current = |section: &str| {
         if route == section {
             Some("page")
@@ -130,9 +146,9 @@ pub(crate) fn reader_masthead(
 
     rsx! {
         header { class: "masthead",
-            a { class: "wordmark tap-link", lang: SITE_NAME_LANG, href: home, aria_label: SITE_NAME,
-                span { class: "brand-mark", aria_hidden: "true", "I" }
-                span { class: "site-name", "{SITE_NAME}" }
+            a { class: "wordmark tap-link", lang: language, href: home, aria_label: "{site.title}",
+                span { class: "brand-mark", aria_hidden: "true", "{initial}" }
+                span { class: "site-name", "{site.title}" }
             }
             nav { class: "primary-nav reader-glass-nav", aria_label: "主导航",
                 span { class: "glass-track", hidden: true, aria_hidden: "true" }
@@ -149,7 +165,7 @@ pub(crate) fn reader_masthead(
                 }
             }
             if show_intro {
-                p { class: "sidebar-intro", "{SITE_INTRO}" }
+                p { class: "sidebar-intro", "{site.description}" }
             }
         }
     }
@@ -319,10 +335,12 @@ pub(crate) fn AboutEntry() -> Element {
 
 #[component]
 pub(crate) fn SiteContext(#[props(default)] about_link: bool) -> Element {
+    let site = try_consume_context::<SiteSettings>().unwrap_or_default();
+    let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
     rsx! {
         aside { class: "panel glass-surface site-context", aria_labelledby: "site-context-title",
-            h2 { id: "site-context-title", lang: SITE_NAME_LANG, "{SITE_NAME}" }
-            p { class: "page-summary", "{SITE_INTRO}" }
+            h2 { id: "site-context-title", lang: language, "{site.title}" }
+            p { class: "page-summary", "{site.description}" }
             if about_link { AboutEntry {} }
         }
     }

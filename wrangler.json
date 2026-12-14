@@ -4,9 +4,6 @@
   "compatibility_date": "2026-12-08",
   "workers_dev": true,
   "preview_urls": false,
-  "vars": {
-    "IMAGINARIUM_CUSTOM_DOMAIN": ""
-  },
   "version_metadata": {
     "binding": "STUDIO_VERSION_METADATA"
   },
@@ -27,10 +24,13 @@
       "/feed.xml",
       "/sitemap.xml",
       "/robots.txt",
+      "/site-icon/*",
       "/search",
       "/search/",
       "/about",
       "/about/*",
+      "/archive",
+      "/archive/*",
       "/studio",
       "/studio/*",
       "/articles",
@@ -39,6 +39,8 @@
       "/shorts/*",
       "/published",
       "/published/*",
+      "/post",
+      "/post/*",
       "/posts",
       "/posts/*"
     ],

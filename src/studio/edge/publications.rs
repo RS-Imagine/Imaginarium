@@ -4,8 +4,11 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use worker::{Include, Result};
 
+use super::super::dates::{Dates, Original, PublishedDates};
 use super::super::model::{Draft, Fields, Kind, valid_id};
-use super::super::routes::valid_slug;
+use super::super::routes::{valid_legacy_slug, valid_slug};
+use super::super::search_text::SearchText;
+use super::aliases::AddressClaim;
 use super::{
     random_hex,
     repository::{Repository, absent, encode, invalid_object, matching, now_millis},
@@ -18,6 +21,8 @@ const SNAPSHOT_LIMIT: u64 = 64 * 1024;
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Publication {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<Original>,
     // None on legacy publications. Never change a previously assigned path.
     #[serde(default)]
     pub(super) slug: Option<String>,
@@ -34,15 +39,38 @@ pub(super) struct Visible {
 #[derive(Deserialize, Serialize)]
 pub(super) struct Snapshot {
     pub(super) revision: u64,
-    pub(super) published_at: i64,
+    // Auditable release time. It is NOT the logical publication date.
+    published_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_published_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) searchable: Option<SearchText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) images: Vec<String>,
     pub(super) fields: Fields,
 }
 
+impl Snapshot {
+    pub(super) fn dates(&self, kind: Kind) -> Result<PublishedDates> {
+        self.fields
+            .dates
+            .resolve(
+                kind == Kind::Short,
+                self.first_published_at.unwrap_or(self.published_at),
+                self.published_at,
+            )
+            .map_err(|_| invalid_object())
+    }
+}
+
 pub(super) struct PublishedEntry {
+    pub(super) id: String,
     pub(super) key: String,
     pub(super) title: String,
     pub(super) summary: String,
-    pub(super) published_at: i64,
+    pub(super) dates: PublishedDates,
+    /// Older releases omitted byline metadata. Their published snapshots are still readable.
+    pub(super) authors: Option<Vec<String>>,
 }
 
 pub(super) enum Transition {
@@ -50,6 +78,7 @@ pub(super) enum Transition {
     Conflict,
     Revoked,
     Taken,
+    Adopted,
 }
 
 impl Repository {
@@ -63,16 +92,23 @@ impl Repository {
         kind: Kind,
         id: &str,
         expected: u64,
-        draft: Option<Draft>,
+        draft: Option<(Draft, Vec<String>)>,
         requested_slug: Option<String>,
         token_hash: &str,
     ) -> Result<Transition> {
+        if self
+            .draft_header(kind, id)
+            .await?
+            .is_some_and(|header| header.adoption.is_some())
+        {
+            return Ok(Transition::Adopted);
+        }
         let key = state_key(kind, id);
         let (condition, prior) = self.record::<Publication>(&key).await?.map_or_else(
             || (absent(), Publication::default()),
             |(etag, state)| (matching(etag), state),
         );
-        let revision = draft.as_ref().map(|draft| draft.revision);
+        let revision = draft.as_ref().map(|(draft, _)| draft.revision);
         let current = prior.visible.as_ref().map(|visible| visible.revision);
         if expected != prior.generation || current == revision {
             return Ok(Transition::Conflict);
@@ -92,9 +128,9 @@ impl Repository {
                 .await?
                 .is_none()
                 && self
-                    .record::<String>(&claim)
+                    .record::<AddressClaim>(&claim)
                     .await?
-                    .is_none_or(|(_, owner)| owner != id)
+                    .is_none_or(|(_, owner)| owner.owner() != id)
             {
                 return Ok(Transition::Taken);
             }
@@ -104,23 +140,53 @@ impl Repository {
             .as_ref()
             .map(|visible| snapshot_key(kind, id, &visible.snapshot))
             .transpose()?;
+        // Upgrade a pre-date gate lazily. Capture its last known release before
+        // withdrawing the snapshot; a previously withdrawn legacy gate has no date.
+        let mut original = prior.original;
+        if original.is_none() && old_key.is_some() {
+            let Some(head) = self.0.head(&key).await? else {
+                return Ok(Transition::Conflict);
+            };
+            let meta = head.custom_metadata()?;
+            if meta.get("visible").map(String::as_str) != Some("1") {
+                return Ok(Transition::Conflict);
+            }
+            original = Some(Original {
+                date: meta.get("date").cloned(),
+                first_at: metadata_times(&meta)?.0,
+            });
+        }
         let mut next = Publication {
+            original,
             slug: prior.slug.or(requested_slug),
             generation: expected.checked_add(1).ok_or_else(invalid_object)?,
             visible: None,
         };
         let mut metadata = HashMap::from([("visible".to_owned(), "0".to_owned())]);
         let mut staged = None;
-        if let Some(draft) = draft {
+        if let Some((draft, images)) = draft {
+            let released_at = now_millis() as i64;
+            let Some(original) = draft
+                .fields
+                .dates
+                .original(next.original.take(), released_at)
+            else {
+                return Ok(Transition::Conflict);
+            };
             let reference = Visible {
                 snapshot: random_hex::<16>()?,
                 revision: draft.revision,
             };
             let snapshot = Snapshot {
                 revision: draft.revision,
-                published_at: now_millis() as i64,
+                published_at: released_at,
+                first_published_at: Some(original.first_at),
+                searchable: (kind == Kind::Article)
+                    .then(|| SearchText::from_public_markdown(&draft.fields.markdown)),
+                images,
                 fields: draft.fields,
             };
+            snapshot.dates(kind)?;
             let body_key = snapshot_key(kind, id, &reference.snapshot)?;
             metadata = HashMap::from([
                 ("visible".to_owned(), "1".to_owned()),
@@ -133,7 +199,22 @@ impl Repository {
                     snapshot.fields.summary.chars().take(144).collect(),
                 ),
                 ("published_at".to_owned(), snapshot.published_at.to_string()),
+                (
+                    "first_published_at".to_owned(),
+                    original.first_at.to_string(),
+                ),
             ]);
+            if let Some(value) = &original.date {
+                metadata.insert("date".to_owned(), value.clone());
+            }
+            if let Some(value) = &snapshot.fields.dates.updated {
+                metadata.insert("updated".to_owned(), value.clone());
+            }
+            next.original = Some(original);
+            let authors = snapshot.fields.byline();
+            // Keep an explicit empty array so an empty new byline isn't mistaken for legacy.
+            let byline = serde_json::to_string(&authors).map_err(|_| invalid_object())?;
+            metadata.insert("authors".to_owned(), byline);
             if let Some(slug) = &next.slug {
                 metadata.insert("slug".to_owned(), slug.clone());
             }
@@ -186,10 +267,17 @@ impl Repository {
         if self.session(token_hash).await?.is_none() {
             return Ok(Some(Transition::Revoked));
         }
-        if let Some(revision) = revision
-            && self.revision(kind, id).await? != Some(revision)
+        let header = self.draft_header(kind, id).await?;
+        if header
+            .as_ref()
+            .is_some_and(|header| header.adoption.is_some())
         {
-            return Ok(Some(Transition::Conflict));
+            return Ok(Some(Transition::Adopted));
+        }
+        if let Some(revision) = revision {
+            if header.as_ref().map(|header| header.revision) != Some(revision) {
+                return Ok(Some(Transition::Conflict));
+            }
         }
         Ok(None)
     }
@@ -206,20 +294,28 @@ impl Repository {
         address: &str,
     ) -> Result<Option<(String, Snapshot)>> {
         let owner;
+        let mut is_alias = false;
         let id = if valid_id(address) {
             address
         } else {
-            if !valid_slug(address) {
+            if !valid_legacy_slug(address) {
                 return Ok(None);
             }
-            let Some((_, found)) = self.record::<String>(&slug_key(kind, address)).await? else {
+            let Some((_, found)) = self
+                .record::<AddressClaim>(&slug_key(kind, address))
+                .await?
+            else {
                 return Ok(None);
             };
-            if !valid_id(&found) {
+            if !valid_id(found.owner()) {
                 return Err(invalid_object());
             }
+            is_alias = found.legacy();
+            if !is_alias && !valid_slug(address) {
+                return Ok(None);
+            }
             owner = found;
-            &owner
+            owner.owner()
         };
         let key = state_key(kind, id);
         for _ in 0..2 {
@@ -227,7 +323,7 @@ impl Repository {
                 return Ok(None);
             };
             let canonical = state.slug.as_deref().unwrap_or(id);
-            if address != id && address != canonical {
+            if !is_alias && address != id && address != canonical {
                 return Ok(None);
             }
             let Some(visible) = state.visible else {
@@ -262,13 +358,22 @@ impl Repository {
         kind: Kind,
         cursor: Option<String>,
     ) -> Result<(Vec<PublishedEntry>, Option<String>)> {
+        self.published_page(kind, cursor, LIST_PAGE_SIZE).await
+    }
+
+    pub(super) async fn published_page(
+        &self,
+        kind: Kind,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<(Vec<PublishedEntry>, Option<String>)> {
         let prefix = state_prefix(kind);
         let mut query = self
             .0
             .list()
             .prefix(&prefix)
             .include(vec![Include::CustomMetadata])
-            .limit(LIST_PAGE_SIZE);
+            .limit(limit);
         if let Some(cursor) = cursor {
             query = query.cursor(cursor);
         }
@@ -289,21 +394,30 @@ impl Repository {
                 Some("1") => {}
                 _ => return Err(invalid_object()),
             }
+            let (first_at, released_at) = metadata_times(&meta)?;
+            let dates = Dates {
+                date: meta.remove("date"),
+                updated: meta.remove("updated"),
+            }
+            .resolve(kind == Kind::Short, first_at, released_at)
+            .map_err(|_| invalid_object())?;
             entries.push(PublishedEntry {
+                id: id.to_owned(),
                 key: match meta.remove("slug") {
                     Some(name) if valid_slug(&name) => name,
                     None => id.to_owned(),
                     _ => return Err(invalid_object()),
                 },
+                authors: meta
+                    .remove("authors")
+                    .map(|value| serde_json::from_str(&value).map_err(|_| invalid_object()))
+                    .transpose()?,
                 title: meta.remove("title").ok_or_else(invalid_object)?,
                 summary: meta.remove("summary").ok_or_else(invalid_object)?,
-                published_at: meta
-                    .get("published_at")
-                    .and_then(|entry| entry.parse().ok())
-                    .ok_or_else(invalid_object)?,
+                dates,
             });
         }
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.published_at));
+        entries.sort_by(|a, b| b.dates.at.cmp(&a.dates.at).then_with(|| b.key.cmp(&a.key)));
         // Never report complete calendar coverage for a truncated response.
         let next = if page.truncated() {
             Some(
@@ -318,7 +432,20 @@ impl Repository {
     }
 }
 
-fn slug_key(kind: Kind, slug: &str) -> String {
+fn metadata_times(meta: &HashMap<String, String>) -> Result<(i64, i64)> {
+    let release = meta
+        .get("published_at")
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(invalid_object)?;
+    let first = meta
+        .get("first_published_at")
+        .map(|value| value.parse().map_err(|_| invalid_object()))
+        .transpose()?
+        .unwrap_or(release);
+    Ok((first, release))
+}
+
+pub(super) fn slug_key(kind: Kind, slug: &str) -> String {
     format!("{PREFIX}/names/{}/{slug}.json", kind.segment())
 }
 
