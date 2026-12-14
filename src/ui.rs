@@ -80,7 +80,7 @@ pub fn Document(
                     script { r#type: "module", src: "/reader/calendar-clock/start.js" }
                 }
             }
-            body {
+            body { class: "glass-app reader-site",
                 a { class: "skip-link", href: "#main", "跳到正文" }
                 header { class: "frame workspace-header",
                     a { class: "tap-link workspace-brand", lang: SITE_NAME_LANG, href: "/", "{SITE_NAME}" }
@@ -134,7 +134,8 @@ pub(crate) fn reader_masthead(
                 span { class: "brand-mark", aria_hidden: "true", "I" }
                 span { class: "site-name", "{SITE_NAME}" }
             }
-            nav { class: "primary-nav", aria_label: "主导航",
+            nav { class: "primary-nav reader-glass-nav", aria_label: "主导航",
+                span { class: "glass-track", hidden: true, aria_hidden: "true" }
                 for &(path, icon, label) in destinations {
                     a {
                         class: "tap-link", href: path, aria_label: label, title: label,
@@ -222,16 +223,17 @@ pub fn Home(articles: Vec<&'static Article>, recent_notes: Vec<PublishedShort>) 
     rsx! {
         div { class: "home",
             header { class: "page-heading home-heading",
+                p { class: "reader-kicker", "笔记与文章" }
                 h1 { "个人写作空间" }
             }
             div { class: "reader-columns home-columns",
-                aside { class: "home-intro", aria_label: "站点简介",
+                aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
                     h2 { "{ABOUT_TITLE}" }
                     p { class: "page-summary", "{SITE_INTRO}" }
                     AboutEntry {}
                 }
                 div { class: "reader-stack home-writing",
-                    section { class: "panel feature-panel", aria_labelledby: "writing-title", id: "writing",
+                    section { class: "panel glass-surface feature-panel glass-lifted glass-glint-track", aria_labelledby: "writing-title", id: "writing",
                         if let Some(article) = articles.first() {
                             p { class: "section-label feature-kicker",
                                 OutlineIcon { icon: Glyph::Article }
@@ -251,7 +253,7 @@ pub fn Home(articles: Vec<&'static Article>, recent_notes: Vec<PublishedShort>) 
                         }
                     }
                     if articles.len() > 1 {
-                        section { class: "panel more-articles", aria_labelledby: "more-writing",
+                        section { class: "panel glass-surface more-articles glass-frosted", aria_labelledby: "more-writing",
                             div { class: "panel-heading",
                                 h2 { id: "more-writing", "更多文章" }
                                 a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" }
@@ -265,7 +267,7 @@ pub fn Home(articles: Vec<&'static Article>, recent_notes: Vec<PublishedShort>) 
                     }
                 }
                 aside { class: "reader-context reader-stack home-context",
-                    section { class: "panel home-short", aria_labelledby: "latest-short-title",
+                    section { class: "panel glass-surface home-short glass-sheen", aria_labelledby: "latest-short-title",
                         div { class: "panel-heading",
                             h2 { id: "latest-short-title", "近期短记" }
                             a { class: "tap-link", href: SHORTS_URL, "全部短记 →" }
@@ -293,7 +295,7 @@ pub fn Home(articles: Vec<&'static Article>, recent_notes: Vec<PublishedShort>) 
                         }
                     }
                     if let Some(month_url) = month {
-                        a { class: "panel tap-link context-link", href: month_url,
+                        a { class: "panel glass-surface tap-link context-link", href: month_url,
                             OutlineIcon { icon: Glyph::Calendar }
                             "按月份浏览短记"
                             span { aria_hidden: "true", "→" }
@@ -318,7 +320,7 @@ pub(crate) fn AboutEntry() -> Element {
 #[component]
 pub(crate) fn SiteContext(#[props(default)] about_link: bool) -> Element {
     rsx! {
-        aside { class: "panel site-context", aria_labelledby: "site-context-title",
+        aside { class: "panel glass-surface site-context", aria_labelledby: "site-context-title",
             h2 { id: "site-context-title", lang: SITE_NAME_LANG, "{SITE_NAME}" }
             p { class: "page-summary", "{SITE_INTRO}" }
             if about_link { AboutEntry {} }
@@ -331,7 +333,7 @@ pub fn About() -> Element {
     let body = markdown::render(ABOUT_MARKDOWN, "");
     rsx! {
         div { class: "reader-columns",
-            article { class: "panel article-reading about-reading", aria_labelledby: "about-title",
+            article { class: "panel glass-surface article-reading about-reading glass-reading glass-frosted", aria_labelledby: "about-title",
                 div { class: "article-inner",
                     h1 { id: "about-title", "{ABOUT_TITLE}" }
                     div { class: "prose markdown-body article-prose", dangerous_inner_html: body.html }
@@ -345,7 +347,7 @@ pub fn About() -> Element {
 #[component]
 pub fn ArticleList(articles: Vec<&'static Article>) -> Element {
     let index = rsx! {
-        section { class: "panel article-index", aria_labelledby: "all-articles",
+        section { class: "panel glass-surface article-index", aria_labelledby: "all-articles",
             div { class: "panel-heading",
                 h1 { id: "all-articles", "文章" }
                 span { class: "item-count", "共 {articles.len()} 篇" }
@@ -538,7 +540,7 @@ pub(crate) fn article_reading(
     back_label: &str,
 ) -> Element {
     rsx! {
-        article { class: "panel article-reading",
+        article { class: "panel glass-surface article-reading glass-reading",
             div { class: "article-inner",
                 a { class: "tap-link read-back", href: "{list_url}",
                     span { aria_hidden: "true", "←" }
@@ -607,12 +609,12 @@ pub(crate) fn article_layout(
             {body}
             aside { class: "reader-context reader-stack article-context", aria_label: "文章信息",
                 if !headings.is_empty() {
-                    nav { class: "panel contents", aria_labelledby: "contents-title",
+                    nav { class: "panel glass-surface contents", aria_labelledby: "contents-title",
                         h2 { id: "contents-title", tabindex: "-1", "文章目录" }
                         {article_contents(headings)}
                     }
                 }
-                section { class: "panel article-info", aria_labelledby: "article-info-title",
+                section { class: "panel glass-surface article-info", aria_labelledby: "article-info-title",
                     h2 { id: "article-info-title", "关于这篇文章" }
                     dl {
                         if !authors.is_empty() {

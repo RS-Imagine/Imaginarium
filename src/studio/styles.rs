@@ -7,12 +7,13 @@ pub(super) fn studio_stylesheet() -> String {
     draft_navigation(&mut css);
     article_filters(&mut css);
     article_status(&mut css);
+    theme::liquid_glass::studio(&mut css);
     css
 }
 
 pub(super) fn stylesheet() -> String {
+    // Reuse the reader’s light/dark palette without a Studio override.
     let mut css = theme::stylesheet();
-    theme::studio_palettes(&mut css);
     layout(&mut css);
     controls(&mut css);
     content(&mut css);

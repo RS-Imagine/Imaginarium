@@ -28,7 +28,7 @@ pub(super) fn page(grant: &Grant, url: &Url) -> Result<Response> {
         "私有图片",
         rsx! {
             header { class: "studio-page-heading", h1 { "私有图片" } }
-            section { class: "panel studio-editor", aria_label: "上传私有图片",
+            section { class: "panel glass-surface studio-editor glass-reading", aria_label: "上传私有图片",
                 form { method: "post", action: PAGE, enctype: "multipart/form-data", class: "studio-login-form",
                     input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                     div { class: "studio-field",

@@ -29,7 +29,7 @@ pub(crate) fn CalendarLauncher(
             OutlineIcon { icon: Glyph::Calendar }
         }
         section {
-            class: "panel calendar-panel calendar-drawer", id: "shorts-calendar-drawer",
+            class: "panel glass-surface calendar-panel calendar-drawer glass-floating", id: "shorts-calendar-drawer",
             "popover": "auto", role: "dialog", aria_labelledby: "shorts-calendar-drawer-title",
             div { class: "panel-heading",
                 h2 { class: "calendar-title", id: "shorts-calendar-drawer-title",
@@ -55,7 +55,7 @@ pub fn ShortsPage(notes: Vec<PublishedShort>) -> Element {
     let dates = calendar_dates(&notes);
     rsx! {
         div { class: "reader-columns",
-            section { class: "panel shorts-stream", aria_labelledby: "shorts-timeline",
+            section { class: "panel glass-surface shorts-stream glass-frosted", aria_labelledby: "shorts-timeline",
                 header { class: "timeline-heading",
                     div { class: "panel-heading",
                         h1 { id: "shorts-timeline", "短记" }
@@ -70,7 +70,7 @@ pub fn ShortsPage(notes: Vec<PublishedShort>) -> Element {
                 }
                 ShortFeed { notes }
             }
-            aside { class: "panel reader-context calendar-panel shorts-calendar-preview",
+            aside { class: "panel glass-surface reader-context calendar-panel shorts-calendar-preview glass-frosted",
                 div { class: "panel-heading",
                     h2 { class: "calendar-title",
                         OutlineIcon { icon: Glyph::Calendar }
@@ -117,7 +117,7 @@ pub fn CalendarPage(
     rsx! {
         PageHeading { title: heading, summary: "短记日历 · 北京时间" }
         section { class: "reader-columns context-first", aria_labelledby: "calendar-heading",
-            aside { class: "panel reader-context calendar-panel",
+            aside { class: "panel glass-surface reader-context calendar-panel glass-frosted",
                 div { class: "panel-heading",
                     h2 { class: "calendar-title", id: "calendar-heading",
                         OutlineIcon { icon: Glyph::Calendar }
@@ -128,7 +128,7 @@ pub fn CalendarPage(
                 CalendarMonthNav { month, first_month, last_month, link_to_month: daily }
                 CalendarGrid { month, selected: daily.then_some(date), dates }
             }
-            div { class: "panel shorts-stream",
+            div { class: "panel glass-surface shorts-stream glass-frosted",
                 ShortFeed {
                     notes: displayed,
                     empty_message,

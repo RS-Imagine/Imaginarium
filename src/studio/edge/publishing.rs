@@ -104,7 +104,7 @@ pub(super) async fn manage(
                     }
                 }
             }
-            section { class: "panel studio-preview-panel studio-publication-panel", aria_labelledby: "publication-title",
+            section { class: "panel glass-surface studio-preview-panel studio-publication-panel glass-lifted", aria_labelledby: "publication-title",
                 header { class: "studio-preview-heading",
                     h2 { id: "publication-title", "{title}" }
                     p { class: "studio-muted", "{status}" }
@@ -249,7 +249,7 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
                 Response::from_html(ui::reading("首页", ROOT, page, None, false, true))?;
             // Only this document loads the optional public Wasm. Preserve all other policies.
             response.headers_mut().set("content-security-policy", concat!(
-                "default-src 'none'; style-src 'self'; img-src 'none'; form-action 'none'; ",
+                "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'; ",
                 "base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
             ))?;
             Ok(response)
@@ -259,7 +259,7 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
             crate::content::ABOUT_URL,
             rsx! {
                 div { class: "reader-columns",
-                    article { class: "panel article-reading about-reading",
+                    article { class: "panel glass-surface article-reading about-reading glass-reading glass-frosted",
                         div { class: "article-inner",
                             h1 { "关于本站" }
                             div { class: "prose",
@@ -320,7 +320,7 @@ async fn search(studio: &Studio, url: &Url) -> Result<Response> {
     matches.sort_by_key(|item| std::cmp::Reverse(item.published_at));
     let page = rsx! {
         div { class: "reader-columns",
-            section { class: "panel shorts-stream",
+            section { class: "panel glass-surface shorts-stream glass-frosted",
                 header { class: "timeline-heading",
                     h1 { "搜索文章和短记" }
                     form { role: "search", class: "reader-search", method: "get", action: "/search/",
@@ -388,9 +388,12 @@ fn home(
     };
     rsx! {
         div { class: "home",
-            header { class: "page-heading home-heading", h1 { "个人写作空间" } }
+            header { class: "page-heading home-heading",
+                p { class: "reader-kicker", "笔记与文章" }
+                h1 { "个人写作空间" }
+            }
             div { class: "reader-columns home-columns",
-                aside { class: "home-intro", aria_label: "站点简介",
+                aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
                     h2 { "{ABOUT_TITLE}" }
                     p { class: "page-summary", "{SITE_INTRO}" }
                     a { class:"tap-link about-entry", href:"/search/", "搜索" }
@@ -400,7 +403,7 @@ fn home(
                     a { class: "tap-link about-entry", href: "/feed.xml", "订阅 RSS" }
                 }
                 div { class: "reader-stack home-writing",
-                    section { class: "panel feature-panel", aria_labelledby: "writing-title",
+                    section { class: "panel glass-surface feature-panel glass-lifted glass-glint-track", aria_labelledby: "writing-title",
                         div { class: "panel-heading",
                             p { class: "section-label feature-kicker", OutlineIcon { icon: Glyph::Article } "文章" }
                             a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" }
@@ -417,14 +420,14 @@ fn home(
                         } else { {ui::home_empty(Kind::Article,article_next.as_deref())} }
                     }
                     if articles.len() > 1 {
-                        section { class: "panel more-articles",
+                        section { class: "panel glass-surface more-articles glass-frosted",
                             h2 { "更多文章" }
                             {article_cards(&articles[1..articles.len().min(5)],false)}
                         }
                     }
                 }
                 aside { class: "reader-context reader-stack home-context",
-                    section { class: "panel home-short",
+                    section { class: "panel glass-surface home-short glass-sheen",
                         div { class: "panel-heading",
                             h2 { "短记" }
                             a { class: "tap-link", href: SHORTS_URL, "全部短记 →" }
@@ -524,7 +527,7 @@ async fn read_list(
         location,
         rsx! {
             div { class: "reader-columns",
-                section { class: "panel shorts-stream",
+                section { class: "panel glass-surface shorts-stream glass-frosted",
                     header { class: "timeline-heading",
                         h1 { "{kind.label()}" }
                         p { class: "timeline-intro", "本页按发布时间倒序排列（北京时间）" }
@@ -601,7 +604,7 @@ fn shorts_page(
         (true, false, false) => "本月没有公开短记。",
     };
     let panel = rsx! {
-        aside { class: if filtered { "panel reader-context calendar-panel" } else { "panel reader-context calendar-panel shorts-calendar-preview" },
+        aside { class: if filtered { "panel glass-surface reader-context calendar-panel glass-frosted" } else { "panel glass-surface reader-context calendar-panel shorts-calendar-preview glass-frosted" },
             div { class: "panel-heading",
                 h2 { class: "calendar-title", OutlineIcon { icon: Glyph::Calendar } "短记日历" }
                 if filtered {
@@ -622,7 +625,7 @@ fn shorts_page(
         }
     };
     let feed = rsx! {
-        section { class: "panel shorts-stream",
+        section { class: "panel glass-surface shorts-stream glass-frosted",
             header { class: "timeline-heading",
                 div { class: "panel-heading",
                     h1 { "{heading}" }
@@ -739,7 +742,7 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
             span { aria_hidden: "true", "← " }
             "返回{kind.label()}列表"
         }
-        article { class: "panel article-reading",
+        article { class: "panel glass-surface article-reading glass-reading",
             header { class: "article-headline",
                 h1 { "{title}" }
                 if !snapshot.fields.summary.is_empty() {
@@ -798,7 +801,7 @@ fn reading_problem(code: u16, message: &str) -> Result<Response> {
         title,
         "",
         rsx! {
-            section { class: "panel article-reading",
+            section { class: "panel glass-surface article-reading glass-reading",
                 h1 { "{title}" }
                 p { "{message}" }
                 a { class: "tap-link return-link", href: ROOT, "返回公开阅读" }

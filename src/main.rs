@@ -87,6 +87,10 @@ fn reader_assets() -> io::Result<()> {
     theme::article_link_title(&mut css, "h2");
     fs::write(root.join("theme.css"), css)?;
     fs::write(
+        root.join(theme::GLASS_FILTER_PATH.trim_start_matches('/')),
+        theme::glass_optics(),
+    )?;
+    fs::write(
         root.join(theme::LIST_MARKER_PATH.trim_start_matches('/')),
         theme::list_marker_stylesheet(),
     )?;

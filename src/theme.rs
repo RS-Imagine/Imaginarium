@@ -1,3 +1,5 @@
+pub(crate) mod liquid_glass;
+pub use liquid_glass::{FILTER_PATH as GLASS_FILTER_PATH, optics as glass_optics};
 use std::fmt::{Display, Write};
 
 mod list_marker;
@@ -64,43 +66,6 @@ const DARK: Palette = Palette {
         color: Color(0, 0, 0),
         panel_opacity: 0.28,
         dock_opacity: 0.44,
-    },
-};
-
-#[cfg(target_arch = "wasm32")]
-const STUDIO_LIGHT: Palette = Palette {
-    paper: Color(240, 243, 239),
-    surface: Color(248, 250, 247),
-    rail: Color(231, 236, 230),
-    ink: Color(31, 44, 39),
-    muted: Color(77, 96, 87),
-    accent: Color(34, 87, 76),
-    on_accent: Color(247, 253, 250),
-    line: Color(209, 222, 212),
-    wash: Color(231, 237, 231),
-    selected: Color(213, 229, 221),
-    elevation: Elevation {
-        color: Color(36, 56, 46),
-        panel_opacity: 0.055,
-        dock_opacity: 0.12,
-    },
-};
-#[cfg(target_arch = "wasm32")]
-const STUDIO_DARK: Palette = Palette {
-    paper: Color(24, 25, 24),
-    surface: Color(31, 33, 31),
-    rail: Color(44, 47, 45),
-    ink: Color(232, 240, 233),
-    muted: Color(183, 201, 190),
-    accent: Color(169, 215, 199),
-    on_accent: Color(20, 50, 43),
-    line: Color(59, 73, 65),
-    wash: Color(47, 52, 48),
-    selected: Color(49, 69, 58),
-    elevation: Elevation {
-        color: Color(0, 0, 0),
-        panel_opacity: 0.23,
-        dock_opacity: 0.4,
     },
 };
 
@@ -425,6 +390,7 @@ pub fn stylesheet() -> String {
         &[("transition", "background-color 140ms ease")],
     );
     css.push_str("}\n");
+    liquid_glass::append(&mut css, SHELL.tablet_min_rem);
     css
 }
 
@@ -2371,16 +2337,6 @@ fn note_styles(css: &mut String) {
         css,
         "a.calendar-day[data-calendar-today][aria-current='date']",
         &[("box-shadow", "inset 0 0 0 2px var(--on-accent)")],
-    );
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn studio_palettes(css: &mut String) {
-    palettes(
-        css,
-        "body.studio:has(.studio-shell, .studio-login)",
-        &STUDIO_LIGHT,
-        &STUDIO_DARK,
     );
 }
 

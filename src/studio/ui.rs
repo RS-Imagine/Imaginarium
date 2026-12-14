@@ -41,7 +41,7 @@ fn document(title: String, page: Element, stylesheet: &str, body_class: &str) ->
                 title { "{title}" }
                 link { rel: "stylesheet", href: "{stylesheet}" }
             }
-            body { class: body_class, {page} }
+            body { class: "{body_class} glass-app", {page} }
         }
     });
     format!("<!doctype html>\n<html lang=\"zh-CN\" class=\"studio-document\">{html}</html>\n")
@@ -83,7 +83,7 @@ pub(super) fn login(message: Option<&str>, account_login: bool) -> String {
             main { class: "studio-login",
                 div { class: "studio-signin",
                     StudioBrand {}
-                    section { class: "panel studio-login-panel", aria_labelledby: "login-heading",
+                    section { class: "panel glass-surface studio-login-panel glass-lifted", aria_labelledby: "login-heading",
                         h1 { id: "login-heading", "站主登录" }
                         p { class: "studio-muted", "{intro}" }
                         if let Some(message) = message {
@@ -116,7 +116,7 @@ pub(super) fn problem(message: &str) -> String {
         "无法继续",
         rsx! {
             main { class: "studio-login",
-                section { class: "panel studio-login-panel",
+                section { class: "panel glass-surface studio-login-panel glass-lifted",
                     h1 { "无法继续" }
                     p { role: "alert", "{message}" }
                     a { class: "studio-button", href: "/studio/", "返回 Studio" }
@@ -184,7 +184,7 @@ pub(super) fn workspace(
                         a { class: "studio-home", href: "/studio/", target: target, rel: rel, "data-draft-switch": target, "{SITE_NAME} Studio" }
                         details { class: "studio-quick-menu",
                             summary { class: "studio-button", "更多" }
-                            div { class: "panel studio-quick-panel",
+                            div { class: "panel glass-surface studio-quick-panel glass-floating",
                                 a { class: "studio-back", href: "/studio/", target: target, rel: rel, "data-draft-switch": target, "{SITE_NAME} Studio" }
                                 StudioTools { csrf: csrf.to_owned(), local, editing }
                             }
@@ -286,7 +286,7 @@ pub(super) fn draft_list(
                         }
                     }
                 }
-                div { class: "panel studio-list-surface",
+                div { class: "panel glass-surface studio-list-surface glass-frosted",
                     if kind == Kind::Article && !empty_articles {
                         form { class: "studio-title-filter", role: "search", aria_label: "文章筛选",
                             method: "get", action: "{list_url}",
@@ -368,7 +368,7 @@ pub(super) fn draft_list(
                 }
             }
             if let Some(row) = rows.first() {
-                aside { class: "panel studio-list-context", aria_labelledby: "studio-first-draft",
+                aside { class: "panel glass-surface studio-list-context", aria_labelledby: "studio-first-draft",
                     p { class: "studio-muted", "本页第一项" }
                     h2 { id: "studio-first-draft", "{row.draft.fields.display_title(kind)}" }
                     if !row.draft.fields.summary.is_empty() {
@@ -506,11 +506,11 @@ pub(super) fn editor(
             div { class: "studio-edit-layout",
                 details { class: "studio-picker-mobile",
                     summary { class: "studio-button", "切换稿件" }
-                    div { class: "panel studio-picker-sheet",
+                    div { class: "panel glass-surface studio-picker-sheet glass-floating",
                         DraftNavigation { context: context.clone(), choices: choices.clone(), unavailable: choices_unavailable }
                     }
                 }
-                section { class: "panel studio-editor", aria_label: "草稿正文",
+                section { class: "panel glass-surface studio-editor glass-reading", aria_label: "草稿正文",
                     if live_assets::AVAILABLE {
                         div { class: "studio-live-toolbar",
                             div { id: "studio-live-switch", class: "studio-live-switch", role: "group", aria_label: "编辑视图", hidden: true,
@@ -548,11 +548,11 @@ pub(super) fn editor(
                     }
                 }
                 aside { class: "studio-editor-context", aria_label: "稿件与文档信息",
-                    section { class: "panel studio-picker-desktop",
+                    section { class: "panel glass-surface studio-picker-desktop glass-frosted",
                         h2 { "{kind.label()}稿件" }
                         DraftNavigation { context: context.clone(), choices, unavailable: choices_unavailable }
                     }
-                    section { class: "panel studio-editor-actions", aria_labelledby: "studio-document-info",
+                    section { class: "panel glass-surface studio-editor-actions glass-frosted", aria_labelledby: "studio-document-info",
                         h2 { id: "studio-document-info", "文档信息" }
                         div { class: "studio-field",
                             label { r#for: "draft-authors",
@@ -673,7 +673,7 @@ pub(super) fn preview(context: ListContext, draft: &Draft) -> Element {
                 a { class: "studio-button is-primary", href: context.publication_url(&draft.id), "管理发布" }
             }
         }
-        article { class: "panel studio-preview-panel",
+        article { class: "panel glass-surface studio-preview-panel glass-reading",
             header { class: "studio-preview-heading",
                 p { class: "studio-muted", "此预览仅在 Studio 内可见。保存草稿不会更新公开版本。" }
                 h2 { "{draft.fields.display_title(kind)}" }

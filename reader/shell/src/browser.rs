@@ -68,6 +68,49 @@ pub fn start() -> Result<()> {
     if !shell.at_root() {
         return Ok(());
     }
+    // Track the actual pointer without an idle animation loop. Coarse input
+    // uses the tapped target for its rim highlight; all links remain native.
+    let s = shell.clone();
+    let mut last = None;
+    listen(&shell.nav, "pointermove", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if pointer.pointer_type() == "touch" || !pointer.is_primary() {
+            return;
+        }
+        let rect = s.nav.get_bounding_client_rect();
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let quantize = |position: f64, start: f64, size: f64| {
+            (50.0 * ((position - start) / size).clamp(0.0, 1.0)).round() as u8 * 2
+        };
+        let x = quantize(f64::from(pointer.client_x()), rect.left(), rect.width());
+        let y = quantize(f64::from(pointer.client_y()), rect.top(), rect.height());
+        if let Some(html) = s.nav.dyn_ref::<HtmlElement>() {
+            let style = html.style();
+            if last == Some((x, y))
+                && !style
+                    .get_property_value("--glass-pointer-x")
+                    .unwrap_or_default()
+                    .is_empty()
+            {
+                return;
+            }
+            let _ = style.set_property("--glass-pointer-x", &format!("{x}%"));
+            let _ = style.set_property("--glass-pointer-y", &format!("{y}%"));
+            last = Some((x, y));
+        }
+    })?;
+    let s = shell.clone();
+    listen(&shell.nav, "pointerleave", move |_| {
+        if let Some(html) = s.nav.dyn_ref::<HtmlElement>() {
+            let style = html.style();
+            let _ = style.remove_property("--glass-pointer-x");
+            let _ = style.remove_property("--glass-pointer-y");
+        }
+    })?;
     let s = shell.clone();
     listen(&shell.nav, "pointerdown", move |e| {
         if e.dyn_ref::<PointerEvent>()
@@ -88,6 +131,61 @@ pub fn start() -> Result<()> {
         let current = s.views.borrow().current;
         s.cancel(current);
     })?;
+    // Opt-in pointer lighting for glass surfaces. One delegated
+    // listener also handles sections inserted by the same-address navigation.
+    // No pending frame or timer when the pointer is idle.
+    let active_glass = Rc::new(RefCell::new(None::<HtmlElement>));
+    let s = active_glass.clone();
+    listen(&shell.document, "pointermove", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if pointer.pointer_type() == "touch" || !pointer.is_primary() {
+            return;
+        }
+        let next = target(&event, ".glass-glint-track")
+            .and_then(|element| element.dyn_into::<HtmlElement>().ok());
+        let mut active = s.borrow_mut();
+        if active.as_ref() != next.as_ref() {
+            if let Some(previous) = active.take() {
+                let _ = previous.style().remove_property("--im-local-glint-x");
+            }
+            *active = next;
+        }
+        if let Some(surface) = active.as_ref() {
+            let bounds = surface.get_bounding_client_rect();
+            if bounds.width() > 0.0 {
+                let fraction = (f64::from(pointer.client_x()) - bounds.left()) / bounds.width();
+                let percent = (fraction.clamp(0., 1.) * 25.).round() as u8 * 4;
+                let style = surface.style();
+                let position = format!("{percent}%");
+                if style
+                    .get_property_value("--im-local-glint-x")
+                    .ok()
+                    .as_deref()
+                    != Some(position.as_str())
+                {
+                    let _ = style.set_property("--im-local-glint-x", &position);
+                }
+            }
+        }
+    })?;
+    if let Some(root) = shell.document.document_element() {
+        let active = active_glass.clone();
+        listen(&root, "pointerleave", move |_| {
+            if let Some(surface) = active.borrow_mut().take() {
+                let _ = surface.style().remove_property("--im-local-glint-x");
+            }
+        })?;
+    }
+    for event in ["blur", "pagehide"] {
+        let active = active_glass.clone();
+        listen(&shell.window, event, move |_| {
+            if let Some(surface) = active.borrow_mut().take() {
+                let _ = surface.style().remove_property("--im-local-glint-x");
+            }
+        })?;
+    }
     let s = shell.clone();
     listen(&shell.document, "click", move |event| {
         if let Some(mouse) = event.dyn_ref::<MouseEvent>() {
