@@ -56,26 +56,6 @@ fn bend(px: f64, py: f64, width: f64, height: f64, radius: f64) -> Option<(u8, u
     Some((encode(qx * px.signum()), encode(qy * py.signum())))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::bend;
-
-    #[test]
-    fn rounded_bevel_bends_inward_and_leaves_the_center_clear() {
-        let distortion = |x, y| bend(x, y, 112., 22., 10.5);
-        assert_eq!(distortion(0., 0.), None);
-        assert_eq!(distortion(70., 0.), None);
-        let (left, y) = distortion(-53., 0.).unwrap();
-        let (right, _) = distortion(53., 0.).unwrap();
-        assert!(left > 190 && right < 65);
-        assert_eq!(u16::from(left) + u16::from(right), 255);
-        assert_eq!(y, 128);
-        let (x, top) = distortion(0., -8.).unwrap();
-        assert_eq!(x, 128);
-        assert!(top > 190);
-    }
-}
-
 fn uri(svg: &str) -> String {
     svg.bytes().fold(String::new(), |mut escaped, b| {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {

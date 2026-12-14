@@ -1,21 +1,10 @@
 mod aliases;
 mod authors;
 mod backup;
-mod cloudink_adopt;
-#[allow(dead_code)] // Prepared for a separate, explicit preview integration.
-mod cloudink_attested;
-mod cloudink_capture;
-#[allow(dead_code)] // Separately wired only by the dedicated preview Worker.
-mod cloudink_managed_preview;
-mod cloudink_public;
-mod cloudink_reader;
-mod cloudink_release;
-mod cloudink_source;
 mod media;
 mod publications;
 mod publishing;
 mod repository;
-mod restore_preview;
 mod site;
 mod site_icons;
 
@@ -56,7 +45,6 @@ struct Studio {
     owner: OwnerLogin,
     session_scope: String,
     data: Repository,
-    cloudink_source: Option<cloudink_source::Source>,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +65,6 @@ impl Studio {
             origin,
             owner: OwnerLogin::configured(&username, &password)?,
             data: Repository(env.bucket(BUCKET_BINDING).ok()?),
-            cloudink_source: cloudink_source::Source::configured(env),
         })
     }
 }
@@ -129,63 +116,15 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
         "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     };
     let url = request.url()?;
-    let mut formal_indexable = false;
     let result = if !url.username().is_empty()
         || url.password().is_some()
         || !(site_origin(&url) || is_local_https(&url))
     {
         problem(421, "请使用本站的 HTTPS 地址。")
     } else {
-        use cloudink_release::Selection;
-        match cloudink_release::select(&env, &url) {
-            Selection::Invalid => problem(421, "当前地址未配置为正式站点。"),
-            Selection::WwwAlias(canonical) => {
-                cloudink_release::redirect_alias(&url, &canonical, request.method())
-            }
-            Selection::Canonical => {
-                let read = matches!(request.method(), Method::Get | Method::Head);
-                let path = url.path();
-                if read && matches!(path, "/admin" | "/admin/") {
-                    Response::empty().and_then(|response| {
-                        let mut response = response.with_status(302);
-                        response.headers_mut().set("location", "/studio/")?;
-                        Ok(response)
-                    })
-                } else if path.starts_with(site_icons::PREFIX)
-                    || cloudink_public::native_route(&url)
-                {
-                    formal_indexable = read
-                        && url.query().is_none()
-                        && matches!(routes::reader(path), routes::Reader::Detail(..));
-                    dispatch_native(&mut request, &env, &url).await
-                } else {
-                    formal_indexable = read && cloudink_public::formal_indexable(&url);
-                    cloudink_public::dispatch(
-                        &env,
-                        &url,
-                        request.method(),
-                        cloudink_public::Mode::Formal,
-                    )
-                    .await
-                }
-            }
-            Selection::Inactive => {
-                match cloudink_managed_preview::ManagedPreview::read(&env, &url).await {
-                    Ok(Some(connection)) => {
-                        dispatch_managed_preview(&env, &url, request.method(), &connection).await
-                    }
-                    Err(_) => problem(503, "无法验证这个只读预览的绑定。没有使用其他来源。"),
-                    Ok(None) => {
-                        if let Some(mode) = cloudink_public::preview_mode(&env, &url)
-                            && !(mode.combines() && cloudink_public::native_route(&url))
-                        {
-                            cloudink_public::dispatch(&env, &url, request.method(), mode).await
-                        } else {
-                            dispatch_native(&mut request, &env, &url).await
-                        }
-                    }
-                }
-            }
+        match Studio::configured(&env, url.origin().ascii_serialization()) {
+            Some(studio) => dispatch(&mut request, &studio, &url).await,
+            None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
         }
     };
     let mut response = match result {
@@ -201,11 +140,9 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     ] {
         response.headers_mut().set(name, value)?;
     }
-    if !(formal_indexable && matches!(response.status_code(), 200 | 301)) {
-        response
-            .headers_mut()
-            .set("x-robots-tag", "noindex, nofollow")?;
-    }
+    response
+        .headers_mut()
+        .set("x-robots-tag", "noindex, nofollow")?;
     if !response.headers().has("content-security-policy")? {
         response
             .headers_mut()
@@ -214,49 +151,7 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     Ok(response)
 }
 
-async fn dispatch_managed_preview(
-    env: &Env,
-    url: &Url,
-    method: Method,
-    connection: &cloudink_managed_preview::ManagedPreview,
-) -> Result<Response> {
-    if !cloudink_public::needs_attested_source(url, &method) {
-        // Styles, robots, unknown paths and rejected methods never touch the
-        // source release. In particular, this still cannot expose Studio.
-        return cloudink_public::dispatch(env, url, method, cloudink_public::Mode::Preview).await;
-    }
-    let media = url.path().starts_with("/cloudink-media/");
-    let unavailable = || {
-        if media {
-            Response::empty().map(|response| response.with_status(404))
-        } else {
-            problem(
-                503,
-                "无法校验 CloudInk 的当前发布内容。没有回退到其他数据。",
-            )
-        }
-    };
-    let Ok(evidence) = connection.evidence().await else {
-        return unavailable();
-    };
-    let response =
-        cloudink_public::dispatch_attested(env, url, method, &evidence, connection.source_origin())
-            .await?;
-    if connection.finish(&evidence).await.is_err() {
-        return unavailable();
-    }
-    Ok(response)
-}
-
-async fn dispatch_native(request: &mut Request, env: &Env, url: &Url) -> Result<Response> {
-    match Studio::configured(env, url.origin().ascii_serialization()) {
-        Some(studio) => dispatch(request, &studio, env).await,
-        None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
-    }
-}
-
-async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<Response> {
-    let url = request.url()?;
+async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<Response> {
     if url.origin().ascii_serialization() != studio.origin || url.scheme() != "https" {
         return problem(421, "请使用 Studio 的专用 HTTPS 地址。");
     }
@@ -277,7 +172,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
     }
     if !routes::studio(path) {
         return if read {
-            publishing::read(studio, &url).await
+            publishing::read(studio, url).await
         } else {
             Response::error("仅支持读取。", 405)
         };
@@ -290,7 +185,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
             );
         }
         (LOGIN, true) => return login_page(200, None),
-        (LOGIN, false) => return login(request, studio, &url).await,
+        (LOGIN, false) => return login(request, studio, url).await,
         _ => {}
     }
 
@@ -303,9 +198,6 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
     let Some(grant) = studio.data.session(&token_hash).await? else {
         return unauthorized(read);
     };
-    if path.starts_with(cloudink_capture::PREFIX) {
-        return cloudink_capture::run(env, studio, &grant, &url, request).await;
-    }
     match (path, read) {
         (site_icons::UPLOAD, false) => {
             return site_icons::upload(studio, &grant, &token_hash, request).await;
@@ -321,36 +213,9 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
     if path == backup::EXPORT && !read {
         return backup::export(studio, &grant, &token_hash, request).await;
     }
-    if path == restore_preview::PAGE && !read {
-        return restore_preview::check(studio, &grant, &token_hash, request).await;
-    }
-    if path == cloudink_source::PAGE {
-        return if read {
-            cloudink_source::page(studio, &grant).await
-        } else {
-            problem(405, "CloudInk 来源只支持读取。")
-        };
-    }
-    if path.starts_with(cloudink_adopt::PREFIX) {
-        return cloudink_adopt::run(request, studio, &grant, &url, env, &token_hash).await;
-    }
-    if path == cloudink_reader::PAGE || path.starts_with(cloudink_reader::PREFIX) {
-        return if read {
-            cloudink_reader::page(
-                studio,
-                &grant,
-                &url,
-                method == Method::Head,
-                cloudink_adopt::enabled(env, &url),
-            )
-            .await
-        } else {
-            problem(405, "CloudInk 读者预览只支持读取。")
-        };
-    }
     if path == site::PAGE {
         return if read {
-            site::page(studio, &grant, &url).await
+            site::page(studio, &grant, url).await
         } else {
             site::save(studio, &grant, &token_hash, request).await
         };
@@ -360,14 +225,14 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
     }
     if path == authors::PAGE {
         return if read {
-            authors::page(&grant, &url)
+            authors::page(&grant, url)
         } else {
             authors::save(request, studio, &grant, &token_hash).await
         };
     }
     if path == media::PAGE {
         return if read {
-            media::page(studio, &grant, &url).await
+            media::page(studio, &grant, url).await
         } else {
             media::upload(request, studio, &grant, &token_hash).await
         };
@@ -406,7 +271,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
     };
     let context = ListContext::parse(kind, url.query());
     match (parts.next(), parts.next(), parts.next(), read) {
-        (None, None, None, true) => list(studio, &grant, context, &url).await,
+        (None, None, None, true) => list(studio, &grant, context, url).await,
         (Some("new"), None, None, true) => {
             editor(
                 studio,
@@ -429,7 +294,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, env: &Env) -> Result<R
             let Some(draft) = studio.data.get(kind, id).await? else {
                 return missing();
             };
-            let just_saved = query_number::<u64>(&url, "saved") == Some(draft.revision);
+            let just_saved = query_number::<u64>(url, "saved") == Some(draft.revision);
             editor(
                 studio,
                 &grant,
@@ -740,7 +605,8 @@ async fn save(
             .filter(|header| header.revision == expected),
         None => None,
     };
-    let dates = Dates::form(form.date, form.updated, prior.as_ref().map(|p| &p.dates));
+    let prior_dates = prior.as_ref().map(|p| p.dates());
+    let dates = Dates::form(form.date, form.updated, prior_dates.as_ref());
     let mut author_names = form.author_names.as_deref().map(Fields::author_names);
     let mut legacy_byline = form.authors;
     if let (Some(input), Some(prior)) = (&form.author_names, &prior)
@@ -763,16 +629,12 @@ async fn save(
         markdown: form.markdown,
     };
     fields.normalize(kind);
-    let validation = if let Some(prior) = prior
-        && prior.dates.date != fields.dates.date
-        && (prior.adoption.is_some() || studio.data.publication(kind, id).await?.generation != 0)
+    let validation = if let Some(prior) = prior_dates
+        && prior.date != fields.dates.date
+        && studio.data.publication(kind, id).await?.generation != 0
     {
-        fields.dates.date = prior.dates.date;
-        Err(if prior.adoption.is_some() {
-            "私有修改稿保留旧站原发布日期或时间。"
-        } else {
-            "首次发布后不能改动原发布日期或时间。"
-        })
+        fields.dates.date = prior.date;
+        Err("首次发布后不能改动原发布日期或时间。")
     } else {
         fields.validate(kind)
     };
@@ -1019,19 +881,11 @@ async fn editor(
         ui::EditorResources {
             drafts: drafts.as_deref(),
             date_locked: revision.is_some()
-                && ((cloudink_adopt::reserved_draft_id(id)
-                    && studio
-                        .data
-                        .draft_header(kind, id)
-                        .await
-                        .map_or(true, |row| {
-                            row.is_some_and(|header| header.adoption.is_some())
-                        }))
-                    || studio
-                        .data
-                        .publication(kind, id)
-                        .await
-                        .map_or(true, |state| state.generation != 0)),
+                && studio
+                    .data
+                    .publication(kind, id)
+                    .await
+                    .map_or(true, |state| state.generation != 0),
             // A settings read failure must not discard unsaved form input.
             reading_font: if live_assets::AVAILABLE {
                 site::preview_font(studio).await.unwrap_or_default()

@@ -1,4 +1,4 @@
-//! Explicit CloudInk address claims. A claim routes only through a visible publication gate.
+//! Explicit address aliases. A claim routes only through a visible publication gate.
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use worker::{Request, Response, Result};
@@ -68,12 +68,6 @@ pub(super) async fn save(
     }
     let kind = context.kind;
     let header = studio.data.draft_header(kind, id).await?;
-    if header
-        .as_ref()
-        .is_some_and(|header| header.adoption.is_some())
-    {
-        return problem(409, "旧站副本是私有修改稿，不能登记公开别名。");
-    }
     if header.is_none() && studio.data.publication(kind, id).await?.generation == 0 {
         return missing();
     }

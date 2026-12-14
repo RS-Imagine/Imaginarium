@@ -1,11 +1,8 @@
 //! Dioxus document shell and page layouts. Content and theme values live in their own modules.
-use crate::content::{
-    ABOUT_MARKDOWN, ABOUT_TITLE, ABOUT_URL, ARTICLES_URL, Article, SITE_INTRO, SITE_NAME,
-    SITE_NAME_LANG,
-};
 use crate::{
+    content::{ABOUT_TITLE, ABOUT_URL, ARTICLES_URL, SITE_NAME, SITE_NAME_LANG},
     markdown,
-    notes::{PublishedShort, SHORTS_URL, calendar_url, permalink},
+    notes::SHORTS_URL,
     studio::site::SiteSettings,
 };
 use dioxus::prelude::*;
@@ -31,7 +28,6 @@ pub(crate) fn Document(
     route: String,
     title: Option<String>,
     site: SiteSettings,
-    #[props(default)] calendar_clock: bool,
     #[props(default)] reader_shell: bool,
     #[props(default)] rss: bool,
     #[props(default)] list_marker: bool,
@@ -84,9 +80,6 @@ pub(crate) fn Document(
                 if rss { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
                 if reader_shell || route == SHORTS_URL || route.starts_with("/shorts/page/") {
                     script { r#type: "module", src: "/reader/shell/start.js" }
-                }
-                if calendar_clock {
-                    script { r#type: "module", src: "/reader/calendar-clock/start.js" }
                 }
             }
             body { class: "glass-app reader-site", "data-reading-font": site.reading_font.key(),
@@ -222,108 +215,6 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
 }
 
 #[component]
-pub fn PageHeading(title: String, summary: &'static str) -> Element {
-    rsx! {
-        header { class: "page-heading",
-            h1 { "{title}" }
-            p { class: "page-summary", "{summary}" }
-        }
-    }
-}
-
-#[component]
-pub fn Home(articles: Vec<&'static Article>, recent_notes: Vec<PublishedShort>) -> Element {
-    let month = recent_notes
-        .first()
-        .map(|note| calendar_url(note.date.date(), false));
-    rsx! {
-        div { class: "home",
-            header { class: "page-heading home-heading",
-                p { class: "reader-kicker", "笔记与文章" }
-                h1 { "个人写作空间" }
-            }
-            div { class: "reader-columns home-columns",
-                aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
-                    h2 { "{ABOUT_TITLE}" }
-                    p { class: "page-summary", "{SITE_INTRO}" }
-                    AboutEntry {}
-                }
-                div { class: "reader-stack home-writing",
-                    section { class: "panel glass-surface feature-panel glass-lifted glass-glint-track", aria_labelledby: "writing-title", id: "writing",
-                        if let Some(article) = articles.first() {
-                            p { class: "section-label feature-kicker",
-                                OutlineIcon { icon: Glyph::Article }
-                                "最近发布"
-                            }
-                            h2 { id: "writing-title", class: "feature-title",
-                                a { href: article.url, "{article.title}" }
-                            }
-                            p { class: "feature-summary", "{article.summary}" }
-                            Byline { example: article.example, label: article.date, datetime: article.date.to_owned(), authors: article.authors }
-                            a { class: "tap-link feature-read", href: article.url,
-                                "阅读全文"
-                                span { aria_hidden: "true", "→" }
-                            }
-                        } else {
-                            h2 { id: "writing-title", "还没有文章。" }
-                        }
-                    }
-                    if articles.len() > 1 {
-                        section { class: "panel glass-surface more-articles glass-frosted", aria_labelledby: "more-writing",
-                            div { class: "panel-heading",
-                                h2 { id: "more-writing", "更多文章" }
-                                a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" }
-                            }
-                            ul { class: "article-list",
-                                for article in articles.iter().copied().skip(1).take(4) {
-                                    li { key: "{article.url}", ArticleCard { article } }
-                                }
-                            }
-                        }
-                    }
-                }
-                aside { class: "reader-context reader-stack home-context",
-                    section { class: "panel glass-surface home-short glass-sheen", aria_labelledby: "latest-short-title",
-                        div { class: "panel-heading",
-                            h2 { id: "latest-short-title", "近期短记" }
-                            a { class: "tap-link", href: SHORTS_URL, "全部短记 →" }
-                        }
-                        if recent_notes.is_empty() {
-                            p { class: "empty-notes", "还没有短记。" }
-                        }
-                        for note in recent_notes {
-                            {
-                                let stamp = note.date.format("%Y-%m-%dT%H:%M:00+08:00").to_string();
-                                let excerpt = note.short.markdown.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
-                                rsx! {
-                                    div { class: "short-preview",
-                                        Byline { example: note.short.example, label: note.short.beijing_time,
-                                            datetime: stamp, authors: note.short.authors }
-                                        a { class: "tap-link short-preview-link", href: permalink(note.short.slug),
-                                            if let Some(title) = note.short.title {
-                                                strong { "{title}" }
-                                            }
-                                            span { "{excerpt}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(month_url) = month {
-                        a { class: "panel glass-surface tap-link context-link", href: month_url,
-                            OutlineIcon { icon: Glyph::Calendar }
-                            "按月份浏览短记"
-                            span { aria_hidden: "true", "→" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
 pub(crate) fn AboutEntry() -> Element {
     rsx! {
         a { class: "tap-link about-entry", href: ABOUT_URL,
@@ -344,101 +235,6 @@ pub(crate) fn SiteContext(#[props(default)] about_link: bool) -> Element {
             if about_link { AboutEntry {} }
         }
     }
-}
-
-#[component]
-pub fn About() -> Element {
-    let body = markdown::render(ABOUT_MARKDOWN, "");
-    rsx! {
-        div { class: "reader-columns",
-            article { class: "panel glass-surface article-reading about-reading glass-reading glass-frosted", aria_labelledby: "about-title",
-                div { class: "article-inner",
-                    h1 { id: "about-title", "{ABOUT_TITLE}" }
-                    div { class: "prose markdown-body article-prose", dangerous_inner_html: body.html }
-                }
-            }
-            SiteContext {}
-        }
-    }
-}
-
-#[component]
-pub fn ArticleList(articles: Vec<&'static Article>) -> Element {
-    let index = rsx! {
-        section { class: "panel glass-surface article-index", aria_labelledby: "all-articles",
-            div { class: "panel-heading",
-                h1 { id: "all-articles", "文章" }
-                span { class: "item-count", "共 {articles.len()} 篇" }
-            }
-            if articles.is_empty() {
-                p { class: "article-index-empty", "还没有发布的文章。" }
-            }
-            for group in articles.chunk_by(|a, b| article_month(a) == article_month(b)) {
-                {
-                    let month = article_month(group[0]);
-                    let (year, number) = month.rsplit_once('-').expect("validated article month");
-                    let number = number.trim_start_matches('0');
-                    rsx! {
-                        section { key: "{month}", class: "article-month", aria_labelledby: "archive-{month}",
-                            h2 { id: "archive-{month}", "{year} 年 {number} 月" }
-                            ol { class: "article-archive-list", role: "list",
-                                for &article in group {
-                                    li { key: "{article.url}", ArticleArchiveEntry { article } }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    };
-    rsx! {
-        div { class: "reader-columns",
-            {index}
-            SiteContext { about_link: true }
-        }
-    }
-}
-
-fn article_month(article: &Article) -> &str {
-    // The static build validates article dates and sorts them before rendering.
-    article
-        .date
-        .rsplit_once('-')
-        .expect("validated article date")
-        .0
-}
-
-#[component]
-fn ArticleArchiveEntry(article: &'static Article) -> Element {
-    let id = article.url.trim_matches('/').replace('/', "-");
-    let title_id = format!("{id}-title");
-    let date_id = format!("{id}-date");
-    let short_date = &article.date[article.date.len() - 5..];
-    rsx! {
-        a {
-            class: "article-archive-link", href: article.url,
-            aria_labelledby: "{title_id}", aria_describedby: "{date_id}",
-            time { id: "{date_id}", datetime: article.date, title: article.date, "{short_date}" }
-            div {
-                h3 { id: "{title_id}", "{article.title}" }
-                if !article.authors.is_empty() || article.example {
-                    div { class: "byline",
-                        AuthorList { authors: article.authors }
-                        if article.example { span { class: "example-label", "示例" } }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ArticleCard(article: &'static Article) -> Element {
-    let byline = rsx! {
-        Byline { example: article.example, label: article.date, datetime: article.date.to_owned(), authors: article.authors }
-    };
-    article_card_link(article.url, article.title, article.summary, byline, false)
 }
 
 pub(crate) fn article_card_link(
@@ -468,55 +264,6 @@ pub(crate) fn article_card_link(
                 {byline}
             }
             span { class: "article-arrow", aria_hidden: "true", "→" }
-        }
-    }
-}
-
-#[component]
-fn AuthorList(authors: &'static [&'static str], #[props(default)] show_initials: bool) -> Element {
-    rsx! {
-        if !authors.is_empty() {
-            span { class: "author-list",
-                for name in authors {
-                    {
-                        let chip = rsx! { span { class: "author-chip", "{name}" } };
-                        if show_initials && let Some(initial) = name.trim_start().chars().next() {
-                            rsx! {
-                                span { class: "author-credit",
-                                    span { class: "author-initial", aria_hidden: "true", "{initial}" }
-                                    {chip}
-                                }
-                            }
-                        } else {
-                            chip
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn Byline(
-    example: bool,
-    label: &'static str,
-    datetime: String,
-    authors: &'static [&'static str],
-    #[props(default)] time_link: Option<String>,
-    #[props(default)] show_initials: bool,
-) -> Element {
-    rsx! {
-        div { class: "byline",
-            AuthorList { authors, show_initials }
-            if let Some(href) = time_link {
-                a { class: "tap-link note-permalink", href, aria_label: "{label}，永久链接", title: "永久链接",
-                    time { datetime: "{datetime}", "{label}" }
-                }
-            } else {
-                time { datetime: "{datetime}", "{label}" }
-            }
-            if example { span { class: "example-label", "示例" } }
         }
     }
 }
@@ -589,31 +336,6 @@ pub(crate) fn article_reading(
             }
         }
     }
-}
-
-#[component]
-pub fn ArticlePage(article: &'static Article) -> Element {
-    let markdown = markdown::render(article.markdown, "");
-    let authors = article.authors.join("、");
-    let byline = rsx! {
-        Byline {
-            example: article.example, label: article.date, datetime: article.date.to_owned(),
-            authors: article.authors, show_initials: true,
-        }
-    };
-    article_layout(
-        article_reading(
-            article.title,
-            article.summary,
-            byline,
-            &markdown,
-            ARTICLES_URL,
-            "返回列表",
-        ),
-        &markdown.headings,
-        &authors,
-        rsx! { time { datetime: article.date, "{article.date}" } },
-    )
 }
 
 pub(crate) fn article_layout(

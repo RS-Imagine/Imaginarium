@@ -78,7 +78,6 @@ pub(super) enum Transition {
     Conflict,
     Revoked,
     Taken,
-    Adopted,
 }
 
 impl Repository {
@@ -96,13 +95,6 @@ impl Repository {
         requested_slug: Option<String>,
         token_hash: &str,
     ) -> Result<Transition> {
-        if self
-            .draft_header(kind, id)
-            .await?
-            .is_some_and(|header| header.adoption.is_some())
-        {
-            return Ok(Transition::Adopted);
-        }
         let key = state_key(kind, id);
         let (condition, prior) = self.record::<Publication>(&key).await?.map_or_else(
             || (absent(), Publication::default()),
@@ -267,17 +259,14 @@ impl Repository {
         if self.session(token_hash).await?.is_none() {
             return Ok(Some(Transition::Revoked));
         }
-        let header = self.draft_header(kind, id).await?;
-        if header
-            .as_ref()
-            .is_some_and(|header| header.adoption.is_some())
+        if let Some(revision) = revision
+            && self
+                .draft_header(kind, id)
+                .await?
+                .map(|header| header.revision)
+                != Some(revision)
         {
-            return Ok(Some(Transition::Adopted));
-        }
-        if let Some(revision) = revision {
-            if header.as_ref().map(|header| header.revision) != Some(revision) {
-                return Ok(Some(Transition::Conflict));
-            }
+            return Ok(Some(Transition::Conflict));
         }
         Ok(None)
     }

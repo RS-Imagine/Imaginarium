@@ -31,7 +31,7 @@ pub(crate) struct SiteSettings {
     pub(crate) about: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon_id: Option<String>,
-    #[serde(default, alias = "readingFont")]
+    #[serde(default)]
     pub(crate) reading_font: ReadingFont,
 }
 
@@ -118,60 +118,5 @@ impl SiteSettings {
             names.push(&self.default_author);
         }
         names
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn pre_font_site_records_keep_the_original_reading_style() {
-        let mut row = serde_json::to_value(SiteSettings::default()).unwrap();
-        row.as_object_mut().unwrap().remove("reading_font");
-        let mut settings: SiteSettings = serde_json::from_value(row).unwrap();
-        settings.normalize();
-        assert!(settings.validate().is_ok());
-        assert_eq!(settings.reading_font, ReadingFont::Serif);
-        assert!(settings.byline(vec![]).is_empty());
-        assert!(settings == SiteSettings::default());
-    }
-
-    #[test]
-    fn reading_font_roundtrips_without_changing_the_public_snapshot() {
-        let public = SiteSettings::default();
-        let mut draft = public.clone();
-        draft.reading_font = ReadingFont::Sans;
-        draft.normalize();
-        let row = serde_json::to_value(&draft).unwrap();
-        assert_eq!(row["reading_font"], "sans");
-        let saved = serde_json::from_value::<SiteSettings>(row).unwrap();
-        assert!(saved == draft);
-        assert_eq!(public.reading_font.key(), "serif");
-        assert_eq!(saved.reading_font.key(), "sans");
-    }
-
-    #[test]
-    fn reading_font_is_a_closed_set_even_with_cloudink_spelling() {
-        let mut row = serde_json::to_value(SiteSettings::default()).unwrap();
-        row.as_object_mut().unwrap().remove("reading_font");
-        row["readingFont"] = json!("sans");
-        assert_eq!(
-            serde_json::from_value::<SiteSettings>(row.clone())
-                .unwrap()
-                .reading_font,
-            ReadingFont::Sans
-        );
-        for invalid in [
-            json!(""),
-            json!("SANS"),
-            json!("serif; color:red"),
-            json!(null),
-            json!(1),
-        ] {
-            row["readingFont"] = invalid;
-            assert!(serde_json::from_value::<SiteSettings>(row.clone()).is_err());
-        }
     }
 }

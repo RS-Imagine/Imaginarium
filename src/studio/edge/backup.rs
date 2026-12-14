@@ -100,7 +100,7 @@ impl Backup {
     }
 }
 
-pub(super) fn backup_metadata(
+fn backup_metadata(
     key: &str,
     metadata: std::collections::HashMap<String, String>,
 ) -> BTreeMap<String, String> {

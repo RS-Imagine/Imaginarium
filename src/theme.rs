@@ -400,82 +400,13 @@ pub fn stylesheet() -> String {
     );
     css.push_str("}\n");
     liquid_glass::append(&mut css, SHELL.tablet_min_rem);
-    // The CloudInk adapter shares palette and components, but keeps the
-    // original reader's header and compact right rail.
-    css.push_str(r#"
-.reader-site.legacy-reader .workspace-header {
-  display:flex; justify-content:space-between; gap: .6rem;
-}
-.reader-site.legacy-reader main.frame { padding-block-start:0; }
-.legacy-header-actions {
-  display:flex; align-items:center; gap:.5rem; flex:none;
-}
-.legacy-preview-pill {
-  color:var(--muted); font-size:.75rem; white-space:nowrap;
-  padding:.25rem .5rem; border:1px solid var(--line); border-radius:1rem;
-}
-.legacy-reader .legacy-welcome { margin-block:0 clamp(14px,2vw,22px); }
-.legacy-reader .legacy-welcome h1 { font-size:1.25rem; line-height:1.45; }
-.legacy-reader .legacy-welcome p { margin-block:.2rem 0; }
-.legacy-reader .legacy-columns { align-items:start; }
-.legacy-reader .legacy-main-stack, .legacy-reader .legacy-context { min-width:0; }
-.legacy-reader .legacy-profile { padding:var(--inset); }
-.legacy-reader .legacy-profile-heading { display:flex; gap:.8rem; align-items:center; min-width:0; }
-.legacy-reader .legacy-profile-heading > div { min-width:0; overflow-wrap:anywhere; }
-.legacy-reader .legacy-profile-avatar { width:52px; height:52px; border-radius:50%; object-fit:cover; flex:none; }
-.legacy-reader .legacy-profile .return-link { margin-block-start:.75rem; }
-.legacy-reader .short-preview-link { overflow-wrap:anywhere; line-height:1.7; }
-.legacy-reader .short-preview { padding-block:.75rem; margin-block:.25rem; }
-.legacy-reader .panel-heading { flex-wrap:wrap; }
-.legacy-reader .legacy-list-heading { margin-block-end:1rem; align-items:baseline; }
-.legacy-reader .legacy-author-filters { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-block:0 1rem; }
-.legacy-reader .legacy-author-filters > * { padding:.35rem .65rem; border:1px solid var(--line); border-radius:1rem; }
-.legacy-reader .legacy-author-filters [aria-current] { background:var(--selected); }
-.legacy-reader .legacy-shorts .shorts-results > .article-reading {
-  padding:1.2rem 0; border:0; border-block-end:1px solid var(--line);
-  border-radius:0; background:transparent; box-shadow:none;
-  backdrop-filter:none; -webkit-backdrop-filter:none;
-}
-.legacy-reader .legacy-shorts .article-prose { font-size:1rem; line-height:1.8; min-width:0; }
-.legacy-reader .legacy-shorts .article-prose p { margin-block:.3em; }
-.legacy-reader .legacy-shorts .note-header { margin-block-end:.6rem; }
-.legacy-reader .legacy-shorts .note-header h2 { font-size:.875rem; }
-.legacy-reader .primary-nav.reader-glass-nav > .glass-track { display:none !important; }
-.legacy-reader .primary-nav.reader-glass-nav > a[aria-current]:not(:active):not([data-press]) {
-  background:var(--selected); background-color:color-mix(in srgb,var(--ink) 10%,transparent);
-}
-.legacy-reader .primary-nav.reader-glass-nav > a[aria-current]:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
-@media (width < 48rem) {
-  .legacy-reader .primary-nav.reader-glass-nav { grid-template-columns:repeat(5,minmax(0,1fr)); }
-  .legacy-reader .primary-nav.reader-glass-nav > a { min-width:0; padding-inline:.125rem; }
-}
-.legacy-reader :is(.article-link,.feature-title,.article-prose,.byline) { overflow-wrap:anywhere; }
-.legacy-reader .legacy-header-actions .return-link { margin:0; white-space:nowrap; }
-@media (prefers-reduced-motion: no-preference) {
-  html[data-cloudink-shell-ready] main[data-reader-view] { view-transition-name:cloudink-main; }
-  html[data-cloudink-shell-ready]::view-transition { pointer-events:none; }
-  html[data-cloudink-shell-ready]::view-transition-group(root),
-  html[data-cloudink-shell-ready]::view-transition-group(cloudink-main) { animation:none; }
-  html[data-cloudink-shell-ready]::view-transition-old(root) { animation:none; opacity:0; }
-  html[data-cloudink-shell-ready]::view-transition-new(root) { animation:none; }
-  html[data-cloudink-shell-ready]::view-transition-old(cloudink-main) { animation:cloudink-old-view 180ms ease-out both; }
-  html[data-cloudink-shell-ready]::view-transition-new(cloudink-main) { animation:cloudink-new-view 180ms ease-out both; }
-}
-@keyframes cloudink-old-view { from { opacity:1; } to { opacity:0; } }
-@keyframes cloudink-new-view { from { opacity:0; } to { opacity:1; } }
-
-@media (width < 40rem) {
-  .legacy-reader .legacy-welcome { margin-inline:0; }
-  .legacy-reader .legacy-preview-pill { padding-inline:.35rem; }
-}
-"#);
     css
 }
 
 fn reader_feedback(css: &mut String) {
     rule(
         css,
-        "#view-status:not(:empty),#cloudink-view-status:not(:empty)",
+        "#view-status:not(:empty)",
         &[
             ("position", "fixed"),
             ("inset-block-start", "max(8px, env(safe-area-inset-top))"),
@@ -1324,7 +1255,6 @@ fn page_styles(css: &mut String) {
             ("overflow-wrap", "anywhere"),
         ],
     );
-    rule(css, ".example-label", &[("color", "var(--muted)")]);
     rule(
         css,
         ".return-link",

@@ -3,8 +3,6 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use worker::{Request, Response, Result, Url};
 
-use crate::markdown::{self, Markdown};
-
 use super::super::{
     dates::PublishedDates,
     feed,
@@ -53,22 +51,6 @@ pub(super) async fn manage(
     }
     let state = studio.data.publication(kind, id).await?;
     let draft = studio.data.draft_header(kind, id).await?;
-    if let Some(origin) = draft.as_ref().and_then(|header| header.adoption.as_ref()) {
-        return screen(
-            notice.map_or(200, |(code, _)| code),
-            grant,
-            kind,
-            "仅私有修改稿",
-            rsx! {
-                section { class: "panel glass-surface studio-editor",
-                    h1 { "仅私有修改稿" }
-                    p { "旧站原公开地址：" code { "{origin.path}" } }
-                    p { "这份副本只能编辑和保存。此试用阶段不发布、撤回或登记别名，不会改变旧站或公开列表。" }
-                    a { class: "studio-button", href: context.edit_url(id), "返回私有编辑" }
-                }
-            },
-        );
-    }
     let revision = draft.as_ref().map(|draft| draft.revision);
     if revision.is_none() && state.generation == 0 {
         return missing();
@@ -189,21 +171,6 @@ pub(super) async fn change(
     if !accepts_csrf(grant, &form.csrf) {
         return invalid_form();
     }
-    if studio
-        .data
-        .draft_header(kind, id)
-        .await?
-        .is_some_and(|header| header.adoption.is_some())
-    {
-        return manage(
-            studio,
-            grant,
-            context,
-            id,
-            Some((409, "旧站副本只能保存为私有修改稿。")),
-        )
-        .await;
-    }
     let draft = match form.action {
         Action::Withdraw => None,
         Action::Publish => {
@@ -257,16 +224,6 @@ pub(super) async fn change(
             .await
         }
         Transition::Revoked => unauthorized(false),
-        Transition::Adopted => {
-            manage(
-                studio,
-                grant,
-                context,
-                id,
-                Some((409, "旧站副本只能保存为私有修改稿。")),
-            )
-            .await
-        }
     }
 }
 
@@ -331,8 +288,7 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
             Ok(response)
         }
         Reader::About => {
-            let about =
-                public_markdown(&site.about, &studio.origin).map_err(|_| invalid_object())?;
+            let about = site::render_about(&site.about, url).map_err(|_| invalid_object())?;
             reading(
                 crate::content::ABOUT_TITLE,
                 crate::content::ABOUT_URL,
@@ -690,10 +646,7 @@ fn home(
     }
 }
 
-pub(super) fn listed_authors<'a>(
-    entry: &'a PublishedEntry,
-    site: &'a SiteSettings,
-) -> Vec<&'a str> {
+fn listed_authors<'a>(entry: &'a PublishedEntry, site: &'a SiteSettings) -> Vec<&'a str> {
     match &entry.authors {
         Some(names) => site.byline(names.iter().map(String::as_str).collect()),
         None => Vec::new(), // Legacy metadata has no byline; never guess before loading the snapshot.
@@ -839,7 +792,7 @@ const SHORT_PAGE_SIZE: usize = 3;
 const CATALOG_BATCH: u32 = 128;
 const CATALOG_READS: usize = 8;
 
-pub(super) async fn catalog(studio: &Studio, kind: Kind) -> Result<(Vec<PublishedEntry>, bool)> {
+async fn catalog(studio: &Studio, kind: Kind) -> Result<(Vec<PublishedEntry>, bool)> {
     let mut all = Vec::new();
     let mut cursor = None;
     for _ in 0..CATALOG_READS {
@@ -1184,7 +1137,7 @@ fn public_time(dates: PublishedDates) -> Element {
     rsx! { SavedTime { at: dates.at } }
 }
 
-pub(super) fn article_byline(dates: PublishedDates) -> Element {
+fn article_byline(dates: PublishedDates) -> Element {
     rsx! {
         div { class: "byline",
             span {
@@ -1294,15 +1247,6 @@ async fn read_detail(
                 }
             }
         }
-    })
-}
-
-fn public_markdown(source: &str, origin: &str) -> std::result::Result<Markdown, &'static str> {
-    let base = Url::parse(origin).expect("validated Studio origin");
-    markdown::render_public(source, &|link| {
-        base.join(link).is_ok_and(|target| {
-            target.host_str() == base.host_str() && routes::studio(target.path())
-        })
     })
 }
 

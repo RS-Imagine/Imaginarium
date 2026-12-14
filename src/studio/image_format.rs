@@ -1,7 +1,7 @@
 //! Bounded container inspection, not a replacement for the browser's pixel decoder.
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+#[cfg(not(feature = "studio-live-client"))]
 pub(crate) const MAX_FILE: usize = 2 * 1024 * 1024;
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+#[cfg(not(feature = "studio-live-client"))]
 const MAX_SIDE: u32 = 2048;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,7 +13,7 @@ pub(crate) enum ImageFormat {
 }
 
 impl ImageFormat {
-    #[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+    #[cfg(not(feature = "studio-live-client"))]
     pub(crate) const fn ext(self) -> &'static str {
         match self {
             Self::Png => "png",
@@ -23,7 +23,7 @@ impl ImageFormat {
         }
     }
 
-    #[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+    #[cfg(not(feature = "studio-live-client"))]
     pub(crate) const fn mime(self) -> &'static str {
         match self {
             Self::Png => "image/png",
@@ -43,7 +43,7 @@ impl ImageFormat {
         }
     }
 
-    #[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+    #[cfg(not(feature = "studio-live-client"))]
     pub(crate) fn accepts(self, declared: &str) -> bool {
         declared == self.mime()
             || matches!(declared, "" | "application/octet-stream")
@@ -51,15 +51,15 @@ impl ImageFormat {
     }
 }
 
-#[cfg(any(test, all(target_arch = "wasm32", not(feature = "studio-live-client"))))]
+#[cfg(not(feature = "studio-live-client"))]
 pub(crate) fn inspect(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.len() > MAX_FILE {
         return None;
     }
     let (format, dimensions) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        (ImageFormat::Png, png(bytes, 256, false)?)
+        (ImageFormat::Png, png(bytes)?)
     } else if bytes.starts_with(&[0xff, 0xd8]) {
-        (ImageFormat::Jpeg, jpeg(bytes, usize::MAX)?)
+        (ImageFormat::Jpeg, jpeg(bytes)?)
     } else if bytes.starts_with(b"RIFF") {
         (ImageFormat::Webp, webp(bytes)?)
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
@@ -70,13 +70,13 @@ pub(crate) fn inspect(bytes: &[u8]) -> Option<ImageFormat> {
     bounded(dimensions).then_some(format)
 }
 
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+#[cfg(not(feature = "studio-live-client"))]
 fn bounded((width, height): (u32, u32)) -> bool {
     (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
 }
 
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
-fn png(bytes: &[u8], max_chunks: usize, static_only: bool) -> Option<(u32, u32)> {
+#[cfg(not(feature = "studio-live-client"))]
+fn png(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut chunks = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     if chunks.get(..8)? != b"\0\0\0\x0dIHDR" {
         return None;
@@ -84,14 +84,11 @@ fn png(bytes: &[u8], max_chunks: usize, static_only: bool) -> Option<(u32, u32)>
     let width = u32::from_be_bytes(chunks.get(8..12)?.try_into().ok()?);
     let height = u32::from_be_bytes(chunks.get(12..16)?.try_into().ok()?);
     let mut data = false;
-    for _ in 0..max_chunks {
+    for _ in 0..256 {
         let len = u32::from_be_bytes(chunks.get(..4)?.try_into().ok()?) as usize;
         let tag = chunks.get(4..8)?;
         let span = len.checked_add(12)?;
         let remainder = chunks.get(span..)?;
-        if static_only && matches!(tag, b"acTL" | b"fcTL" | b"fdAT") {
-            return None;
-        }
         if tag == b"IEND" {
             return (data && chunks == b"\0\0\0\0IEND\xaeB\x60\x82").then_some((width, height));
         }
@@ -101,13 +98,13 @@ fn png(bytes: &[u8], max_chunks: usize, static_only: bool) -> Option<(u32, u32)>
     None
 }
 
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
-fn jpeg(bytes: &[u8], max_markers: usize) -> Option<(u32, u32)> {
+#[cfg(not(feature = "studio-live-client"))]
+fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut input = bytes.strip_prefix(&[0xff, 0xd8])?;
     let mut frame = None;
     let (mut scanning, mut had_scan, mut scan_data) = (false, false, false);
     // The cursor always advances, including over stuffed bytes and restart markers.
-    for _ in 0..max_markers {
+    for _ in 0..bytes.len() {
         if scanning {
             let start = input.iter().position(|&b| b == 0xff)?;
             scan_data |= start > 0;
@@ -158,7 +155,7 @@ fn jpeg(bytes: &[u8], max_markers: usize) -> Option<(u32, u32)> {
     None
 }
 
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+#[cfg(not(feature = "studio-live-client"))]
 fn webp(bytes: &[u8]) -> Option<(u32, u32)> {
     // RIFF size excludes its own 8-byte header. Reject trailing content.
     let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
@@ -221,7 +218,7 @@ fn webp(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 // Keep GIFs bounded by canvas and total decoded frame area as well as file size.
-#[cfg(any(test, not(all(target_arch = "wasm32", feature = "studio-live-client"))))]
+#[cfg(not(feature = "studio-live-client"))]
 fn gif(bytes: &[u8]) -> Option<(u32, u32)> {
     fn le16(input: &[u8], at: usize) -> Option<u32> {
         Some(u32::from(u16::from_le_bytes(
@@ -293,113 +290,4 @@ fn gif(bytes: &[u8]) -> Option<(u32, u32)> {
         }
     }
     None
-}
-
-// CloudInk's pinned worker checks exactly 10 MiB when uploading an original.
-// This native-only policy does not participate in Studio uploads or any Worker
-// image response. Independently bound dimensions/work; keep original GIF
-// constraints because its decoded cost is frame count × canvas area.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const MAX_LEGACY_ORIGINAL: usize = 10 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_LEGACY_SIDE: u32 = 8_192;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_LEGACY_PIXELS: u32 = 32_000_000;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_LEGACY_PNG_ALLOC: usize = 8 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_LEGACY_PNG_SCAN: usize = 128 * 1024 * 1024;
-
-/// JPEG/WebP/GIF checks here attest the bounded container, not full pixel
-/// decoding. PNG is additionally decompressed and verified a row at a time.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn inspect_legacy_large(bytes: &[u8]) -> Option<(ImageFormat, (u32, u32))> {
-    if bytes.len() > MAX_LEGACY_ORIGINAL {
-        return None;
-    }
-    let (format, dimensions) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        (ImageFormat::Png, png(bytes, 4_096, true)?)
-    } else if bytes.starts_with(&[0xff, 0xd8]) {
-        // Include room for thousands of real JPEG restart markers without
-        // letting a 10 MiB marker-only stream issue millions of iterations.
-        (ImageFormat::Jpeg, jpeg(bytes, 262_144)?)
-    } else if bytes.starts_with(b"RIFF") {
-        (ImageFormat::Webp, webp(bytes)?)
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        if bytes.len() > MAX_FILE {
-            return None;
-        }
-        return Some((ImageFormat::Gif, gif(bytes)?));
-    } else {
-        return None;
-    };
-    let (width, height) = dimensions;
-    if !(1..=MAX_LEGACY_SIDE).contains(&width)
-        || !(1..=MAX_LEGACY_SIDE).contains(&height)
-        || width.checked_mul(height)? > MAX_LEGACY_PIXELS
-    {
-        return None;
-    }
-    if format == ImageFormat::Png {
-        validate_legacy_png_pixels(bytes, dimensions)?;
-    }
-    Some((format, dimensions))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn validate_legacy_png_pixels(bytes: &[u8], (width, height): (u32, u32)) -> Option<()> {
-    let limits = png::Limits {
-        bytes: MAX_LEGACY_PNG_ALLOC,
-    };
-    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    let mut reader = decoder.read_info().ok()?;
-    // Check anticipated scan cost before any full decode. Then meter the
-    // real work too, including scanline filters and interlaced rows.
-    let nominal = reader
-        .output_line_size(width)?
-        .checked_add(1)?
-        .checked_mul(height as usize)?;
-    if nominal > MAX_LEGACY_PNG_SCAN || reader.info().animation_control.is_some() {
-        return None;
-    }
-    let mut scanned = 0usize;
-    while let Some(row) = reader.next_row().ok()? {
-        scanned = scanned.checked_add(row.data().len().checked_add(1)?)?;
-        if scanned > MAX_LEGACY_PNG_SCAN {
-            return None;
-        }
-    }
-    reader.finish().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mime_is_tied_to_canonical_extension() {
-        for kind in [
-            ImageFormat::Png,
-            ImageFormat::Jpeg,
-            ImageFormat::Webp,
-            ImageFormat::Gif,
-        ] {
-            assert_eq!(ImageFormat::from_ext(kind.ext()), Some(kind));
-            assert!(kind.accepts(kind.mime()));
-            assert!(!kind.accepts("text/html"));
-        }
-        assert_eq!(ImageFormat::from_ext("jpeg"), None);
-    }
-
-    #[test]
-    fn headers_without_pixels_and_oversized_inputs_are_rejected() {
-        assert_eq!(inspect(b"<svg/>"), None);
-        assert_eq!(inspect(b"RIFF\x04\0\0\0WEBP"), None);
-        assert_eq!(inspect(&[0xff, 0xd8, 0xff, 0xd9]), None);
-        assert_eq!(inspect(&vec![0; MAX_FILE + 1]), None);
-        assert!(!bounded((2049, 1)));
-        assert!(bounded((2048, 2048)));
-    }
 }

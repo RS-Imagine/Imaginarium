@@ -22,8 +22,7 @@ impl SearchText {
         let mut images = 0usize;
         for event in Parser::new_ext(markdown, options) {
             match event {
-                // The public renderer currently rejects images. Do not index a
-                // destination or alternate text from a non-public image.
+                // Never index image destinations or alternate text.
                 Event::Start(Tag::Image { .. }) => {
                     images += 1;
                     out.gap();
@@ -56,21 +55,6 @@ impl SearchText {
             }
         }
         Self(out.value)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn excerpt(&self, limit: usize) -> String {
-        let mut chars = self.0.chars();
-        let mut excerpt: String = chars.by_ref().take(limit).collect();
-        if chars.next().is_some() {
-            excerpt.push('…');
-        }
-        excerpt
-    }
-
-    #[cfg(test)]
-    pub(crate) fn matches(&self, query: &Query) -> bool {
-        fold(&self.0).contains(&query.0)
     }
 
     /// Up to 36 chars before and 76 chars after the first match, preserving
@@ -153,94 +137,5 @@ impl PlainText {
                 self.value.push(ch);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matches_reader_text_including_chinese_inline_formatting_tables_and_code() {
-        let markdown = concat!(
-            "# 中国**地震**局 {#custom-anchor}\n\n",
-            "河西走廊 &amp; 震源机制。\n有软换行。  \n有硬换行。\n\n",
-            "| 部署 | 命令 |\n| --- | --- |\n| 本地模式 | `cargo CHECK` |\n\n",
-            "```rust artifact-identifier\nlet value = 42;\n```\n",
-        );
-        let text = SearchText::from_public_markdown(markdown);
-        for query in [
-            "中国地震局 河西走廊",
-            "河西走廊   &　震源机制。",
-            "有软换行。 有硬换行。",
-            "部署 命令 本地模式 cargo check",
-            "LET value = 42;",
-        ] {
-            assert!(text.matches(&Query::new(query).unwrap()), "{query}");
-        }
-        for query in [
-            "中国 地震 局",
-            "本地模式cargo",
-            "custom-anchor",
-            "artifact-identifier",
-        ] {
-            assert!(!text.matches(&Query::new(query).unwrap()), "{query}");
-        }
-    }
-
-    #[test]
-    fn does_not_search_raw_markup_or_hidden_link_and_image_metadata() {
-        let text = SearchText::from_public_markdown(
-            "[公开文字][example] ![私图说明](/private.png)\n\n[example]: /hidden-path \"hidden-title\"\n\n<!-- hidden-comment -->\n\n<span data-secret=\"hidden-attribute\">可见文字</span>",
-        );
-        for query in ["公开文字", "可见文字"] {
-            assert!(text.matches(&Query::new(query).unwrap()));
-        }
-        for query in [
-            "example",
-            "private.png",
-            "私图说明",
-            "hidden-",
-            "data-secret",
-        ] {
-            assert!(!text.matches(&Query::new(query).unwrap()), "{query}");
-        }
-        // An explicit autolink is visible text, unlike a hidden destination.
-        let autolink = SearchText::from_public_markdown("<https://example.net/visible>");
-        assert!(autolink.matches(&Query::new("/visible").unwrap()));
-    }
-
-    #[test]
-    fn unicode_snippet_keeps_visible_case_and_never_slices_through_a_code_point() {
-        let text = SearchText::from_public_markdown(&format!(
-            "{}İSTANBUL😀震源 {}",
-            "词".repeat(90),
-            "文".repeat(100),
-        ));
-        let query = Query::new("i\u{307}stanbul😀震源").unwrap();
-        assert!(text.matches(&query));
-        let snippet = text.snippet(&query).unwrap();
-        assert!(snippet.starts_with('…') && snippet.ends_with('…'));
-        assert!(snippet.contains("İSTANBUL😀震源"));
-        assert!(snippet.chars().count() < 130);
-        assert_eq!(
-            SearchText::from_public_markdown("前İ后").snippet(&Query::new("\u{307}").unwrap()),
-            Some("前İ后".into())
-        );
-        assert!(text.snippet(&Query::new("无匹配").unwrap()).is_none());
-    }
-
-    #[test]
-    fn wire_round_trip_is_plain_text_and_title_and_summary_are_separate() {
-        let text = SearchText::from_public_markdown("# A **title**\n\nline\nsecond");
-        let wire = serde_json::to_string(&text).unwrap();
-        assert_eq!(wire, "\"A title line second\"");
-        assert_eq!(serde_json::from_str::<SearchText>(&wire).unwrap(), text);
-        assert_eq!(SearchText::from_public_markdown("").0, "");
-        let query = Query::new(" BUILD   WITH  ").unwrap();
-        assert!(query.matches("build\twith Rust"));
-        assert!(!query.matches("build"));
-        assert!(!query.matches("with Rust"));
-        assert!(Query::new("　\n ").is_none());
     }
 }

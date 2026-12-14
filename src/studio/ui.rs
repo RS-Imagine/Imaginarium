@@ -160,6 +160,16 @@ pub(super) fn workspace(
     local: bool,
     _editing: bool,
 ) -> String {
+    // The rail and quick menu share their destinations, not their layout.
+    let writing = [
+        (Kind::Article, Glyph::Article, "文章管理", "文章管理"),
+        (Kind::Short, Glyph::Notes, "短记", "短记管理"),
+    ];
+    let settings = [
+        ("/studio/media", "私有图片", Some(Glyph::Image)),
+        ("/studio/authors", "作者头像", None),
+        ("/studio/settings", "网站设置", None),
+    ];
     render(
         title,
         rsx! {
@@ -170,24 +180,18 @@ pub(super) fn workspace(
                         StudioBrand {}
                     }
                     nav { class: if local { "studio-nav" } else { "studio-nav studio-nav-cloud" }, aria_label: "写作空间导航",
-                        for (kind, icon, label) in [(Kind::Article, Glyph::Article, "文章管理"), (Kind::Short, Glyph::Notes, "短记")] {
-                            a {
-                                href: kind.list_url(),
-                                        aria_current: (Some(kind) == active).then_some("location"),
+                        for (kind, icon, label, _) in writing {
+                            a { href: kind.list_url(), aria_current: (Some(kind) == active).then_some("location"),
                                 OutlineIcon { icon }
                                 span { "{label}" }
                             }
                         }
                         if !local {
-                            a { href: "/studio/media", aria_current: (title == "私有图片").then_some("location"),
-                                        OutlineIcon { icon: Glyph::Image }
-                                span { "私有图片" }
-                            }
-                            a { href: "/studio/authors", aria_current: (title == "作者头像").then_some("location"),
-                                span { "作者头像" }
-                            }
-                            a { href: "/studio/settings", aria_current: (title == "网站设置").then_some("location"),
-                                span { "网站设置" }
+                            for (href, label, icon) in settings {
+                                a { href, aria_current: (title == label).then_some("location"),
+                                    if let Some(icon) = icon { OutlineIcon { icon } }
+                                    span { "{label}" }
+                                }
                             }
                         }
                     }
@@ -200,12 +204,13 @@ pub(super) fn workspace(
                             summary { class: "studio-button", "更多" }
                             div { class: "panel glass-surface studio-quick-panel glass-floating",
                                 a { class: "studio-back", href: "/studio/", "{SITE_NAME} Studio" }
-                                a { class: "studio-back", href: "/studio/articles", "文章管理" }
-                                a { class: "studio-back", href: "/studio/shorts", "短记管理" }
+                                for (kind, _, _, label) in writing {
+                                    a { class: "studio-back", href: kind.list_url(), "{label}" }
+                                }
                                 if !local {
-                                    a { class: "studio-back", href: "/studio/media", "私有图片" }
-                                    a { class: "studio-back", href: "/studio/authors", "作者头像" }
-                                    a { class: "studio-back", href: "/studio/settings", "网站设置" }
+                                    for (href, label, _) in settings {
+                                        a { class: "studio-back", href, "{label}" }
+                                    }
                                 }
                                 StudioTools { csrf: csrf.to_owned(), local }
                             }

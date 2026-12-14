@@ -197,7 +197,7 @@ pub(super) async fn upload(
     redirect(&format!("{PAGE}?added={}", image.filename()))
 }
 
-fn private_link(base: &Url, source: &str) -> bool {
+pub(super) fn private_link(base: &Url, source: &str) -> bool {
     base.join(source)
         .is_ok_and(|target| target.host_str() == base.host_str() && routes::studio(target.path()))
 }

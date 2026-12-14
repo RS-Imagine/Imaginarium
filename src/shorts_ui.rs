@@ -1,10 +1,7 @@
+//! Shared mobile drawer and desktop calendar for published short notes.
 use crate::{
-    markdown,
-    notes::{
-        PublishedShort, SHORTS_INTRO, SHORTS_URL, calendar_bounds, calendar_url, month_start,
-        offset_month, permalink,
-    },
-    ui::{Byline, Glyph, OutlineIcon, PageHeading},
+    notes::{calendar_url, offset_month},
+    ui::{Glyph, OutlineIcon},
 };
 use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;
@@ -48,97 +45,6 @@ pub(crate) fn CalendarLauncher(
     }
 }
 
-#[component]
-pub fn ShortsPage(notes: Vec<PublishedShort>) -> Element {
-    let latest_month = notes.first().map(|note| month_start(note.date.date()));
-    let bounds = calendar_bounds(&notes);
-    let dates = calendar_dates(&notes);
-    rsx! {
-        div { class: "reader-columns",
-            section { class: "panel glass-surface shorts-stream glass-frosted", aria_labelledby: "shorts-timeline",
-                header { class: "timeline-heading",
-                    div { class: "panel-heading",
-                        h1 { id: "shorts-timeline", "短记" }
-                        div { class: "timeline-actions",
-                            span { class: "item-count", "共 {notes.len()} 条" }
-                            if let Some((month, (first_month, last_month))) = latest_month.zip(bounds) {
-                                CalendarLauncher { month, first_month, last_month, dates: dates.clone() }
-                            }
-                        }
-                    }
-                    p { class: "timeline-intro", "{SHORTS_INTRO}" }
-                }
-                ShortFeed { notes }
-            }
-            aside { class: "panel glass-surface reader-context calendar-panel shorts-calendar-preview glass-frosted",
-                div { class: "panel-heading",
-                    h2 { class: "calendar-title",
-                        OutlineIcon { icon: Glyph::Calendar }
-                        "短记日历"
-                    }
-                    if let Some(month) = latest_month {
-                        a { class: "tap-link calendar-month-link", href: calendar_url(month, false),
-                            aria_label: format!("按日历浏览 {} 年 {} 月", month.year(), month.month()),
-                            {month.format("%Y 年 %-m 月").to_string()}
-                        }
-                    }
-                }
-                if let Some(month) = latest_month {
-                    CalendarGrid { month, selected: None, dates }
-                } else {
-                    p { class: "empty-notes", "还没有短记。" }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn CalendarPage(
-    date: NaiveDate,
-    daily: bool,
-    notes: Vec<PublishedShort>,
-    first_month: NaiveDate,
-    last_month: NaiveDate,
-) -> Element {
-    let month = month_start(date);
-    let heading = calendar_heading(date, daily);
-    let dates = calendar_dates(&notes);
-    let displayed = notes
-        .into_iter()
-        .filter(|note| !daily || note.date.date() == date)
-        .collect::<Vec<_>>();
-    let empty_message = if daily {
-        "当天没有短记。"
-    } else {
-        "本月没有短记。"
-    };
-
-    rsx! {
-        PageHeading { title: heading, summary: "短记日历 · 北京时间" }
-        section { class: "reader-columns context-first", aria_labelledby: "calendar-heading",
-            aside { class: "panel glass-surface reader-context calendar-panel glass-frosted",
-                div { class: "panel-heading",
-                    h2 { class: "calendar-title", id: "calendar-heading",
-                        OutlineIcon { icon: Glyph::Calendar }
-                        "短记日历"
-                    }
-                    a { class: "tap-link", href: SHORTS_URL, "全部短记" }
-                }
-                CalendarMonthNav { month, first_month, last_month, link_to_month: daily }
-                CalendarGrid { month, selected: daily.then_some(date), dates }
-            }
-            div { class: "panel glass-surface shorts-stream glass-frosted",
-                ShortFeed {
-                    notes: displayed,
-                    empty_message,
-                    show_group_date: !daily,
-                }
-            }
-        }
-    }
-}
-
 pub(crate) fn calendar_heading(date: NaiveDate, daily: bool) -> String {
     date.format(if daily {
         "%Y 年 %-m 月 %-d 日"
@@ -178,10 +84,6 @@ pub(crate) fn CalendarMonthNav(
             }
         }
     }
-}
-
-fn calendar_dates(notes: &[PublishedShort]) -> std::collections::BTreeSet<NaiveDate> {
-    notes.iter().map(|note| note.date.date()).collect()
 }
 
 #[component]
@@ -232,58 +134,6 @@ pub(crate) fn note_day(day: NaiveDate) -> Element {
             time { datetime: day.format("%Y-%m-%d").to_string(),
                 {day.format("%Y 年 %-m 月 %-d 日").to_string()}
             }
-        }
-    }
-}
-
-#[component]
-fn ShortFeed(
-    notes: Vec<PublishedShort>,
-    #[props(default = "还没有短记。")] empty_message: &'static str,
-    #[props(default = true)] show_group_date: bool,
-) -> Element {
-    rsx! {
-        div { class: "note-feed",
-            if notes.is_empty() {
-                p { class: "empty-notes", "{empty_message}" }
-            }
-            for group in notes.chunk_by(|a,b| a.date.date() == b.date.date()) {
-                section { class: "note-group",
-                    if show_group_date {
-                        {note_day(group[0].date.date())}
-                    }
-                    for note in group {
-                        ShortCard { key: "{note.short.slug}", note: *note }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ShortCard(note: PublishedShort) -> Element {
-    let short = note.short;
-    let id = format!("note-{}", short.slug);
-    let heading_prefix = format!("{id}-");
-    let date = note.date.format("%Y-%m-%dT%H:%M:00+08:00").to_string();
-    let clock = short
-        .beijing_time
-        .split_once(' ')
-        .map_or(short.beijing_time, |(_, clock)| clock);
-    let rendered = markdown::render(short.markdown, &heading_prefix);
-    rsx! {
-        article { class: "note-card", id: "{id}",
-            header { class: "note-header",
-                Byline {
-                    example: short.example, label: clock, datetime: date, authors: short.authors,
-                    time_link: Some(permalink(short.slug)), show_initials: true,
-                }
-                if let Some(title) = short.title {
-                    h3 { class: "note-title", "{title}" }
-                }
-            }
-            div { class: "prose markdown-body", dangerous_inner_html: rendered.html }
         }
     }
 }

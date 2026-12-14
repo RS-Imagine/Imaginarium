@@ -22,11 +22,11 @@ struct Shell {
     loading: RefCell<Option<AbortController>>,
 }
 
-pub(super) fn required<T>(value: Option<T>) -> Result<T> {
+fn required<T>(value: Option<T>) -> Result<T> {
     value.ok_or(JsValue::UNDEFINED)
 }
 
-pub(super) fn target(event: &Event, selector: &str) -> Option<Element> {
+fn target(event: &Event, selector: &str) -> Option<Element> {
     event
         .target()?
         .dyn_into::<Element>()
@@ -36,11 +36,7 @@ pub(super) fn target(event: &Event, selector: &str) -> Option<Element> {
 }
 
 // A listener has document lifetime. JS owns the closure after registration.
-pub(super) fn listen(
-    target: &EventTarget,
-    name: &str,
-    f: impl FnMut(Event) + 'static,
-) -> Result<()> {
+fn listen(target: &EventTarget, name: &str, f: impl FnMut(Event) + 'static) -> Result<()> {
     let callback = Closure::wrap(Box::new(f) as Box<dyn FnMut(Event)>);
     target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
     callback.forget();
@@ -60,14 +56,6 @@ fn jump_to_legacy_short(window: &Window) -> Result<bool> {
 pub fn start() -> Result<()> {
     let window = required(web_sys::window())?;
     let document = required(window.document())?;
-    if document
-        .query_selector("body[data-cloudink-shell]")?
-        .is_some()
-    {
-        // CloudInk still owns its original short-note anchors. The native
-        // root adapter's legacy-permalink rewrite must never run here.
-        return super::cloudink::start(window, document);
-    }
     if jump_to_legacy_short(&window)? {
         return Ok(());
     }

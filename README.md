@@ -1,44 +1,66 @@
 # Imaginarium
 
-用 Rust 和 Dioxus 编写的个人写作站点。文章、短记和归档在同一个 Cloudflare Worker 上动态读取；`/studio/` 是单账号写作后台。发布内容不需要重新构建站点。
+用 Rust 和 Dioxus 搭建个人写作站。读者从 `/` 进入，站长在同一个域名的 `/studio/` 写作。一个 Cloudflare Worker 负责渲染和发布，一个私有 R2 桶保存内容。发布文章或短记不需要重新部署。
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/RS-Imagine/Imaginarium/tree/main)
 
-## 部署到 Cloudflare
+## 第一次部署
 
-- **新建站点**：用上面的一键部署按钮从 `main` 创建新仓库和 Worker。在同一账户开通 [R2](https://developers.cloudflare.com/r2/get-started/)，为 `STUDIO_BUCKET` 选一个全新的私有桶，不公开访问。首次部署使用 [`workers.dev`](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)，不填域名或迁移参数。
-- **使用已有 GitHub 仓库**：在 Cloudflare Workers Builds 连接仓库，生产分支选 `main`，根目录用仓库根目录。构建命令填 `npm run build`。默认部署可保留 Cloudflare 的 `npx wrangler deploy`；若使用下方的旧桶或域名构建变量，将部署命令改为 `npm run deploy`。让 `STUDIO_BUCKET` 绑定到该站已有的私有桶，不要换桶。
-- **设置登录**：在 Worker 的 Settings → Variables and Secrets 添加两项运行时 Secret：`IMAGINARIUM_STUDIO_USERNAME` 和 `IMAGINARIUM_STUDIO_PASSWORD`。用户名不含空白、最多 64 字节；密码建议用密码管理器生成 24 位以上的随机密码（至少 16 个字符、6 种不同字符、最多 256 字节）。没有默认密码，不需要 Cloudflare Access。部署后访问分配的 HTTPS 地址，再进入 `/studio/`。
+先在目标 Cloudflare 账户开通 [R2](https://developers.cloudflare.com/r2/get-started/)。无需 D1、Cloudflare Access 或自定义域名。根据是否已经持有仓库，选择一种方式：
 
-不要把密码填到仓库、构建变量或公开配置。缺少后台登录或私有存储绑定时，Worker 会返回 503。常规部署不需要 D1、额外校验桶或迁移开关。
+### 新建仓库
 
-## 站点使用
+点击上方[一键部署按钮](https://developers.cloudflare.com/workers/platform/deploy-buttons/)。它会复制源码并创建新仓库和 Worker，因此仓库名不能与已有仓库重名。为 `STUDIO_BUCKET` 指定全新的私有 R2 桶，在部署页面填写下方两个登录字段。不要开启桶的公共访问。
 
-- **读者**：从首页切换常用栏目可在同一页面更新内容；文章详情仍有可分享的链接。关闭浏览器脚本也能通过普通链接阅读。
-- **站长**：在 Studio 管理文章、短记、不同署名和头像、网站信息。登录账号只有一个；署名不是登录账号。草稿和已发布版本分开，修改草稿不会立即改变前台。
-- **部署**：正常仅更新当前 Worker 的代码，不清空已有 R2、不改文章与短记。关闭浏览器脚本、根路径导航与旧站只读试阅是不同功能，接入旧站不会自动将它变成此站的公开内容。
+### 直接使用已有 GitHub 仓库
 
-## 从 CloudInk 只读试阅（可选，不切换旧站）
+1. 在同一账户创建私有 R2 桶，默认名为 `imaginarium-private`。如果用了其他桶名，在仓库根目录的 `wrangler.json` 修改 `r2_buckets[0].bucket_name`，保留绑定名 `STUDIO_BUCKET` 和 `remote: false`。
+2. 在 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/) 连接仓库，选择 **Worker**，而不是 Pages。Worker 名称与 `wrangler.json` 的 `name` 一致，默认为 `imaginarium`。
+3. 按下表配置构建。连接已有仓库时不要依赖一键部署表单；建好 Worker 后，手动设置下方两项运行时密钥。
 
-全新站点只需要上面的 **2 个登录 Secret、1 个私有 R2 桶 `STUDIO_BUCKET`**。已有 CloudInk 的站长如果想在 Studio 试阅旧站的**当前公开版本**，只需再接入 **1 个已有的旧站 R2 桶**；不需要额外登录凭据、ZIP、预览开关、媒体报告或重复填写域名。
+| 设置 | 值 |
+| --- | --- |
+| 生产分支 | `main` |
+| 根目录 | 仓库根目录 |
+| 构建命令 | `npm run build` |
+| 部署命令 | `npx wrangler deploy` |
 
-任选一种方式，**不要两种同时配置**：
+### 登录 Studio
 
-- 推荐：在 Settings → Build → Build variables and secrets 设置 `IMAGINARIUM_CLOUDINK_SOURCE_BUCKET`，值为旧站实际使用的 R2 桶名（不是旧 Worker 中的绑定名 `STORAGE`）。保留这个构建变量，继续使用 `npm run deploy`。
-- 已通过文件管理绑定：在 `wrangler.json` 的 `r2_buckets` 追加 `{"binding":"CLOUDINK_SOURCE","bucket_name":"cloudink-existing-private","remote":false}`（换成实际旧桶名），不设置上述构建变量。不要替换 `STUDIO_BUCKET`，也不要仅在控制台手动配置后依赖后续部署保留绑定。
+在 Worker 的 **Settings → Variables and Secrets** 确认两项[运行时密钥](https://developers.cloudflare.com/workers/configuration/secrets/)已设置，类型选 **Secret**。不要把登录信息放进构建变量或提交到 Git。
 
-部署后登录 `/studio/`，打开「网站设置 → 试阅 CloudInk 已发布内容」。试阅只识别旧桶里明确指向当前发布的版本；未发布、格式不符或读到一半版本更换时不会回退到草稿或历史。连接旧桶不会导入稿件、改变公开站点或写回 CloudInk。只读是 Rust 适配器的行为，不是 R2 绑定授予的权限；`remote:false` 仅约束本地调试。
+| 名称 | 要求 |
+| --- | --- |
+| `IMAGINARIUM_STUDIO_USERNAME` | 自设登录名，最多 64 字节，不能包含空白或控制字符。 |
+| `IMAGINARIUM_STUDIO_PASSWORD` | 用密码管理器生成独立随机密码，建议 24 位以上。至少 16 个字符、6 种不同字符，最多 256 字节，不使用常见弱密码。 |
 
-未配置旧站地址时不能确认历史正文里的绝对图片地址属于旧站，后台试阅会安全降级，不会向任意网址取图。把旧 URL 切换给公开读者、开放公开旧图或运行发布迁移，都不是上述绑定自动开启的功能，需要单独验证并显式启用。
+首次部署使用分配的 HTTPS `workers.dev` 地址。打开 `/studio/` 登录，没有默认账号。若首页或登录页返回 **503 站点尚未就绪**，先核对两项密钥、密码要求、R2 绑定以及模板中的 `STUDIO_VERSION_METADATA`。发布新 Worker 版本后可能需要重新登录。
+
+## 写作与备份
+
+- **写作**：在 Studio 新建文章或短记，先点「保存草稿」，再进「管理发布」设置地址并发布。修改草稿不会改变已公开版本。一个登录账号可以管理多个署名及头像。
+- **阅读**：从首页切换文章、短记和关于，可在同一页面更新内容。详情有独立链接，也支持搜索、归档、短记日历和订阅（`/feed.xml`）。关闭浏览器脚本后仍可通过普通链接阅读。
+- **备份**：在「网站设置 → 私有备份」下载 ZIP，包含未发布内容，请私下保管。单次导出上限为 8 MiB 数据、192 条记录，超限时不会生成残缺文件。当前只支持导出，不提供文件导入或恢复。
+- **更新**：后续更新代码时沿用同一个私有桶。换桶会改变站点读取的数据，删除桶会丢失其中的内容。当前 Worker 对页面发送 `noindex, nofollow`，不应把该标记当作访问权限控制。
 
 ## 自定义域名（可选）
 
-第一次用默认域名即可。要改用自己的域名，可在 Cloudflare 的 [Domains & Routes](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) 给 Worker 添加空闲的 HTTPS 自定义域名。如果希望由部署脚本管理它，在 Settings → Build → Build variables and secrets 设置可选的 `IMAGINARIUM_CUSTOM_DOMAIN`，只填主机名（例如 `notes.example.org`），保留 `npm run deploy`，不要把域名填成运行时 Secret。
+先让默认地址正常工作。若要在部署时配置 [Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)，在 **Settings → Build → Build variables and secrets** 添加 `IMAGINARIUM_CUSTOM_DOMAIN`，填入同一 Cloudflare 账户管理的空闲主机名，不含协议、端口、路径或通配符。将部署命令改为 `npm run deploy` 后重新部署。此模式会为配置的域名生成路由并关闭 `workers.dev` 入口；默认部署命令不会读取这个构建变量。
 
-脚本配置自定义域名时会关闭该 Worker 的 `workers.dev` 入口。若已在用旧网站的正式域名，不要把它直接分配给新 Worker；迁移域名和数据应单独验证。这里的默认部署不会切换现有 CloudInk 网站。
+## 源码与构建
 
-## 代码与部署入口
+| 位置 | 职责 |
+| --- | --- |
+| `src/ui.rs`、`src/theme/`、`src/theme.rs` | Dioxus 组件与 Rust 生成的样式，前台和 Studio 共用玻璃材质及明暗主题。 |
+| `reader/shell/` | 读者端 Rust/Wasm 增强，负责同页切换和交互反馈。 |
+| `src/studio/` | 写作界面、登录、路由、R2 读写及公开版本渲染。 |
+| `build-worker.sh`、`wrangler.json` | 编译资源和 Worker，声明入口与绑定。 |
 
-- `src/studio/`：后台、内容模型和 Worker 路由；公开页面按 R2 发布状态生成。
-- `src/ui.rs`、`src/theme.rs`、`reader/shell/`：Dioxus 界面、Rust 生成的样式和浏览器端 Rust/Wasm 增强。
-- `build-worker.sh`、`wrangler.json`：生成 Worker 和前端资产；`npm run deploy` 先生成部署配置，再运行 Wrangler。
+在 Linux x86_64 环境的仓库根目录运行：
+
+```sh
+npm ci
+npm run build
+```
+
+构建脚本准备 Rust/Wasm 工具，依次生成读者端资源、Studio 实时预览和 Worker。部署入口是 `build/index.js`；`target/reader-assets` 只包含配套静态资源，不能单独作为整站发布。构建产物无需提交。

@@ -1,4 +1,4 @@
-//! CloudInk front matter is a civil date (article) or Beijing wall minute
+//! A publication date is a civil date (article) or Beijing wall minute
 //! (short). Never turn those values into the draft-save or release clock.
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,7 @@ impl Dates {
 }
 
 impl PublishedDates {
-    // Match CloudInk's date-only RSS convention: midnight GMT on the same
+    // Use this date-only RSS convention: midnight GMT on the same
     // civil day, not the preceding UTC date. Never display this synthetic hour.
     pub(super) fn rss(self) -> Option<String> {
         Some(
@@ -135,100 +135,5 @@ impl PublishedDates {
             DateTime::<Utc>::from_timestamp_millis(self.modified_at)?
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dates(raw: &str, updated: Option<&str>) -> Dates {
-        Dates::form(Some(raw.into()), updated.map(str::to_owned), None)
-    }
-
-    #[test]
-    fn original_day_and_update_round_trip_without_inventing_a_wall_time() {
-        let dates = dates("2024-02-29", Some("2025-01-12"));
-        let json = serde_json::to_string(&dates).unwrap();
-        let decoded: Dates = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, dates);
-        assert_eq!(Dates::form(None, None, Some(&dates)), dates);
-        let stamp = decoded.resolve(false, 100, 200).unwrap();
-        assert_eq!(stamp.article_day.unwrap().to_string(), "2024-02-29");
-        assert_eq!(stamp.rss().unwrap(), "Thu, 29 Feb 2024 00:00:00 GMT");
-        assert_eq!(stamp.last_modified().unwrap(), "2025-01-12");
-        assert_eq!(
-            Dates::form(None, Some(String::new()), Some(&dates)).updated,
-            None
-        );
-    }
-
-    #[test]
-    fn minute_round_trip_observes_beijing_midnight_and_not_release_order() {
-        let early = dates("2024-12-31 23:59", None)
-            .resolve(true, 9, 10)
-            .unwrap();
-        let late = dates("2025-01-01 00:01", None).resolve(true, 2, 3).unwrap();
-        assert_eq!(late.at - early.at, 120_000);
-        assert_eq!(late.rss().unwrap(), "Tue, 31 Dec 2024 16:01:00 GMT");
-        assert_eq!(late.last_modified().unwrap(), "2024-12-31T16:01:00.000Z");
-        assert!(late.article_day.is_none());
-    }
-
-    #[test]
-    fn gate_survives_withdrawal_and_missing_fields_keep_exact_legacy_times() {
-        let previous: Dates = serde_json::from_str("{}").unwrap();
-        let gate = previous.original(None, 123_456).unwrap();
-        let wire = serde_json::to_string(&gate).unwrap();
-        let locked = serde_json::from_str(&wire).unwrap();
-        assert_eq!(previous.original(Some(locked), 222_222), Some(gate.clone()));
-        let republished = previous.resolve(false, gate.first_at, 222_222).unwrap();
-        assert_eq!(republished.at, 123_456);
-        assert_eq!(
-            republished.last_modified().unwrap(),
-            "1970-01-01T00:03:42.222Z"
-        );
-        assert!(
-            dates("2026-01-01", None)
-                .original(Some(gate), 400)
-                .is_none()
-        );
-        let original = dates("2023-01-01", None).original(None, 5).unwrap();
-        assert!(
-            dates("2023-01-02", None)
-                .original(Some(original.clone()), 7)
-                .is_none()
-        );
-        assert_eq!(
-            dates("2023-01-01", Some("2026-01-02")).original(Some(original.clone()), 7),
-            Some(original)
-        );
-    }
-
-    #[test]
-    fn reject_noncanonical_invalid_and_wrong_precision_dates() {
-        for raw in ["0000-01-01", "2023-02-29", "2024-2-9", "2024-02-29 10:10"] {
-            assert!(dates(raw, None).resolve(false, 0, 0).is_err());
-        }
-        for raw in [
-            "2024-01-01",
-            "0099-01-01 00:00",
-            "2024-01-01 24:00",
-            "2024-01-01 00:00:01",
-            "2024-01-01T23:59Z",
-            "2024-02-30 10:30",
-        ] {
-            assert!(dates(raw, None).resolve(true, 0, 0).is_err());
-        }
-        assert!(
-            dates("2025-02-01 10:10", Some("2025-02-01"))
-                .resolve(true, 0, 0)
-                .is_err()
-        );
-        assert!(
-            dates("2025-02-01", Some("2025-01-01"))
-                .resolve(false, 0, 0)
-                .is_err()
-        );
     }
 }

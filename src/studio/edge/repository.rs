@@ -5,7 +5,6 @@ use worker::{Bucket, Conditional, Date, Error, Include, Object, Result};
 
 use super::super::dates::Dates;
 use super::super::model::{Draft, Fields, Kind, MARKDOWN_LIMIT, valid_id};
-use super::cloudink_adopt::{LegacyOrigin, reserved_draft_id};
 use super::random_hex;
 
 const PREFIX: &str = "studio/v1";
@@ -38,9 +37,12 @@ struct LoginAttempts {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct DraftHeader {
-    #[serde(flatten)]
-    pub(super) dates: Dates,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated: Option<String>,
     pub(super) revision: u64,
     pub(super) updated_at: i64,
     body_id: String,
@@ -49,14 +51,15 @@ pub(super) struct DraftHeader {
     pub(super) authors: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) author_names: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) adoption: Option<LegacyOrigin>,
 }
 
-struct StoredDraft {
-    key: String,
-    etag: String,
-    header: DraftHeader,
+impl DraftHeader {
+    pub(super) fn dates(&self) -> Dates {
+        Dates {
+            date: self.date.clone(),
+            updated: self.updated.clone(),
+        }
+    }
 }
 
 pub(super) enum Save {
@@ -220,7 +223,7 @@ impl Repository {
         }
         // A competing save may retire the body between these reads. Re-read the pointer once.
         for _ in 0..2 {
-            let Some(StoredDraft { header, .. }) = self.locate_draft(kind, id).await? else {
+            let Some(header) = self.draft_header(kind, id).await? else {
                 return Ok(None);
             };
             let Some(markdown) = self.markdown(kind, id, &header).await? else {
@@ -231,7 +234,10 @@ impl Repository {
                 revision: header.revision,
                 updated_at: header.updated_at,
                 fields: Fields {
-                    dates: header.dates,
+                    dates: Dates {
+                        date: header.date,
+                        updated: header.updated,
+                    },
                     title: header.title,
                     summary: header.summary,
                     authors: header.authors,
@@ -244,42 +250,13 @@ impl Repository {
     }
 
     pub(super) async fn draft_header(&self, kind: Kind, id: &str) -> Result<Option<DraftHeader>> {
-        Ok(self.locate_draft(kind, id).await?.map(|row| row.header))
-    }
-
-    async fn locate_draft(&self, kind: Kind, id: &str) -> Result<Option<StoredDraft>> {
         if !valid_id(id) {
             return Ok(None);
         }
-        let normal_key = format!("{}{id}", draft_prefix(kind));
-        let normal = self.record::<DraftHeader>(&normal_key).await?;
-        if normal
-            .as_ref()
-            .is_some_and(|(_, row)| row.adoption.is_some())
-        {
-            return Err(invalid_object());
-        }
-        if reserved_draft_id(id) {
-            let key = adopted_draft_key(kind, id);
-            if let Some((etag, header)) = self.record::<DraftHeader>(&key).await? {
-                // An older Worker could have independently made an ordinary
-                // copy of this ID. Never choose a side or reveal the private fork.
-                if normal.is_some()
-                    || header
-                        .adoption
-                        .as_ref()
-                        .is_none_or(|origin| !origin.matches(kind, id))
-                {
-                    return Err(invalid_object());
-                }
-                return Ok(Some(StoredDraft { key, etag, header }));
-            }
-        }
-        Ok(normal.map(|(etag, header)| StoredDraft {
-            key: normal_key,
-            etag,
-            header,
-        }))
+        Ok(self
+            .record::<DraftHeader>(&format!("{}{id}", draft_prefix(kind)))
+            .await?
+            .map(|(_, header)| header))
     }
 
     pub(super) async fn save(
@@ -290,78 +267,25 @@ impl Repository {
         fields: &Fields,
         token_hash: &str,
     ) -> Result<Save> {
-        if revision.is_none() && reserved_draft_id(id) {
-            return Ok(Save::Conflict);
-        }
-        self.save_draft(kind, id, revision, fields, token_hash, None)
-            .await
-    }
-
-    pub(super) async fn adopt(
-        &self,
-        kind: Kind,
-        id: &str,
-        fields: &Fields,
-        origin: &LegacyOrigin,
-        token_hash: &str,
-    ) -> Result<Save> {
-        if !origin.matches(kind, id) || fields.dates.date.as_deref() != Some(origin.date.as_str()) {
-            return Err(invalid_object());
-        }
-        if self.publication(kind, id).await?.generation != 0 {
-            return Ok(Save::Conflict);
-        }
-        self.save_draft(kind, id, None, fields, token_hash, Some(origin))
-            .await
-    }
-
-    async fn save_draft(
-        &self,
-        kind: Kind,
-        id: &str,
-        revision: Option<u64>,
-        fields: &Fields,
-        token_hash: &str,
-        adoption: Option<&LegacyOrigin>,
-    ) -> Result<Save> {
         if !valid_id(id) {
             return Err(invalid_object());
         }
-        let current = self.locate_draft(kind, id).await?;
-        let (key, condition, previous_body, origin) = match (revision, current) {
-            (Some(revision), Some(StoredDraft { key, etag, header }))
-                if revision == header.revision =>
-            {
-                if header.adoption.as_ref().is_some_and(|origin| {
-                    fields.dates.date.as_deref() != Some(origin.date.as_str())
-                }) {
-                    return Ok(Save::Conflict);
-                }
-                (
-                    key,
-                    matching(etag),
-                    Some(body_key(kind, id, &header.body_id)?),
-                    header.adoption,
-                )
+        let key = format!("{}{id}", draft_prefix(kind));
+        let current = self.record::<DraftHeader>(&key).await?;
+        let (condition, previous_body) = match (revision, current) {
+            (Some(revision), Some((etag, header))) if revision == header.revision => {
+                (matching(etag), Some(body_key(kind, id, &header.body_id)?))
             }
             (Some(_), Some(_)) => return Ok(Save::Conflict),
             (Some(_), None) => return Ok(Save::Missing),
             (None, Some(_)) => {
-                return self
-                    .check_create_retry(kind, id, fields, adoption, token_hash)
-                    .await;
+                return self.check_create_retry(kind, id, fields, token_hash).await;
             }
-            (None, None) => {
-                let key = if adoption.is_some() {
-                    adopted_draft_key(kind, id)
-                } else {
-                    format!("{}{id}", draft_prefix(kind))
-                };
-                (key, absent(), None, adoption.cloned())
-            }
+            (None, None) => (absent(), None),
         };
         let header = DraftHeader {
-            dates: fields.dates.clone(),
+            date: fields.dates.date.clone(),
+            updated: fields.dates.updated.clone(),
             revision: revision.unwrap_or(0) + 1,
             updated_at: now_millis() as i64,
             body_id: random_hex::<16>()?,
@@ -369,7 +293,6 @@ impl Repository {
             summary: fields.summary.clone(),
             authors: fields.authors.clone(),
             author_names: fields.author_names.clone(),
-            adoption: origin,
         };
         let content = body_key(kind, id, &header.body_id)?;
         let encoded = encode(&header)?;
@@ -410,8 +333,7 @@ impl Repository {
             return if revision.is_some() {
                 Ok(Save::Conflict)
             } else {
-                self.check_create_retry(kind, id, fields, adoption, token_hash)
-                    .await
+                self.check_create_retry(kind, id, fields, token_hash).await
             };
         }
         if let Some(previous) = previous_body {
@@ -425,24 +347,13 @@ impl Repository {
         kind: Kind,
         id: &str,
         fields: &Fields,
-        adoption: Option<&LegacyOrigin>,
         token_hash: &str,
     ) -> Result<Save> {
         if self.session(token_hash).await?.is_none() {
             return Ok(Save::Revoked);
         }
-        let Some(header) = self.draft_header(kind, id).await? else {
-            return Ok(Save::Conflict);
-        };
-        if header.adoption.as_ref() != adoption {
-            return Ok(Save::Conflict);
-        }
         match self.get(kind, id).await? {
-            // Adoption retries reopen the current private revision, even when
-            // it no longer contains the source fields. Never reset it.
-            Some(draft) if adoption.is_some() || &draft.fields == fields => {
-                Ok(Save::Saved(draft.revision))
-            }
+            Some(draft) if &draft.fields == fields => Ok(Save::Saved(draft.revision)),
             _ => Ok(Save::Conflict),
         }
     }
@@ -531,10 +442,6 @@ pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 
 fn draft_prefix(kind: Kind) -> String {
     format!("{PREFIX}/drafts/{}/", kind.segment())
-}
-
-fn adopted_draft_key(kind: Kind, id: &str) -> String {
-    format!("{PREFIX}/cloudink-copies/{}/{id}.json", kind.segment())
 }
 
 fn body_key(kind: Kind, id: &str, version: &str) -> Result<String> {

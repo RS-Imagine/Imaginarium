@@ -5,7 +5,7 @@ use worker::{Request, Response, Result, Url};
 
 use super::{
     Studio, accepts_csrf, backup, invalid_form, read_form, redirect,
-    repository::{Grant, Repository, absent, encode, invalid_object, matching},
+    repository::{Grant, absent, encode, invalid_object, matching},
     screen_at, site_icons, unauthorized,
 };
 use crate::{
@@ -46,11 +46,7 @@ struct PublishForm {
 }
 
 async fn version(studio: &Studio, key: &str) -> Result<Option<(String, Version)>> {
-    read_version(&studio.data, key).await
-}
-
-async fn read_version(data: &Repository, key: &str) -> Result<Option<(String, Version)>> {
-    let record = data.record_at_most::<Version>(key, LIMIT).await?;
+    let record = studio.data.record_at_most::<Version>(key, LIMIT).await?;
     if record
         .as_ref()
         .is_some_and(|(_, row)| row.revision == 0 || row.settings.validate().is_err())
@@ -61,29 +57,17 @@ async fn read_version(data: &Repository, key: &str) -> Result<Option<(String, Ve
 }
 
 pub(super) async fn published(studio: &Studio) -> Result<SiteSettings> {
-    Ok(published_override(&studio.data).await?.unwrap_or_default())
-}
-
-/// No native settings record is different from an operator explicitly
-/// publishing the defaults. A legacy-backed reader can inherit its verified
-/// old settings in the former case without following a private native draft.
-pub(super) async fn published_override(data: &Repository) -> Result<Option<SiteSettings>> {
-    Ok(read_version(data, PUBLIC)
+    Ok(version(studio, PUBLIC)
         .await?
-        .map(|(_, row)| row.settings))
+        .map(|(_, row)| row.settings)
+        .unwrap_or_default())
 }
 
-/// Shared by the explicit publish action and the combined reader. These
-/// documents never receive an image or raw HTML authorization callback.
 pub(super) fn render_about(
     source: &str,
     base: &Url,
 ) -> std::result::Result<markdown::Markdown, &'static str> {
-    markdown::render_public(source, &|link| {
-        base.join(link).is_ok_and(|target| {
-            target.origin() == base.origin() && crate::studio::routes::studio(target.path())
-        })
-    })
+    markdown::render_public(source, &|link| super::media::private_link(base, link))
 }
 
 // The Studio preview follows the last saved settings, not an unsubmitted
@@ -225,21 +209,6 @@ async fn show(
                     input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                     button { class: "studio-button", r#type: "submit", "下载私有备份 ZIP" }
                 }
-                form { class: "studio-login-form", method: "post", action: super::restore_preview::PAGE, enctype: "multipart/form-data",
-                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                    div { class: "studio-field",
-                        label { r#for: "studio-backup-preview-file", "选择原生备份 ZIP" }
-                        input { id: "studio-backup-preview-file", name: "archive", r#type: "file", accept: ".zip,application/zip", required: true }
-                    }
-                    p { class: "studio-muted", "预演检查文件完整性和当前库冲突，不上传到长期存储、也不写入现有数据。" }
-                    button { class: "studio-button", r#type: "submit", "只读预演" }
-                }
-            }
-            section { class: "panel glass-surface studio-editor glass-frosted", aria_labelledby: "cloudink-source-heading",
-                h2 { id: "cloudink-source-heading", "CloudInk 旧桶" }
-                p { class: "studio-muted", "直接检查绑定的 CloudInk R2 来源，不需要 ZIP。不会导入或写入旧桶。" }
-                a { class: "studio-button", href: super::cloudink_source::PAGE, "检查 CloudInk 旧桶" }
-                a { class: "studio-button", href: super::cloudink_reader::PAGE, "试阅 CloudInk 已发布内容" }
             }
         },
     )
