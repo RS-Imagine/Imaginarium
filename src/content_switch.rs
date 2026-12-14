@@ -1,0 +1,156 @@
+//! Shared by the two browser Wasm entry points, never the server.
+//! Fast loads never paint a placeholder. Superseding a read drops its timer.
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use web_sys::{
+    AbortController, Document, Element, Event, EventTarget, HtmlElement, PointerEvent, Window,
+};
+
+// A listener has document lifetime. JS owns the closure after registration.
+pub fn listen(
+    target: &EventTarget,
+    name: &str,
+    f: impl FnMut(Event) + 'static,
+) -> Result<(), JsValue> {
+    let callback = Closure::wrap(Box::new(f) as Box<dyn FnMut(Event)>);
+    target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
+    callback.forget();
+    Ok(())
+}
+
+// One pointer treatment for the reader and Studio docks, with no idle loop.
+pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
+    let Some(dock) = nav.dyn_ref::<HtmlElement>() else {
+        return Ok(());
+    };
+    let element = dock.clone();
+    let mut last = None;
+    listen(nav, "pointermove", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if pointer.pointer_type() == "touch" || !pointer.is_primary() {
+            return;
+        }
+        let rect = element.get_bounding_client_rect();
+        if rect.width() <= 0. || rect.height() <= 0. {
+            return;
+        }
+        let quantize = |position: i32, start: f64, size: f64| {
+            (50. * ((f64::from(position) - start) / size).clamp(0., 1.)).round() as u8 * 2
+        };
+        let x = quantize(pointer.client_x(), rect.left(), rect.width());
+        let y = quantize(pointer.client_y(), rect.top(), rect.height());
+        let style = element.style();
+        if last == Some((x, y))
+            && !style
+                .get_property_value("--glass-pointer-x")
+                .unwrap_or_default()
+                .is_empty()
+        {
+            return;
+        }
+        let _ = style.set_property("--glass-pointer-x", &format!("{x}%"));
+        let _ = style.set_property("--glass-pointer-y", &format!("{y}%"));
+        last = Some((x, y));
+    })?;
+    let element = dock.clone();
+    listen(nav, "pointerleave", move |_| {
+        let _ = element.style().remove_property("--glass-pointer-x");
+        let _ = element.style().remove_property("--glass-pointer-y");
+    })?;
+    let release = |nav: &Element| {
+        if let Ok(Some(link)) = nav.query_selector("a[data-press]") {
+            let _ = link.remove_attribute("data-press");
+        }
+    };
+    let element = nav.clone();
+    listen(nav, "pointerdown", move |e| {
+        if e.dyn_ref::<PointerEvent>()
+            .is_some_and(|p| p.pointer_type() != "mouse" && p.is_primary())
+            && let Some(target) = e.target().and_then(|n| n.dyn_into::<Element>().ok())
+            && let Ok(Some(link)) = target.closest("a[href]")
+        {
+            release(&element);
+            let _ = link.set_attribute("data-press", "");
+        }
+    })?;
+    for event in ["pointerup", "pointercancel", "blur", "pagehide"] {
+        let element = nav.clone();
+        listen(window, event, move |_| release(&element))?;
+    }
+    Ok(())
+}
+
+// Bound network reads, including response bodies. Never abort or replay writes.
+pub async fn read_with_timeout<T>(
+    window: &Window,
+    controller: AbortController,
+    read: impl Future<Output = Result<T, JsValue>>,
+) -> Result<T, JsValue> {
+    let abort = Closure::<dyn FnMut()>::new(move || controller.abort());
+    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        abort.as_ref().unchecked_ref(),
+        10_000,
+    )?;
+    let result = read.await;
+    window.clear_timeout_with_handle(timer);
+    result
+}
+
+pub struct ReadFeedback {
+    window: Window,
+    main: Element,
+    timer: i32,
+    _paint: Closure<dyn FnMut()>,
+}
+
+impl ReadFeedback {
+    pub fn begin(window: &Window, document: &Document) -> Option<Self> {
+        let main = document.get_element_by_id("main")?;
+        let region = main.clone();
+        let doc = document.clone();
+        let paint = Closure::<dyn FnMut()>::new(move || {
+            if region.is_connected()
+                && let Ok(cover) = doc.create_element("div")
+                && let Ok(stack) = doc.create_element("div")
+            {
+                cover.set_class_name("im-skeleton");
+                let _ = cover.set_attribute("aria-hidden", "true");
+                for _ in 0..4 {
+                    if let Ok(row) = doc.create_element("span") {
+                        let _ = stack.append_child(&row);
+                    }
+                }
+                if cover.append_child(&stack).is_ok() && region.append_child(&cover).is_ok() {
+                    let _ = region.set_attribute("data-im-pending", "");
+                }
+            }
+        });
+        let timer = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                paint.as_ref().unchecked_ref(),
+                160,
+            )
+            .ok()?;
+        let _ = main.set_attribute("aria-busy", "true");
+        Some(Self {
+            window: window.clone(),
+            main,
+            timer,
+            _paint: paint,
+        })
+    }
+}
+
+impl Drop for ReadFeedback {
+    fn drop(&mut self) {
+        self.window.clear_timeout_with_handle(self.timer);
+        let _ = self.main.remove_attribute("aria-busy");
+        if self.main.has_attribute("data-im-pending") {
+            let _ = self.main.remove_attribute("data-im-pending");
+            if let Ok(Some(cover)) = self.main.query_selector(":scope > .im-skeleton") {
+                cover.remove();
+            }
+        }
+    }
+}

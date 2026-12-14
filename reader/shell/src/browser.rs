@@ -1,13 +1,15 @@
 //! Keep the original SSR document, header and navigation. The server's Dioxus
 //! components remain the single rendering and public-data boundary.
+#[path = "../../../src/content_switch.rs"]
+mod content_switch;
 use super::model::{PATHS, Views, destination};
+use content_switch::{ReadFeedback, install_dock, listen, read_with_timeout};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, Document, DomParser, Element, Event, EventTarget, HtmlElement, MouseEvent,
-    PointerEvent, RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response,
-    SupportedType, Window,
+    AbortController, Document, DomParser, Element, Event, HtmlElement, MouseEvent, PointerEvent,
+    RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response, SupportedType, Window,
 };
 
 type Result<T> = std::result::Result<T, JsValue>;
@@ -20,6 +22,7 @@ struct Shell {
     status: Element,
     views: RefCell<Views>,
     loading: RefCell<Option<AbortController>>,
+    feedback: RefCell<Option<ReadFeedback>>,
 }
 
 fn required<T>(value: Option<T>) -> Result<T> {
@@ -33,14 +36,6 @@ fn target(event: &Event, selector: &str) -> Option<Element> {
         .ok()?
         .closest(selector)
         .ok()?
-}
-
-// A listener has document lifetime. JS owns the closure after registration.
-fn listen(target: &EventTarget, name: &str, f: impl FnMut(Event) + 'static) -> Result<()> {
-    let callback = Closure::wrap(Box::new(f) as Box<dyn FnMut(Event)>);
-    target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
-    callback.forget();
-    Ok(())
 }
 
 fn jump_to_legacy_short(window: &Window) -> Result<bool> {
@@ -83,70 +78,14 @@ pub fn start() -> Result<()> {
         status,
         views: RefCell::new(Views::default()),
         loading: RefCell::new(None),
+        feedback: RefCell::new(None),
     });
     if !shell.at_root() {
         return Ok(());
     }
-    // Track the actual pointer without an idle animation loop. Coarse input
-    // uses the tapped target for its rim highlight; all links remain native.
-    let s = shell.clone();
-    let mut last = None;
-    listen(&shell.nav, "pointermove", move |event| {
-        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
-            return;
-        };
-        if pointer.pointer_type() == "touch" || !pointer.is_primary() {
-            return;
-        }
-        let rect = s.nav.get_bounding_client_rect();
-        if rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return;
-        }
-        let quantize = |position: f64, start: f64, size: f64| {
-            (50.0 * ((position - start) / size).clamp(0.0, 1.0)).round() as u8 * 2
-        };
-        let x = quantize(f64::from(pointer.client_x()), rect.left(), rect.width());
-        let y = quantize(f64::from(pointer.client_y()), rect.top(), rect.height());
-        if let Some(html) = s.nav.dyn_ref::<HtmlElement>() {
-            let style = html.style();
-            if last == Some((x, y))
-                && !style
-                    .get_property_value("--glass-pointer-x")
-                    .unwrap_or_default()
-                    .is_empty()
-            {
-                return;
-            }
-            let _ = style.set_property("--glass-pointer-x", &format!("{x}%"));
-            let _ = style.set_property("--glass-pointer-y", &format!("{y}%"));
-            last = Some((x, y));
-        }
-    })?;
-    let s = shell.clone();
-    listen(&shell.nav, "pointerleave", move |_| {
-        if let Some(html) = s.nav.dyn_ref::<HtmlElement>() {
-            let style = html.style();
-            let _ = style.remove_property("--glass-pointer-x");
-            let _ = style.remove_property("--glass-pointer-y");
-        }
-    })?;
-    let s = shell.clone();
-    listen(&shell.nav, "pointerdown", move |e| {
-        if e.dyn_ref::<PointerEvent>()
-            .is_some_and(|p| p.pointer_type() != "mouse" && p.is_primary())
-            && let Some(link) = target(&e, "a")
-        {
-            s.release();
-            let _ = link.set_attribute("data-press", "");
-        }
-    })?;
-    for event in ["pointerup", "pointercancel", "blur"] {
-        let s = shell.clone();
-        listen(&shell.window, event, move |_| s.release())?;
-    }
+    install_dock(&shell.window, &shell.nav)?;
     let s = shell.clone();
     listen(&shell.window, "pagehide", move |_| {
-        s.release();
         let current = s.views.borrow().current;
         s.cancel(current);
     })?;
@@ -220,29 +159,14 @@ impl Shell {
         matches!((loc.href(),loc.origin()), (Ok(url),Ok(origin)) if url.strip_prefix(&origin) == Some("/"))
     }
 
-    fn release(&self) {
-        for link in &self.links {
-            let _ = link.remove_attribute("data-press");
-        }
-    }
-
-    fn message(&self, text: &str, busy: bool) {
-        self.status.set_text_content(Some(text));
-        if let Some(main) = self.document.get_element_by_id("main") {
-            if busy {
-                let _ = main.set_attribute("aria-busy", "true");
-            } else {
-                let _ = main.remove_attribute("aria-busy");
-            }
-        }
-    }
-
     fn cancel(&self, next: usize) -> Option<u64> {
         let id = self.views.borrow_mut().request(next);
         if let Some(controller) = self.loading.take() {
             controller.abort();
         }
-        self.message("", false);
+        self.feedback.take();
+        let _ = self.status.remove_attribute("data-im-reading");
+        self.status.set_text_content(None);
         id
     }
 
@@ -274,7 +198,10 @@ impl Shell {
             self.window.scroll_to_with_x_and_y(0., 0.);
             return;
         };
-        self.message("正在读取…", true);
+        self.feedback
+            .replace(ReadFeedback::begin(&self.window, &self.document));
+        let _ = self.status.set_attribute("data-im-reading", "");
+        self.status.set_text_content(Some("正在读取…"));
         self.loading.replace(Some(controller.clone()));
         let shell = self.clone();
         spawn_local(async move {
@@ -283,14 +210,13 @@ impl Shell {
                 return;
             };
             shell.loading.take();
-            if !shell.at_root() {
-                shell.message("", false);
-                return;
-            }
-            if result.and_then(|page| shell.commit(current, page)).is_err() {
-                shell.message("读取失败，请重试", false);
-            } else {
-                shell.message("", false);
+            shell.feedback.take();
+            let _ = shell.status.remove_attribute("data-im-reading");
+            shell.status.set_text_content(None);
+            if shell.at_root() && result.and_then(|page| shell.commit(current, page)).is_err() {
+                // A malformed response or a failed fetch must not strand a tab.
+                shell.status.set_text_content(Some("正在重新打开…"));
+                let _ = shell.window.location().assign(PATHS[current]);
             }
         });
     }
@@ -301,14 +227,7 @@ impl Shell {
         options.set_mode(RequestMode::SameOrigin);
         options.set_redirect(RequestRedirect::Error);
         options.set_signal(Some(&controller.signal()));
-        let abort = Closure::<dyn FnMut()>::new(move || controller.abort());
-        let timer = self
-            .window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                abort.as_ref().unchecked_ref(),
-                10000,
-            )?;
-        let result = async {
+        read_with_timeout(&self.window, controller, async {
             let response: Response =
                 JsFuture::from(self.window.fetch_with_str_and_init(PATHS[next], &options))
                     .await?
@@ -319,10 +238,8 @@ impl Shell {
             let html = JsFuture::from(response.text()?).await?;
             DomParser::new()?
                 .parse_from_string(&required(html.as_string())?, SupportedType::TextHtml)
-        }
-        .await;
-        self.window.clear_timeout_with_handle(timer);
-        result
+        })
+        .await
     }
 
     fn commit(&self, next: usize, page: Document) -> Result<()> {
@@ -342,6 +259,7 @@ impl Shell {
             .is_some_and(|a| old.contains(Some(&a)));
         let intro = page.query_selector(".masthead .sidebar-intro")?;
         let masthead = required(self.nav.parent_element())?;
+        main.set_attribute("data-im-enter", "")?;
         old.replace_with_with_node_1(&main)?;
         if let Some(prev) = masthead.query_selector(".sidebar-intro")? {
             prev.remove();

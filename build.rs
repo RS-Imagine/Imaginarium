@@ -12,6 +12,7 @@ fn main() -> io::Result<()> {
         "Cargo.toml",
         "Cargo.lock",
         "src/content.rs",
+        "src/content_switch.rs",
         "src/markdown.rs",
         "src/studio/identifiers.rs",
         "src/studio/live_assets.rs",

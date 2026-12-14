@@ -79,6 +79,8 @@ pub(crate) fn Document(
                 }
                 if rss { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
                 if reader_shell || route == SHORTS_URL || route.starts_with("/shorts/page/") {
+                    link { rel: "modulepreload", href: "/reader/shell/shell.js" }
+                    link { rel: "preload", href: "/reader/shell/shell_bg.wasm", "as": "fetch", crossorigin: "anonymous" }
                     script { r#type: "module", src: "/reader/shell/start.js" }
                 }
             }
@@ -102,63 +104,74 @@ pub(crate) fn Document(
 
 #[component]
 fn Masthead(route: String, list_marker: bool, site: SiteSettings) -> Element {
-    reader_masthead(
-        &route,
-        "/",
-        &[
-            ("/", Glyph::Home, "首页"),
-            (ARTICLES_URL, Glyph::Article, "文章"),
-            (SHORTS_URL, Glyph::Notes, "短记"),
-            (ABOUT_URL, Glyph::About, "关于"),
-        ],
-        !matches!(route.as_str(), "/" | ARTICLES_URL | ABOUT_URL),
-        list_marker,
-        &site,
-    )
-}
-
-pub(crate) fn reader_masthead(
-    route: &str,
-    home: &str,
-    destinations: &[(&str, Glyph, &str)],
-    show_intro: bool,
-    list_marker: bool,
-    site: &SiteSettings,
-) -> Element {
     let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
     let initial = site.title.chars().next().unwrap_or('I');
-    let current = |section: &str| {
-        if route == section {
+    let items = [
+        ("/", Glyph::Home, "首页"),
+        (ARTICLES_URL, Glyph::Article, "文章"),
+        (SHORTS_URL, Glyph::Notes, "短记"),
+        (ABOUT_URL, Glyph::About, "关于"),
+    ]
+    .map(|(href, icon, label)| {
+        let current = if route == href {
             Some("page")
-        } else if section != home && route.starts_with(section) {
+        } else if href != "/" && route.starts_with(href) {
             Some("location")
         } else {
             None
+        };
+        NavItem {
+            href,
+            icon,
+            label,
+            name: label,
+            current,
         }
-    };
-
+    });
     rsx! {
         header { class: "masthead",
-            a { class: "wordmark tap-link", lang: language, href: home, aria_label: "{site.title}",
+            a { class: "wordmark tap-link", lang: language, href: "/", aria_label: "{site.title}",
                 span { class: "brand-mark", aria_hidden: "true", "{initial}" }
                 span { class: "site-name", "{site.title}" }
             }
-            nav { class: "primary-nav reader-glass-nav", aria_label: "主导航",
-                span { class: "glass-track", hidden: true, aria_hidden: "true" }
-                for &(path, icon, label) in destinations {
-                    a {
-                        class: "tap-link", href: path, aria_label: label, title: label,
-                        aria_current: current(path),
-                        if list_marker && route == path {
-                            span { class: "list-marker", hidden: true, aria_hidden: "true" }
-                        }
-                        OutlineIcon { icon }
-                        span { class: "nav-label", "{label}" }
-                    }
-                }
-            }
-            if show_intro {
+            {navigation("主导航", "", &items, list_marker)}
+            if !matches!(route.as_str(), "/" | ARTICLES_URL | ABOUT_URL) {
                 p { class: "sidebar-intro", "{site.description}" }
+            }
+        }
+    }
+}
+
+pub(crate) struct NavItem<'a> {
+    pub href: &'a str,
+    pub icon: Glyph,
+    pub label: &'a str,
+    pub name: &'a str,
+    pub current: Option<&'static str>,
+}
+
+/// The dock and the rail are the same landmark. Keep real URLs for readers
+/// without Wasm, and expose the full name even when only an icon fits.
+pub(crate) fn navigation(
+    label: &str,
+    class: &str,
+    items: &[NavItem<'_>],
+    list_marker: bool,
+) -> Element {
+    let count = items.len();
+    rsx! {
+        nav { class: "primary-nav reader-glass-nav {class}", aria_label: "{label}", "data-items": "{count}",
+            span { class: "glass-track", hidden: true, aria_hidden: "true" }
+            for item in items {
+                a {
+                    class: "tap-link", href: "{item.href}", aria_label: "{item.name}", title: "{item.name}",
+                    aria_current: item.current,
+                    if list_marker && item.current == Some("page") {
+                        span { class: "list-marker", hidden: true, aria_hidden: "true" }
+                    }
+                    OutlineIcon { icon: item.icon }
+                    span { class: "nav-label", "{item.label}" }
+                }
             }
         }
     }
@@ -172,6 +185,9 @@ pub enum Glyph {
     About,
     Calendar,
     Image,
+    Settings,
+    Read,
+    LogOut,
 }
 
 #[component]
@@ -203,6 +219,17 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
                 Glyph::Calendar => rsx! {
                     rect { x: "3.5", y: "5.5", width: "17", height: "15", rx: "2" }
                     path { d: "M8 3.5v4m8-4v4m-12.5 3h17m-13 5h2m4 0h2" }
+                },
+                Glyph::Settings => rsx! {
+                    path { d: "M3 7h3m5 0h10M3 17h10m5 0h3" }
+                    circle { cx: "8.5", cy: "7", r: "2.5" }
+                    circle { cx: "15.5", cy: "17", r: "2.5" }
+                },
+                Glyph::Read => rsx! {
+                    path { d: "M12 6C9 4 6 4 2.5 5v14c3.5-1 6.5-1 9.5 1 3-2 6-2 9.5-1V5c-3.5-1-6.5-1-9.5 1v14" }
+                },
+                Glyph::LogOut => rsx! {
+                    path { d: "M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-4-4 4 4-4 4" }
                 },
                 Glyph::Image => rsx! {
                     rect { x: "3.5", y: "3.5", width: "17", height: "17", rx: "3" }

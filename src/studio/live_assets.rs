@@ -74,6 +74,7 @@ pub fn build() -> std::io::Result<()> {
         }
         let bindings = Command::new("wasm-bindgen")
             .arg(target.join("wasm32-unknown-unknown/release/imaginarium.wasm"))
+            .args(["--remove-name-section", "--remove-producers-section"])
             .args([
                 "--target",
                 "web",

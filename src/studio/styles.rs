@@ -19,32 +19,7 @@ pub(super) fn stylesheet() -> String {
     content(&mut css);
 
     css.push_str("@media (min-width: 48rem) {\n");
-    rule(
-        &mut css,
-        ".studio-shell",
-        &[("grid-template-columns", "13.75rem minmax(0, 1fr)")],
-    );
-    rule(
-        &mut css,
-        ".studio-shell > .studio-rail",
-        &[
-            ("position", "sticky"),
-            ("top", "0"),
-            ("height", "100dvh"),
-            ("display", "flex"),
-            ("flex-direction", "column"),
-            ("overflow-y", "auto"),
-            ("padding", "1.125rem .625rem"),
-            ("border-right", "1px solid var(--line)"),
-            ("border-bottom", "0"),
-        ],
-    );
-    rule(&mut css, ".studio-nav", &[("grid-template-columns", "1fr")]);
-    rule(
-        &mut css,
-        ".studio-shell .studio-nav a[aria-current]",
-        &[("box-shadow", "inset 3px 0 var(--accent)")],
-    );
+    rule(&mut css, ".studio-mobile-bar", &[("display", "none")]);
     rule(
         &mut css,
         ".studio-draft-row",
@@ -247,11 +222,6 @@ fn draft_heading(css: &mut String) {
             ("gap", ".75rem"),
             ("padding-inline-end", "0"),
         ],
-    );
-    rule(
-        css,
-        ".studio-editor-heading-copy",
-        &[("padding-inline-end", "4.25rem")],
     );
     rule(
         css,
@@ -510,110 +480,14 @@ fn draft_navigation(css: &mut String) {
 }
 
 fn mobile_workspace(css: &mut String) {
-    css.push_str("@media (max-width: 47.99rem) {\n");
-    rule(
-        css,
-        ".studio-shell > .studio-rail",
-        &[("display", "contents")],
-    );
-    rule(
-        css,
-        ".studio-shell .studio-rail > .studio-home, .studio-rail-footer",
-        &[("display", "none")],
-    );
-    rule(css, ".studio-mobile-bar", &[("display", "flex")]);
-    rule(
-        css,
-        ".studio-shell:has(.studio-list-masthead, .studio-editor-heading) .studio-mobile-bar",
-        &[
-            ("position", "absolute"),
-            (
-                "inset-block-start",
-                "calc(.75rem + env(safe-area-inset-top))",
-            ),
-            ("inset-inline-end", "var(--studio-gap)"),
-            ("padding", "0"),
-            ("z-index", "40"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-shell:has(.studio-list-masthead, .studio-editor-heading) .studio-mobile-bar > .studio-home",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        ".studio-list-masthead, .studio-editor-heading",
-        &[
-            ("padding-inline-end", "4.25rem"),
-            ("padding-block-start", "env(safe-area-inset-top)"),
-            ("gap", ".5rem"),
-        ],
-    );
+    css.push_str("@media (width < 48rem) {\n");
+    rule(css, ".studio-rail-footer", &[("display", "none")]);
+    rule(css, ".studio-main", &[("margin-top", "0")]);
+    rule(css, ".studio-editor-heading-copy", &[("gap", ".45rem")]);
     rule(
         css,
         ".studio .studio-editor-heading h1",
         &[("font-size", "1.125rem")],
-    );
-    rule(css, ".studio-editor-heading-copy", &[("gap", ".45rem")]);
-    rule(
-        css,
-        ".studio-editor-commands .studio-button",
-        &[("font-size", ".75rem"), ("padding-inline", ".5rem")],
-    );
-    rule(
-        css,
-        ".studio-workspace",
-        &[("padding-bottom", "calc(7rem + env(safe-area-inset-bottom))")],
-    );
-    rule(
-        css,
-        ".studio-shell:has(.studio-editor-heading) .studio-workspace",
-        &[("padding-bottom", "2.5rem")],
-    );
-    rule(
-        css,
-        ".studio-shell:has(.studio-editor-heading) .studio-nav",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        "html.studio-document:has(.studio-shell):not(:has(.studio-editor-heading))",
-        &[(
-            "scroll-padding-block-end",
-            "calc(7rem + env(safe-area-inset-bottom))",
-        )],
-    );
-    rule(
-        css,
-        ".studio-shell .studio-nav",
-        &[
-            ("position", "fixed"),
-            ("inset-inline", "0"),
-            ("bottom", "calc(.75rem + env(safe-area-inset-bottom))"),
-            ("width", "min(calc(100% - 2.25rem), 27.5rem)"),
-            ("margin", "0 auto"),
-            ("padding", ".3125rem .4375rem"),
-            ("gap", ".1875rem"),
-            ("z-index", "30"),
-            ("background", "var(--surface)"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "2.5rem"),
-            ("box-shadow", "var(--dock-shadow)"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-shell .studio-nav a",
-        &[
-            ("flex-direction", "column"),
-            ("justify-content", "center"),
-            ("gap", ".2rem"),
-            ("padding", ".3rem .2rem"),
-            ("min-height", "3.5rem"),
-            ("border-radius", "2rem"),
-            ("font-size", ".75rem"),
-        ],
     );
     rule(
         css,
@@ -633,81 +507,66 @@ fn mobile_workspace(css: &mut String) {
 }
 
 fn layout(css: &mut String) {
-    rule(
-        css,
-        "html.studio-document",
-        &[("scroll-padding-block-end", "0")],
-    );
-    rule(
-        css,
-        "body.studio",
-        &[
-            ("padding-inline-start", "0"),
-            ("--studio-gap", "clamp(1rem, 2.05vw, 1.875rem)"),
-            ("--studio-radius", "1.75rem"),
-            ("--studio-panel-padding", "clamp(1.1rem, 2.1vw, 1.75rem)"),
-        ],
-    );
-    rule(
-        css,
-        ".studio .panel",
-        &[
-            ("border-radius", "var(--studio-radius)"),
-            ("padding", "var(--studio-panel-padding)"),
-        ],
-    );
+    // The masthead is fixed on desktop and contains only a fixed dock on
+    // phones. Reserve its space in the workspace, not on the login page.
+    rule(css, "body.studio", &[("padding-inline-start", "0")]);
     rule(
         css,
         ".studio-shell",
         &[
-            ("display", "grid"),
-            ("grid-template-columns", "minmax(0, 1fr)"),
-            ("align-items", "start"),
             ("min-height", "100dvh"),
+            ("padding-inline-start", "var(--rail-width, 0px)"),
         ],
-    );
-    rule(
-        css,
-        ".studio-rail",
-        &[
-            ("padding", "1rem var(--studio-gap)"),
-            ("background", "var(--rail)"),
-            ("border-bottom", "1px solid var(--line)"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-shell .studio-brand-mark",
-        &[
-            ("width", "1.75rem"),
-            ("height", "1.75rem"),
-            ("font-size", "1rem"),
-            ("border-radius", ".45rem"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-shell .studio-brand strong",
-        &[("font-size", "1rem")],
     );
     rule(
         css,
         ".studio-rail-footer",
-        &[("margin-top", "auto"), ("padding", "1rem .5rem .25rem")],
+        &[("margin-top", "auto"), ("padding-top", "1rem")],
+    );
+    rule(
+        css,
+        ".studio-tool",
+        &[
+            ("display", "flex"),
+            ("align-items", "center"),
+            ("justify-content", "center"),
+            ("width", "100%"),
+            ("min-height", "44px"),
+            ("gap", "12px"),
+            ("padding", "6px"),
+            ("font", "inherit"),
+            ("color", "var(--muted)"),
+            ("background", "transparent"),
+            ("border", "0"),
+            ("border-radius", "10px"),
+            ("text-decoration", "none"),
+            ("cursor", "pointer"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-tool:is(:hover,:focus-visible)",
+        &[
+            ("background-color", "var(--wash)"),
+            ("color", "var(--accent)"),
+            ("outline-offset", "-3px"),
+        ],
     );
     rule(
         css,
         ".studio-mobile-bar",
-        &[
-            ("display", "none"),
-            ("align-items", "center"),
-            ("justify-content", "space-between"),
-            ("gap", ".5rem"),
-            ("padding-block", ".5rem"),
-            ("font-weight", "650"),
-        ],
+        &[("justify-content", "space-between"), ("gap", ".5rem")],
     );
-    rule(css, ".studio-quick-menu", &[("position", "relative")]);
+    rule(
+        css,
+        ".studio-mobile-bar .workspace-brand",
+        &[("font-size", "1.125rem")],
+    );
+    rule(
+        css,
+        ".studio-quick-menu",
+        &[("position", "relative"), ("flex", "none")],
+    );
     rule(
         css,
         ".studio-quick-menu summary",
@@ -724,13 +583,9 @@ fn layout(css: &mut String) {
             ("width", "max-content"),
             ("display", "grid"),
             ("gap", ".25rem"),
-            ("box-shadow", "var(--dock-shadow)"),
+            ("padding", ".625rem"),
+            ("border-radius", "1.375rem"),
         ],
-    );
-    rule(
-        css,
-        ".studio-home",
-        &[("display", "block"), ("text-decoration", "none")],
     );
     rule(
         css,
@@ -781,58 +636,16 @@ fn layout(css: &mut String) {
     );
     rule(
         css,
-        ".studio-nav",
-        &[
-            ("margin-top", "1.125rem"),
-            ("display", "grid"),
-            ("grid-template-columns", "repeat(2, minmax(0, 1fr))"),
-            ("gap", ".375rem"),
-        ],
-    );
-    #[cfg(target_arch = "wasm32")]
-    rule(
-        css,
-        ".studio-nav-cloud",
-        &[("grid-template-columns", "repeat(3, minmax(0, 1fr))")],
-    );
-    rule(
-        css,
-        ".studio-nav a",
-        &[
-            ("display", "flex"),
-            ("align-items", "center"),
-            ("min-height", "44px"),
-            ("gap", ".65rem"),
-            ("padding", ".625rem .75rem"),
-            ("border-radius", ".75rem"),
-            ("text-decoration", "none"),
-            ("color", "var(--muted)"),
-        ],
-    );
-    rule(css, ".studio-nav a:hover", &[("background", "var(--wash)")]);
-    rule(
-        css,
-        ".studio-nav a[aria-current]",
-        &[
-            ("background", "var(--selected)"),
-            ("color", "var(--accent)"),
-            ("font-weight", "700"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-nav .ui-icon",
-        &[("width", "1.125rem"), ("height", "1.125rem")],
-    );
-    rule(
-        css,
         ".studio-workspace",
         &[
             ("width", "100%"),
             ("max-width", "100rem"),
             ("margin-inline", "auto"),
-            ("padding-inline", "var(--studio-gap)"),
-            ("padding-bottom", "2.5rem"),
+            (
+                "padding-inline",
+                "max(var(--gutter), env(safe-area-inset-left)) max(var(--gutter), env(safe-area-inset-right))",
+            ),
+            ("padding-bottom", "max(2.5rem, var(--dock-space))"),
             ("min-width", "0"),
         ],
     );

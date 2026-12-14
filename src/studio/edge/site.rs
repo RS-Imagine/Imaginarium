@@ -98,8 +98,10 @@ async fn show(
     notice: Option<&str>,
     entered: Option<Version>,
 ) -> Result<Response> {
-    let published = version(studio, PUBLIC).await?.map(|(_, v)| v);
-    let draft = version(studio, PRIVATE).await?.map(|(_, v)| v);
+    let (published, draft) =
+        futures_util::try_join!(version(studio, PUBLIC), version(studio, PRIVATE))?;
+    let published = published.map(|(_, v)| v);
+    let draft = draft.map(|(_, v)| v);
     let public_revision = published.as_ref().map_or(0, |row| row.revision);
     let current = draft.or(published).unwrap_or_default();
     let revision = current.revision;

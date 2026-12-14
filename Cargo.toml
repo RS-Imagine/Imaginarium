@@ -38,7 +38,7 @@ png = { version = "0.18.1", optional = true }
 zip = { version = "2.6", default-features = false, optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "Node", "NodeList", "Window", "Url", "UrlSearchParams", "DomParser", "SupportedType", "Request", "RequestInit", "RequestCredentials", "RequestMode", "Response", "Headers", "HtmlFormElement", "FormData", "SubmitEvent", "MouseEvent", "Location", "AbortController", "AbortSignal", "BeforeUnloadEvent", "HtmlDialogElement", "KeyboardEvent"] }
+web-sys = { version = "0.3", optional = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "Node", "NodeList", "Window", "Url", "UrlSearchParams", "DomParser", "SupportedType", "Request", "RequestInit", "RequestCredentials", "RequestMode", "Response", "Headers", "HtmlFormElement", "FormData", "SubmitEvent", "MouseEvent", "Location", "AbortController", "AbortSignal", "BeforeUnloadEvent", "HtmlDialogElement", "KeyboardEvent", "PointerEvent", "CssStyleDeclaration", "DomRect", "RequestCache"] }
 
 # Keep size-oriented browser settings away from the Worker and Studio builds.
 [profile.reader-shell]

@@ -1,4 +1,7 @@
 //! Same-document Studio navigation. The Rust Worker still owns rendering and authorization.
+#[path = "../content_switch.rs"]
+mod content_switch;
+use content_switch::{ReadFeedback, install_dock, listen, read_with_timeout};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -6,10 +9,10 @@ use std::{
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, BeforeUnloadEvent, Document, DomParser, Element, Event, EventTarget, FormData,
+    AbortController, BeforeUnloadEvent, Document, DomParser, Element, Event, FormData,
     HtmlDialogElement, HtmlElement, HtmlFormElement, HtmlInputElement, HtmlTextAreaElement,
-    InputEvent, KeyboardEvent, MouseEvent, Request, RequestCredentials, RequestInit, RequestMode,
-    Response, SubmitEvent, SupportedType, Url, UrlSearchParams, Window,
+    InputEvent, KeyboardEvent, MouseEvent, Request, RequestCache, RequestCredentials, RequestInit,
+    RequestMode, Response, SubmitEvent, SupportedType, Url, UrlSearchParams, Window,
 };
 
 type Result<T> = std::result::Result<T, JsValue>;
@@ -37,6 +40,7 @@ struct Shell {
     origin: String,
     request: RefCell<Option<AbortController>>,
     generation: Cell<u64>,
+    feedback: RefCell<Option<ReadFeedback>>,
     posting: Cell<bool>,
     search_timer: Cell<Option<i32>>,
     search_callback: RefCell<Option<Closure<dyn FnMut()>>>,
@@ -47,13 +51,6 @@ struct Shell {
     autosave_timer: Cell<Option<i32>>,
     autosave_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     queued_navigation: RefCell<Option<(Url, bool)>>,
-}
-
-fn listen(target: &EventTarget, event: &str, f: impl FnMut(Event) + 'static) -> Result<()> {
-    let callback = Closure::wrap(Box::new(f) as Box<dyn FnMut(Event)>);
-    target.add_event_listener_with_callback(event, callback.as_ref().unchecked_ref())?;
-    callback.forget();
-    Ok(())
 }
 
 fn node(event: &Event) -> Option<Element> {
@@ -73,6 +70,7 @@ fn start() -> Result<()> {
         doc,
         request: RefCell::new(None),
         generation: Cell::new(0),
+        feedback: RefCell::new(None),
         posting: Cell::new(false),
         search_timer: Cell::new(None),
         search_callback: RefCell::new(None),
@@ -125,20 +123,30 @@ fn start() -> Result<()> {
     listen(&shell.doc, "click", move |event| s.click(event))?;
     let s = shell.clone();
     listen(&shell.doc, "submit", move |event| s.submit(event))?;
-    for name in ["input", "compositionend"] {
+    for name in ["input", "compositionstart", "compositionend"] {
         let s = shell.clone();
         listen(&shell.doc, name, move |event| s.input(event))?;
     }
     let s = shell.clone();
     listen(&shell.win, "beforeunload", move |event| {
         if !s.leaving.get()
-            && s.dirty()
+            && (s.dirty() || s.changed_form())
             && let Some(event) = event.dyn_ref::<BeforeUnloadEvent>()
         {
             event.prevent_default();
             event.set_return_value("");
         }
     })?;
+    let s = shell.clone();
+    listen(&shell.win, "pagehide", move |_| {
+        if !s.posting.get() {
+            s.cancel_search_timer();
+            s.invalidate();
+        }
+    })?;
+    if let Some(nav) = shell.doc.query_selector(".studio-nav")? {
+        install_dock(&shell.win, &nav)?;
+    }
     shell.mounted();
     if let Some(root) = shell.doc.query_selector(".studio-shell")? {
         root.set_attribute("data-workbench-ready", "true")?;
@@ -171,6 +179,23 @@ impl Shell {
                                 .is_ok_and(|baseline| x.value() != baseline)
                         })
                 })
+    }
+
+    fn changed_form(&self) -> bool {
+        self.doc
+            .query_selector("#main form[data-im-changed]")
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    fn may_navigate(&self) -> bool {
+        self.may_leave()
+            && (!self.changed_form()
+                || self
+                    .win
+                    .confirm_with_message("当前表单有未保存的修改。确定放弃并切换吗？")
+                    .unwrap_or(false))
     }
 
     fn may_leave(&self) -> bool {
@@ -225,8 +250,11 @@ impl Shell {
     fn target(&self, href: &str) -> Option<Url> {
         let url = Url::new_with_base(href, &self.origin).ok()?;
         let path = url.pathname();
-        (url.origin() == self.origin && (path == "/studio" || path.starts_with("/studio/")))
-            .then_some(url)
+        (url.origin() == self.origin
+            && url.username().is_empty()
+            && url.password().is_empty()
+            && (path == "/studio" || path.starts_with("/studio/")))
+        .then_some(url)
     }
 
     fn click(self: &Rc<Self>, event: Event) {
@@ -300,7 +328,7 @@ impl Shell {
                 }
                 return;
             }
-            if self.may_leave() {
+            if self.may_navigate() {
                 self.load(
                     url,
                     None,
@@ -310,7 +338,7 @@ impl Shell {
                     },
                 );
             }
-        } else if self.posting.get() || !self.may_leave() {
+        } else if self.posting.get() || !self.may_navigate() {
             event.prevent_default();
         } else {
             self.leaving.set(true);
@@ -403,13 +431,24 @@ impl Shell {
     }
 
     fn input(self: &Rc<Self>, event: Event) {
-        if event
-            .dyn_ref::<InputEvent>()
-            .is_some_and(InputEvent::is_composing)
+        let Some(element) = node(&event) else { return };
+        // Cancel stale reads even before IME text is committed. Never replace
+        // the control or run search/autosave partway through composition.
+        if !self.posting.get() && self.request.borrow().is_some() {
+            self.invalidate();
+        }
+        if event.type_() == "compositionstart"
+            || event
+                .dyn_ref::<InputEvent>()
+                .is_some_and(InputEvent::is_composing)
         {
+            self.cancel_search_timer();
+            self.cancel_autosave();
             return;
         }
-        let Some(element) = node(&event) else { return };
+        if let Ok(Some(form)) = element.closest("#main form[method=post]:not(#studio-edit-form)") {
+            let _ = form.set_attribute("data-im-changed", "");
+        }
         if element.id() == "draft-markdown" {
             self.repaint();
         }
@@ -457,6 +496,8 @@ impl Shell {
     }
 
     fn invalidate(&self) {
+        self.feedback.take();
+        self.status("");
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(request) = self.request.borrow_mut().take() {
             request.abort();
@@ -561,6 +602,26 @@ impl Shell {
         }
         let s = self.clone();
         let version = self.generation.get();
+        // Only a clean, explicit section GET can fall back to a regular link.
+        // Never replay submissions, replace a search field, or mask an editor.
+        let section = !mode.posting
+            && !mode.search
+            && self.doc.get_element_by_id("studio-edit-form").is_none()
+            && !self.changed_form()
+            && matches!(
+                url.pathname().as_str(),
+                "/studio/"
+                    | "/studio/articles"
+                    | "/studio/shorts"
+                    | "/studio/authors"
+                    | "/studio/media"
+                    | "/studio/settings"
+            );
+        let fallback = section.then(|| url.href());
+        if section {
+            self.feedback
+                .replace(ReadFeedback::begin(&self.win, &self.doc));
+        }
         let before = self.editor_values();
         spawn_local(async move {
             let result = s.receive(url, body, mode.posting).await;
@@ -568,6 +629,7 @@ impl Shell {
                 return;
             }
             s.request.borrow_mut().take();
+            s.feedback.take();
             s.posting.set(false);
             s.active_draft_save.set(false);
             let newer: Vec<_> = s
@@ -588,11 +650,13 @@ impl Shell {
             let reply_code = result.as_ref().map(|(_, _, status)| *status).unwrap_or(0);
             let outcome = match result {
                 Ok(response) if mode.auto => s.apply_auto_response(response, &newer),
-                Ok(response) => s.mount_response(response, mode.search).map(|()| {
-                    if !newer.is_empty() {
-                        s.restore_edit_values(&newer);
-                    }
-                }),
+                Ok(response) => s
+                    .mount_response(response, mode.search, !mode.posting && !mode.search)
+                    .map(|()| {
+                        if !newer.is_empty() {
+                            s.restore_edit_values(&newer);
+                        }
+                    }),
                 Err(_) => Err("网络请求未完成，当前输入已保留。请核对最近版本后重试。".into()),
             };
             match outcome {
@@ -635,7 +699,12 @@ impl Shell {
                     }
                 }
                 Err(message) if mode.draft => s.auto_error(&message),
-                Err(message) => s.error(&message),
+                Err(message) => {
+                    s.error(&message);
+                    if let Some(href) = fallback.filter(|_| !s.changed_form() && !s.dirty()) {
+                        let _ = s.win.location().assign(&href);
+                    }
+                }
             }
         });
     }
@@ -733,7 +802,7 @@ impl Shell {
             }
         } else {
             // First save must swap the create form for one with the stable article ID.
-            self.mount_response(response, false)?;
+            self.mount_response(response, false, false)?;
             self.restore_edit_values(newer);
         }
         if let Some((id, start, end)) = focus {
@@ -791,6 +860,7 @@ impl Shell {
         let options = RequestInit::new();
         options.set_mode(RequestMode::SameOrigin);
         options.set_credentials(RequestCredentials::SameOrigin);
+        options.set_cache(RequestCache::NoStore);
         options.set_method(if posting { "POST" } else { "GET" });
         options.set_signal(Some(&controller.signal()));
         if let Some(body) = body {
@@ -798,23 +868,31 @@ impl Shell {
         }
         url.set_hash("");
         let request = Request::new_with_str_and_init(&url.href(), &options)?;
-        *self.request.borrow_mut() = Some(controller);
-        let response: Response = JsFuture::from(self.win.fetch_with_request(&request))
-            .await?
-            .dyn_into()?;
-        let href = response.url();
-        let status = response.status();
-        let html = JsFuture::from(response.text()?)
-            .await?
-            .as_string()
-            .ok_or("body")?;
-        Ok((href, html, status))
+        *self.request.borrow_mut() = Some(controller.clone());
+        let receive = async {
+            let response: Response = JsFuture::from(self.win.fetch_with_request(&request))
+                .await?
+                .dyn_into()?;
+            let href = response.url();
+            let status = response.status();
+            let html = JsFuture::from(response.text()?)
+                .await?
+                .as_string()
+                .ok_or("body")?;
+            Ok((href, html, status))
+        };
+        if posting {
+            receive.await
+        } else {
+            read_with_timeout(&self.win, controller, receive).await
+        }
     }
 
     fn mount_response(
         &self,
         (href, html, status): (String, String, u16),
         search: bool,
+        navigate: bool,
     ) -> std::result::Result<(), String> {
         let old_editor = self.doc.get_element_by_id("studio-edit-form").is_some();
         if (status == 401
@@ -836,12 +914,15 @@ impl Shell {
             return Ok(());
         }
         let error = || "无法加载工作台，当前内容已保留。".to_owned();
+        if self.target(&href).is_none() {
+            return Err(error());
+        }
         let parsed = DomParser::new()
             .map_err(|_| error())?
             .parse_from_string(&html, SupportedType::TextHtml)
             .map_err(|_| error())?;
         let incoming = parsed
-            .query_selector(".studio-shell #main")
+            .query_selector(".studio-shell main.studio-main#main")
             .map_err(|_| error())?;
         let Some(incoming) = incoming else {
             return Err(parsed
@@ -852,6 +933,16 @@ impl Shell {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(error));
         };
+        if incoming
+            .query_selector("script,iframe,object,embed")
+            .map_err(|_| error())?
+            .is_some()
+        {
+            return Err(error());
+        }
+        if navigate {
+            let _ = incoming.set_attribute("data-im-enter", "");
+        }
         let current = self.doc.get_element_by_id("main").ok_or_else(error)?;
         current
             .parent_node()
@@ -886,6 +977,9 @@ impl Shell {
         }
         self.mounted();
         self.doc.set_title(&parsed.title());
+        if navigate {
+            self.win.scroll_to_with_x_and_y(0., 0.);
+        }
         if search {
             if let Some(input) = self
                 .doc

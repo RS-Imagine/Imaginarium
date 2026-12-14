@@ -164,9 +164,12 @@ pub(super) async fn avatar(
     kind: Kind,
     post: &str,
     author: &str,
-    site: &crate::studio::site::SiteSettings,
 ) -> Result<Response> {
-    let Some((_, snapshot)) = studio.data.published(kind, post).await? else {
+    let (site, published) = futures_util::try_join!(
+        super::site::published(studio),
+        studio.data.published(kind, post)
+    )?;
+    let Some((_, snapshot)) = published else {
         return missing();
     };
     let names = site.byline(snapshot.fields.byline());

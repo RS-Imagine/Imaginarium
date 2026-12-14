@@ -33,6 +33,7 @@ use super::{
 };
 use repository::{DRAFT_PAGE_SIZE, Grant, Repository, SESSION_SECONDS, Save, now_millis};
 
+const STUDIO_THEME: &str = "/studio/theme.css";
 const BUCKET_BINDING: &str = "STUDIO_BUCKET";
 const VERSION_BINDING: &str = "STUDIO_VERSION_METADATA";
 const USERNAME_BINDING: &str = "IMAGINARIUM_STUDIO_USERNAME";
@@ -131,8 +132,18 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
         Ok(response) => response,
         Err(_) => problem(503, "Studio 暂时无法访问私有数据。")?,
     };
+    // Only the public, generated stylesheet can ever be revalidated.
+    // Authenticated resources, HTML, redirects and errors remain no-store.
+    let cache = if url.path() == STUDIO_THEME
+        && matches!(response.status_code(), 200 | 304)
+        && response.headers().has("etag")?
+    {
+        "private, max-age=0, must-revalidate"
+    } else {
+        "no-store"
+    };
     for (name, value) in [
-        ("cache-control", "no-store"),
+        ("cache-control", cache),
         ("referrer-policy", "same-origin"),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),
@@ -178,12 +189,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
         };
     }
     match (path, read) {
-        ("/studio/theme.css", true) => {
-            return asset(
-                styles::studio_stylesheet().into_bytes(),
-                "text/css; charset=utf-8",
-            );
-        }
+        (STUDIO_THEME, true) => return studio_theme(request),
         (LOGIN, true) => return login_page(200, None),
         (LOGIN, false) => return login(request, studio, url).await,
         _ => {}
@@ -310,7 +316,9 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
             .await
         }
         (Some(id), Some("preview"), None, true) => {
-            let Some(draft) = studio.data.get(kind, id).await? else {
+            let (draft, font) =
+                futures_util::try_join!(studio.data.get(kind, id), site::preview_font(studio))?;
+            let Some(draft) = draft else {
                 return missing();
             };
             screen(
@@ -318,7 +326,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
                 &grant,
                 kind,
                 ui::SAVED_PREVIEW_TITLE,
-                ui::preview(context, &draft, site::preview_font(studio).await?),
+                ui::preview(context, &draft, font),
             )
         }
         (Some(id), Some("publication"), None, true) => {
@@ -793,6 +801,32 @@ fn with_cookie(mut response: Response, token: &str, age: u64) -> Result<Response
     Ok(response)
 }
 
+fn studio_theme(request: &Request) -> Result<Response> {
+    // A Worker instance serves the same CSS to every visitor, including login.
+    // Do not retain request, session or site data here.
+    static THEME: std::sync::LazyLock<(Vec<u8>, String)> = std::sync::LazyLock::new(|| {
+        let css = styles::studio_stylesheet().into_bytes();
+        let tag = format!(r#"W/"{}""#, blake3::hash(&css));
+        (css, tag)
+    });
+    let (css, etag) = &*THEME;
+    let unchanged = request.headers().get("if-none-match")?.is_some_and(|tags| {
+        tags.split(',')
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag == etag || tag == &etag[2..])
+    });
+    let mut response = if unchanged || request.method() == Method::Head {
+        Response::empty()?.with_status(if unchanged { 304 } else { 200 })
+    } else {
+        Response::from_bytes(css.clone())?
+    };
+    response
+        .headers_mut()
+        .set("content-type", "text/css; charset=utf-8")?;
+    response.headers_mut().set("etag", etag)?;
+    Ok(response)
+}
+
 fn asset(bytes: Vec<u8>, mime: &str) -> Result<Response> {
     let mut response = Response::from_bytes(bytes)?;
     response.headers_mut().set("content-type", mime)?;
@@ -865,12 +899,27 @@ async fn editor(
         SaveState::Error(status, _) => status.as_u16(),
         _ => 200,
     };
-    let drafts = studio
-        .data
-        .list(kind, None)
-        .await
-        .ok()
-        .map(|(drafts, _)| drafts);
+    // Optional reads are independent. Failed lookups must neither lose the
+    // submitted text nor unlock an already published date.
+    let (drafts, date_locked, reading_font) = futures_util::join!(
+        studio.data.list(kind, None),
+        async {
+            revision.is_some()
+                && studio
+                    .data
+                    .publication(kind, id)
+                    .await
+                    .map_or(true, |state| state.generation != 0)
+        },
+        async {
+            if live_assets::AVAILABLE {
+                site::preview_font(studio).await.unwrap_or_default()
+            } else {
+                Default::default()
+            }
+        }
+    );
+    let drafts = drafts.ok().map(|(drafts, _)| drafts);
     let page = ui::editor(
         context,
         id,
@@ -880,18 +929,8 @@ async fn editor(
         &grant.csrf,
         ui::EditorResources {
             drafts: drafts.as_deref(),
-            date_locked: revision.is_some()
-                && studio
-                    .data
-                    .publication(kind, id)
-                    .await
-                    .map_or(true, |state| state.generation != 0),
-            // A settings read failure must not discard unsaved form input.
-            reading_font: if live_assets::AVAILABLE {
-                site::preview_font(studio).await.unwrap_or_default()
-            } else {
-                Default::default()
-            },
+            date_locked,
+            reading_font,
         },
     );
     let mut response = Response::from_html(ui::workspace(

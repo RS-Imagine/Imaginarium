@@ -1,3 +1,4 @@
+mod content_motion;
 pub(crate) mod liquid_glass;
 pub use liquid_glass::{FILTER_PATH as GLASS_FILTER_PATH, optics as glass_optics};
 use std::fmt::{Display, Write};
@@ -104,6 +105,7 @@ const SHELL: Shell = Shell {
 };
 
 const TAP_TARGET_PX: u16 = 44;
+const NAV_CAPACITY: u8 = 5;
 const RAIL_GAP_PX: u16 = 4;
 const DISPLAY_FACE: &str = "'Noto Serif CJK SC', 'Songti SC', 'Noto Serif SC', 'SimSun', serif";
 const READING_FACE: &str = "var(--reading-override, var(--display-face))";
@@ -364,18 +366,18 @@ pub fn stylesheet() -> String {
     );
     rule(
         &mut css,
-        ".sidebar-intro, .wordmark .site-name, .primary-nav .nav-label",
+        ".sidebar-intro, .wordmark .site-name, .masthead .nav-label",
         &[("display", "block")],
     );
     rule(
         &mut css,
-        ".masthead .wordmark, .primary-nav a",
+        ".masthead .wordmark, .primary-nav a, .masthead .studio-tool",
         &[("justify-content", "flex-start")],
     );
     rule(&mut css, ".masthead", &[("padding-inline", "8px")]);
     rule(
         &mut css,
-        ".masthead .wordmark, .primary-nav a",
+        ".masthead .wordmark, .primary-nav a, .masthead .studio-tool",
         &[("padding-inline", "12px")],
     );
     rule(
@@ -400,6 +402,7 @@ pub fn stylesheet() -> String {
     );
     css.push_str("}\n");
     liquid_glass::append(&mut css, SHELL.tablet_min_rem);
+    content_motion::append(&mut css);
     css
 }
 
@@ -536,7 +539,7 @@ fn shell_styles(css: &mut String) {
             ("--stack-gap", "20px"),
             ("--column-gap", "16px"),
             ("--header-height", &format!("{}px", SHELL.mobile_header_px)),
-            // Four 52px targets, 4px padding and a 1px border on each side.
+            // Targets, 4px padding and a 1px border on each side.
             // Reserve one extra label line for the calendar and final link.
             (
                 "--dock-height",
@@ -700,19 +703,30 @@ fn shell_styles(css: &mut String) {
             ("z-index", "3"),
         ],
     );
+    // One row on both surfaces, including the smaller local workspace.
+    for count in 2..=NAV_CAPACITY {
+        rule(
+            css,
+            &format!(".primary-nav[data-items='{count}']"),
+            &[("--nav-count", &count.to_string())],
+        );
+    }
     rule(
         css,
         ".primary-nav",
         &[
             ("display", "grid"),
-            ("grid-template-columns", "repeat(4, minmax(0, 1fr))"),
+            (
+                "grid-template-columns",
+                "repeat(var(--nav-count), minmax(0, 1fr))",
+            ),
             ("position", "fixed"),
             ("bottom", "var(--dock-bottom)"),
             (
                 "inset-inline",
                 "max(var(--dock-edge), env(safe-area-inset-left)) max(var(--dock-edge), env(safe-area-inset-right))",
             ),
-            ("max-width", "360px"),
+            ("max-width", "calc(90px * var(--nav-count))"),
             ("margin-inline", "auto"),
             ("min-block-size", "var(--dock-height)"),
             ("background", "var(--surface)"),
@@ -834,7 +848,10 @@ fn desktop_navigation(css: &mut String) {
             ("width", "var(--rail-width)"),
             ("overflow-y", "auto"),
             ("scrollbar-width", "thin"),
-            ("padding", "18px 4px 24px"),
+            (
+                "padding",
+                "max(18px, env(safe-area-inset-top)) 4px max(24px, env(safe-area-inset-bottom))",
+            ),
             ("background", "var(--rail)"),
             ("border-inline-end", "1px solid var(--line)"),
         ],
@@ -851,7 +868,7 @@ fn desktop_navigation(css: &mut String) {
     );
     rule(
         css,
-        ".wordmark .site-name, .primary-nav .nav-label",
+        ".wordmark .site-name, .masthead .nav-label",
         &[("display", "none")],
     );
     rule(
@@ -873,7 +890,10 @@ fn desktop_navigation(css: &mut String) {
             ("padding", "0"),
             ("margin", "14px 0 0"),
             ("min-block-size", "0"),
-            ("gap", &format!("{RAIL_GAP_PX}px")),
+            ("--rail-gap", &format!("{RAIL_GAP_PX}px")),
+            ("gap", "var(--rail-gap)"),
+            ("flex", "none"),
+            ("max-width", "none"),
             ("background", "transparent"),
             ("border", "0"),
             ("box-shadow", "none"),

@@ -73,7 +73,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
         r#"
 @media (forced-colors: none) {
   .reader-glass-nav {
-    --glass-x: 32%;
+    --glass-x: calc(100% * (var(--glass-hot,var(--glass-selection)) + .5) / var(--nav-count));
     --glass-tint: var(--im-lifted);
     --glass-rim: var(--im-rim);
     --glass-edge: var(--im-edge);
@@ -81,22 +81,28 @@ pub fn append(css: &mut String, breakpoint: u8) {
     --glass-lens: var(--im-lens);
     --glass-selection: 0;
   }
-  .reader-glass-nav:has(> a:nth-of-type(2)[aria-current]) { --glass-selection: 1; }
-  .reader-glass-nav:has(> a:nth-of-type(3)[aria-current]) { --glass-selection: 2; }
-  .reader-glass-nav:has(> a:nth-of-type(4)[aria-current]) { --glass-selection: 3; }
   .reader-glass-nav > .glass-track { display: none; pointer-events: none; }
   .reader-glass-nav > a { position: relative; z-index: 2; }
-  .reader-glass-nav:has(> a:nth-of-type(1):is(:active,[data-press])) { --glass-x: 12.5%; }
-  .reader-glass-nav:has(> a:nth-of-type(2):is(:active,[data-press])) { --glass-x: 37.5%; }
-  .reader-glass-nav:has(> a:nth-of-type(3):is(:active,[data-press])) { --glass-x: 62.5%; }
-  .reader-glass-nav:has(> a:nth-of-type(4):is(:active,[data-press])) { --glass-x: 87.5%; }
   .reader-glass-nav > a:focus-visible { z-index: 3; }
-  @media (hover: hover) and (pointer: fine) {
-    .reader-glass-nav:has(> a:nth-of-type(1):hover) { --glass-x: 12.5%; --glass-rail-y: 12.5%; }
-    .reader-glass-nav:has(> a:nth-of-type(2):hover) { --glass-x: 37.5%; --glass-rail-y: 37.5%; }
-    .reader-glass-nav:has(> a:nth-of-type(3):hover) { --glass-x: 62.5%; --glass-rail-y: 62.5%; }
-    .reader-glass-nav:has(> a:nth-of-type(4):hover) { --glass-x: 87.5%; --glass-rail-y: 87.5%; }
-  }
+"#,
+    );
+    // Share the lens position between vertical rails and horizontal docks.
+    for slot in 1..=super::NAV_CAPACITY {
+        let index = slot - 1;
+        writeln!(css, "  .reader-glass-nav:has(> a:nth-of-type({slot})[aria-current]) {{ --glass-selection: {index}; }}").unwrap();
+        writeln!(css, "  .reader-glass-nav:has(> a:nth-of-type({slot}):is(:active,[data-press])) {{ --glass-hot: {index}; }}").unwrap();
+    }
+    css.push_str("  @media (hover: hover) and (pointer: fine) {\n");
+    for slot in 1..=super::NAV_CAPACITY {
+        writeln!(
+            css,
+            "    .reader-glass-nav:has(> a:nth-of-type({slot}):hover) {{ --glass-hot: {}; }}",
+            slot - 1
+        )
+        .unwrap();
+    }
+    css.push_str(
+        r#"  }
   .reader-glass-nav > a:is(:active,[data-press]) > .ui-icon { scale: .89; }
   .primary-nav.reader-glass-nav > a:is(:active,[data-press])[href]:not(:focus-visible) {
     background-color: color-mix(in srgb,var(--accent) 15%,transparent);
@@ -150,10 +156,18 @@ pub fn append(css: &mut String, breakpoint: u8) {
   @supports selector(.reader-glass-nav:has(a)) {
     .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 4px auto 4px 4px;
-      width: calc((100% - 8px) / 4); border-radius: 32px;
+      width: calc((100% - 8px) / var(--nav-count)); border-radius: 32px;
       translate: calc(100% * var(--glass-selection)) 0;
       background: linear-gradient(162deg,var(--glass-lens),color-mix(in srgb,var(--accent) 14%,transparent));
       box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 2px var(--glass-edge), 0 2px 7px var(--glass-edge);
+    }
+    /* WebKit rounds the lens box before percentage translation. Measure
+       against the entire grid so fractional cell widths never accumulate. */
+    @supports (width: 1cqw) {
+      .primary-nav.reader-glass-nav { container-type: inline-size; }
+      .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
+        translate: calc(100cqw * var(--glass-selection) / var(--nav-count)) 0;
+      }
     }
     .reader-glass-nav:has(> a[aria-current]) > a[aria-current]:not(:active):not([data-press]) {
       background: transparent;
@@ -199,11 +213,11 @@ pub fn append(css: &mut String, breakpoint: u8) {
     .masthead:has(.reader-glass-nav) { background: var(--rail); backdrop-filter: none; -webkit-backdrop-filter: none; }
   }
   @supports selector(.reader-glass-nav:has(a)) {
-    .primary-nav.reader-glass-nav { position: relative; inset: auto; width: 100%; --glass-rail-y: 0%; }
+    .primary-nav.reader-glass-nav { position: relative; inset: auto; width: 100%; }
     .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 0 0 auto;
-      height: calc((100% - 12px) / 4);
-      translate: 0 calc(var(--glass-selection) * (100% + 4px));
+      height: calc((100% + var(--rail-gap)) / var(--nav-count) - var(--rail-gap));
+      translate: 0 calc(var(--glass-selection) * (100% + var(--rail-gap)));
       border-radius: 13px;
       background: linear-gradient(145deg,var(--glass-lens),color-mix(in srgb,var(--accent) 10%,transparent));
       box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 1px var(--glass-edge), 0 2px 10px var(--glass-edge);
@@ -219,7 +233,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
     .reader-glass-nav::after {
       content: ''; pointer-events: none; position: absolute; z-index: 1; inset: 0;
       background: radial-gradient(ellipse at left center,var(--glass-gleam),transparent 71%) no-repeat;
-      background-size: 90% 46%; background-position: 0 var(--glass-pointer-y,var(--glass-rail-y));
+      background-size: 90% 46%; background-position: 0 var(--glass-pointer-y,var(--glass-x));
       opacity: .38;
     }
     @media (prefers-reduced-motion: no-preference) {
@@ -311,7 +325,7 @@ fn system(css: &mut String) {
 
   /* Resolve the animated glint on each surface, not on the ancestor body. */
   .glass-app :is(.glass-surface,.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.return-link,
-                 .reader-search button,.studio-button,.studio-nav a,.studio-live-switch button) {
+                 .reader-search button,.studio-button,.studio-live-switch button) {
     --im-glint: radial-gradient(ellipse at var(--im-local-glint-x,var(--im-glint-x)) -16%,
       color-mix(in srgb,var(--im-gleam) calc(var(--im-glint-strength) * 100%),transparent),transparent 63%);
   }
@@ -368,12 +382,12 @@ fn system(css: &mut String) {
     border-radius: 16px;
   }
   .glass-app :is(.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.return-link,
-      .reader-search button,.studio-button,.studio-nav a,.studio-live-switch button) {
+      .reader-search button,.studio-button,.studio-live-switch button) {
     --im-glint-strength: .28;
     background-image: var(--im-glint),linear-gradient(145deg,var(--im-light),transparent 78%);
   }
   .glass-app :is(.feature-read,.return-link,.narrow-calendar,.reader-search button,
-      .studio-button:not(.is-primary):not(.is-danger),.studio-nav a[aria-current]) {
+      .studio-button:not(.is-primary):not(.is-danger)) {
     border-color: var(--im-edge);
     box-shadow: inset 0 1px 0 var(--im-rim),0 2px 10px var(--im-shadow);
   }
@@ -395,7 +409,7 @@ fn system(css: &mut String) {
   }
   @media (hover: hover) and (pointer: fine) {
     .glass-app :is(.glass-glint-track,.glass-lifted,
-       .studio-button,.studio-nav a,.calendar-nav a,.feature-read,.return-link,.reader-search button):hover {
+       .studio-button,.calendar-nav a,.feature-read,.return-link,.reader-search button):hover {
       --im-glint-x: 77%;
       --im-glint-strength: .84;
     }
@@ -409,7 +423,7 @@ fn system(css: &mut String) {
     .glass-app :is(.glass-glint-track,.glass-lifted) {
       transition: --im-glint-x 520ms var(--im-ease),--im-glint-strength 260ms var(--im-ease);
     }
-    .glass-app :is(.studio-button,.studio-nav a,.calendar-nav a,.narrow-calendar,.feature-read,.return-link,
+    .glass-app :is(.studio-button,.calendar-nav a,.narrow-calendar,.feature-read,.return-link,
         .reader-search button,.studio-live-switch button) {
       transition: scale 280ms var(--im-release),--im-glint-x 360ms var(--im-ease),
         --im-glint-strength 220ms var(--im-ease),background-color 180ms var(--im-ease);
@@ -491,37 +505,14 @@ pub(crate) fn studio(css: &mut String) {
     css.push_str(
         r#"
 @media (forced-colors: none) {
-  .studio.glass-app .studio-rail {
-    background: linear-gradient(154deg,var(--im-rail-glint),transparent 48%),var(--im-rail);
-    border-color: var(--im-edge);
-    box-shadow: inset -1px 0 0 var(--im-rim),5px 0 25px var(--im-shadow);
-    -webkit-backdrop-filter: blur(20px) saturate(1.32);
-    backdrop-filter: blur(20px) saturate(1.32);
-  }
   .studio.glass-app .studio-page-heading :is(h1,h2),
   .studio.glass-app .studio-login-panel h1 {
     letter-spacing: -.04em;
     font-weight: 720;
   }
-  .studio.glass-app .studio-nav a[aria-current] {
-    background-color: var(--im-lifted);
-    box-shadow: inset 0 1px 0 var(--im-rim), inset 3px 0 var(--accent),0 4px 12px var(--im-shadow);
-  }
   .studio.glass-app .studio-draft-row:not(:last-child) { border-color: var(--im-edge); }
   .studio.glass-app .studio-button.is-danger {
     border-color: color-mix(in srgb,#ab3c42 64%,var(--im-edge));
-  }
-  @media (width < 48rem) {
-    .studio.glass-app .studio-mobile-bar {
-      background-image: linear-gradient(180deg,var(--im-rail-glint),transparent 88%);
-    }
-  }
-  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-    .studio.glass-app .studio-rail {
-      background: var(--surface);
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
   }
 }
 "#,

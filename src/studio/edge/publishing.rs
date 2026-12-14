@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 use dioxus::prelude::*;
+use futures_util::{StreamExt, TryStreamExt, stream, try_join};
 use serde::Deserialize;
 use worker::{Request, Response, Result, Url};
 
@@ -49,8 +50,10 @@ pub(super) async fn manage(
     if !valid_id(id) {
         return missing();
     }
-    let state = studio.data.publication(kind, id).await?;
-    let draft = studio.data.draft_header(kind, id).await?;
+    let (state, draft) = try_join!(
+        studio.data.publication(kind, id),
+        studio.data.draft_header(kind, id)
+    )?;
     let revision = draft.as_ref().map(|draft| draft.revision);
     if revision.is_none() && state.generation == 0 {
         return missing();
@@ -236,35 +239,34 @@ pub(super) async fn read(studio: &Studio, url: &Url) -> Result<Response> {
 }
 
 async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
-    let site = site::published(studio).await?;
+    // Static/error routes need no settings read. On data-heavy pages, poll
+    // settings alongside the first R2 request instead of serialising both.
     match routes::reader(url.path()) {
         Reader::Robots => Response::ok(format!(
             "User-agent: *\nDisallow: /studio\nDisallow: /admin\nDisallow: /api/\nSitemap: {}/sitemap.xml\n",
             studio.origin
         )),
         Reader::Feed => {
+            let (site, (items, partial)) =
+                try_join!(site::published(studio), publication_window(studio, true))?;
             publication_xml(
-                studio,
-                true,
-                |origin, items, partial| feed::render(origin, items, partial, &site),
+                feed::render(&studio.origin, items, partial, &site),
                 "application/rss+xml; charset=utf-8",
             )
-            .await
         }
         Reader::Sitemap => {
+            let (items, partial) = publication_window(studio, false).await?;
             publication_xml(
-                studio,
-                false,
-                feed::sitemap,
+                feed::sitemap(&studio.origin, items, partial),
                 "application/xml; charset=utf-8",
             )
-            .await
         }
-        Reader::Search => search(studio, url, &site).await,
-        Reader::Archive => archive(studio, &site).await,
+        Reader::Search => search(studio, url).await,
+        Reader::Archive => archive(studio).await,
         Reader::Home => {
             // Find the featured entries by original date, not draft insertion order.
-            let ((articles, _), (shorts, _)) = futures_util::try_join!(
+            let (site, (articles, _), (shorts, _)) = try_join!(
+                site::published(studio),
                 catalog(studio, Kind::Article),
                 catalog(studio, Kind::Short)
             )?;
@@ -288,6 +290,7 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
             Ok(response)
         }
         Reader::About => {
+            let site = site::published(studio).await?;
             let about = site::render_about(&site.about, url).map_err(|_| invalid_object())?;
             reading(
                 crate::content::ABOUT_TITLE,
@@ -310,18 +313,20 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
             )
         }
         Reader::Theme => redirect("/theme.css"),
-        Reader::List(kind) if has_cursor(url) => read_list(studio, url, kind, None, &site).await,
-        Reader::List(kind) => read_numbered(studio, url, kind, 1, None, &site).await,
-        Reader::Numbered(kind, page) => read_numbered(studio, url, kind, page, None, &site).await,
+        Reader::List(kind) if has_cursor(url) => read_list(studio, url, kind, None).await,
+        Reader::List(kind) => read_numbered(studio, url, kind, 1, None).await,
+        Reader::Numbered(kind, page) => read_numbered(studio, url, kind, page, None).await,
         Reader::Calendar(selection) if has_cursor(url) => {
-            read_list(studio, url, Kind::Short, Some(selection), &site).await
+            read_list(studio, url, Kind::Short, Some(selection)).await
         }
         Reader::Calendar(selection) => {
-            read_numbered(studio, url, Kind::Short, 1, Some(selection), &site).await
+            read_numbered(studio, url, Kind::Short, 1, Some(selection)).await
         }
-        Reader::Detail(kind, key) => read_detail(studio, kind, key, &site).await,
-        Reader::Author(kind, id, page) => author_page(studio, kind, id, page, &site).await,
-        Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id, &site).await,
+        Reader::Detail(kind, key) => read_detail(studio, kind, key).await,
+        Reader::Author(kind, id, page) => {
+            author_page(studio, kind, id, page, &site::published(studio).await?).await
+        }
+        Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id).await,
         Reader::LegacyPost(key) => legacy_redirect(studio, Kind::Article, key).await,
         Reader::LegacyShort(key) => legacy_redirect(studio, Kind::Short, Some(key)).await,
         Reader::Missing | Reader::PublishedImage(..) => reading_problem(404, "此内容当前不可见。"),
@@ -384,10 +389,11 @@ async fn publication_window(
     Ok((items, partial))
 }
 
-async fn archive(studio: &Studio, site: &SiteSettings) -> Result<Response> {
+async fn archive(studio: &Studio) -> Result<Response> {
     use chrono::Datelike;
     type Entry = (NaiveDate, feed::Item);
-    let (items, partial) = publication_window(studio, true).await?;
+    let (site, (items, partial)) =
+        try_join!(site::published(studio), publication_window(studio, true))?;
     let total = items.len();
     let mut by_month = std::collections::BTreeMap::<(i32, u32), Vec<Entry>>::new();
     for item in items {
@@ -441,7 +447,7 @@ async fn archive(studio: &Studio, site: &SiteSettings) -> Result<Response> {
                 crate::ui::SiteContext { about_link: true }
             }
         },
-        site,
+        &site,
     )
 }
 
@@ -458,7 +464,7 @@ fn search_link(keyword: &str, start: usize) -> String {
     format!("/search/?{}", query.query().unwrap_or_default())
 }
 
-async fn search(studio: &Studio, url: &Url, site: &SiteSettings) -> Result<Response> {
+async fn search(studio: &Studio, url: &Url) -> Result<Response> {
     use super::super::search_text::{Query, SearchText};
     let parsed = feed::query(url.query().unwrap_or_default());
     let keyword = parsed.as_ref().map_or("", |r| r.keyword.as_str());
@@ -467,18 +473,26 @@ async fn search(studio: &Studio, url: &Url, site: &SiteSettings) -> Result<Respo
     let mut matches = Vec::new();
     let mut partial = false;
     let mut next = None;
+    let (site, (articles, incomplete)) = try_join!(site::published(studio), async {
+        if needle.is_some() {
+            catalog(studio, Kind::Article).await
+        } else {
+            Ok((Vec::new(), false))
+        }
+    })?;
     if let Some(ref needle) = needle {
-        let (articles, incomplete) = catalog(studio, Kind::Article).await?;
         partial = incomplete;
         let end = (start + SEARCH_WINDOW).min(articles.len());
         if end < articles.len() {
             next = Some(search_link(keyword, end));
         }
-        for entry in articles.iter().skip(start).take(SEARCH_WINDOW) {
-            // Resolve through the current visibility gate even for metadata hits.
-            // No search projection can outlive the reader-visible publication.
-            let Some((key, snapshot)) = studio.data.published(Kind::Article, &entry.id).await?
-            else {
+        // Keep catalog order and the per-record visibility/ETag recheck.
+        let window = articles.iter().skip(start).take(SEARCH_WINDOW);
+        let mut snapshots = stream::iter(window)
+            .map(|entry| studio.data.published(Kind::Article, &entry.id))
+            .buffered(4);
+        while let Some(found) = snapshots.try_next().await? {
+            let Some((key, snapshot)) = found else {
                 continue;
             };
             let dates = snapshot.dates(Kind::Article)?;
@@ -546,7 +560,7 @@ async fn search(studio: &Studio, url: &Url, site: &SiteSettings) -> Result<Respo
         }
     };
     Ok(
-        reading("搜索", "/search/", page, site)?.with_status(if parsed.is_err() {
+        reading("搜索", "/search/", page, &site)?.with_status(if parsed.is_err() {
             400
         } else {
             200
@@ -554,14 +568,8 @@ async fn search(studio: &Studio, url: &Url, site: &SiteSettings) -> Result<Respo
     )
 }
 
-async fn publication_xml(
-    studio: &Studio,
-    articles_only: bool,
-    render: impl FnOnce(&str, Vec<feed::Item>, bool) -> Option<String>,
-    mime: &str,
-) -> Result<Response> {
-    let (items, partial) = publication_window(studio, articles_only).await?;
-    let xml = render(&studio.origin, items, partial).ok_or_else(invalid_object)?;
+fn publication_xml(xml: Option<String>, mime: &str) -> Result<Response> {
+    let xml = xml.ok_or_else(invalid_object)?;
     let mut response = Response::from_bytes(xml.into_bytes())?;
     response.headers_mut().set("content-type", mime)?;
     Ok(response)
@@ -845,9 +853,8 @@ async fn read_numbered(
     kind: Kind,
     page: usize,
     selection: Option<Calendar>,
-    site: &SiteSettings,
 ) -> Result<Response> {
-    let (catalog, partial) = catalog(studio, kind).await?;
+    let (site, (catalog, partial)) = try_join!(site::published(studio), catalog(studio, kind))?;
     let length = if kind == Kind::Article {
         ARTICLE_PAGE_SIZE
     } else {
@@ -880,7 +887,7 @@ async fn read_numbered(
             .collect()
     };
     if kind == Kind::Short {
-        return shorts_page(rows, None, None, selection, marker, Some(&info), site);
+        return shorts_page(rows, None, None, selection, marker, Some(&info), &site);
     }
     let location = numbered_path(kind, page);
     list_document(
@@ -898,13 +905,13 @@ async fn read_numbered(
                         }
                     }
                     if rows.is_empty() { p { class: "empty-notes", "还没有已发布文章。" } }
-                    else { {article_cards(&rows,true,site)} }
+                    else { {article_cards(&rows,true,&site)} }
                     {info.pagination(kind)}
                 }
                 crate::ui::SiteContext { about_link: true }
             }
         },
-        site,
+        &site,
     )
 }
 
@@ -913,7 +920,6 @@ async fn read_list(
     url: &Url,
     kind: Kind,
     calendar: Option<Calendar>,
-    site: &SiteSettings,
 ) -> Result<Response> {
     let cursor = url
         .query_pairs()
@@ -927,7 +933,10 @@ async fn read_list(
     let first = cursor.is_none();
     // Publication gates are ordered by draft key, not publication time.
     // The grid and feed must describe the same bounded page, even after republication.
-    let (entries, next) = studio.data.published_list(kind, cursor.clone()).await?;
+    let (site, (entries, next)) = try_join!(
+        site::published(studio),
+        studio.data.published_list(kind, cursor.clone())
+    )?;
     // The canonical route alone also represents aliases and paginated results.
     let list_marker = crate::ui::list_marker_for(url.path(), url.query());
     if kind == Kind::Short {
@@ -938,7 +947,7 @@ async fn read_list(
             calendar,
             list_marker,
             None,
-            site,
+            &site,
         );
     }
     let location = list_path(kind);
@@ -959,13 +968,13 @@ async fn read_list(
                             if next.is_some() { "此页没有公开内容，可继续浏览下一页。" }
                             else { "本页没有已发布文章。" }
                         }
-                    } else { {article_cards(&entries,true,site)} }
+                    } else { {article_cards(&entries,true,&site)} }
                     {pager(location,first,next.as_deref())}
                 }
                 crate::ui::SiteContext { about_link: true }
             }
         },
-        site,
+        &site,
     )
 }
 
@@ -1153,13 +1162,9 @@ fn article_byline(dates: PublishedDates) -> Element {
     }
 }
 
-async fn read_detail(
-    studio: &Studio,
-    kind: Kind,
-    id: &str,
-    site: &SiteSettings,
-) -> Result<Response> {
-    let Some((canonical, snapshot)) = studio.data.published(kind, id).await? else {
+async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> {
+    let (site, published) = try_join!(site::published(studio), studio.data.published(kind, id))?;
+    let Some((canonical, snapshot)) = published else {
         return reading_problem(404, "此内容当前不可见。");
     };
     if id != canonical && !valid_id(id) {
@@ -1192,7 +1197,7 @@ async fn read_detail(
             Some(preview),
             false,
             false,
-            site,
+            &site,
         ))
     };
     if kind == Kind::Article {

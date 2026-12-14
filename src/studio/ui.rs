@@ -5,7 +5,7 @@ use http::StatusCode;
 use crate::{
     content::SITE_NAME,
     markdown,
-    ui::{Glyph, OutlineIcon},
+    ui::{Glyph, NavItem, OutlineIcon, navigation},
 };
 
 use super::{
@@ -23,15 +23,6 @@ pub(super) enum SaveState {
     Error(StatusCode, &'static str),
 }
 
-fn render(title: &str, page: Element) -> String {
-    document(
-        format!("{title} · {SITE_NAME} Studio"),
-        page,
-        "/studio/theme.css",
-        "studio",
-    )
-}
-
 fn studio_script() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -43,17 +34,22 @@ fn studio_script() -> Option<&'static str> {
     }
 }
 
-fn document(title: String, page: Element, stylesheet: &str, body_class: &str) -> String {
+fn render(title: &str, page: Element, script: Option<&'static str>) -> String {
     let html = dioxus_ssr::render_element(rsx! {
         Fragment {
             head {
                 meta { charset: "utf-8" }
                 meta { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" }
                 meta { name: "robots", content: "noindex, nofollow" }
-                title { "{title}" }
-                link { rel: "stylesheet", href: "{stylesheet}" }
+                title { "{title} · {SITE_NAME} Studio" }
+                link { rel: "stylesheet", href: "/studio/theme.css" }
+                if let Some(src) = script {
+                    link { rel: "modulepreload", href: "/studio/live/preview.js" }
+                    link { rel: "preload", href: "/studio/live/preview_bg.wasm", "as": "fetch", crossorigin: "anonymous" }
+                    script { r#type: "module", src }
+                }
             }
-            body { class: "{body_class} glass-app", {page} }
+            body { class: "studio glass-app", {page} }
         }
     });
     format!("<!doctype html>\n<html lang=\"zh-CN\" class=\"studio-document\">{html}</html>\n")
@@ -121,6 +117,7 @@ pub(super) fn login(message: Option<&str>, account_login: bool) -> String {
                 }
             }
         },
+        None,
     )
 }
 
@@ -136,6 +133,7 @@ pub(super) fn problem(message: &str) -> String {
                 }
             }
         },
+        None,
     )
 }
 
@@ -160,58 +158,76 @@ pub(super) fn workspace(
     local: bool,
     _editing: bool,
 ) -> String {
-    // The rail and quick menu share their destinations, not their layout.
-    let writing = [
-        (Kind::Article, Glyph::Article, "文章管理", "文章管理"),
-        (Kind::Short, Glyph::Notes, "短记", "短记管理"),
-    ];
-    let settings = [
-        ("/studio/media", "私有图片", Some(Glyph::Image)),
-        ("/studio/authors", "作者头像", None),
-        ("/studio/settings", "网站设置", None),
-    ];
+    let articles = Kind::Article.list_url();
+    let shorts = Kind::Short.list_url();
+    let destinations = [
+        (
+            articles.as_str(),
+            Glyph::Article,
+            "文章",
+            "文章管理",
+            active == Some(Kind::Article),
+        ),
+        (
+            shorts.as_str(),
+            Glyph::Notes,
+            "短记",
+            "短记管理",
+            active == Some(Kind::Short),
+        ),
+        (
+            "/studio/media",
+            Glyph::Image,
+            "图片",
+            "私有图片",
+            title == "私有图片",
+        ),
+        (
+            "/studio/authors",
+            Glyph::About,
+            "作者",
+            "作者头像",
+            title == "作者头像",
+        ),
+        (
+            "/studio/settings",
+            Glyph::Settings,
+            "设置",
+            "网站设置",
+            title == "网站设置",
+        ),
+    ]
+    .map(|(href, icon, label, name, selected)| NavItem {
+        href,
+        icon,
+        label,
+        name,
+        current: selected.then_some("location"),
+    });
+    let items = if local {
+        &destinations[..2]
+    } else {
+        &destinations[..]
+    };
     render(
         title,
         rsx! {
             a { class: "skip-link", href: "#main", "跳到工作区" }
             div { class: "studio-shell",
-                aside { class: "studio-rail",
-                    a { class: "studio-home", href: "/studio/", aria_label: "{SITE_NAME} Studio",
-                        StudioBrand {}
+                aside { class: "masthead studio-rail",
+                    a { class: "wordmark tap-link", href: "/studio/", aria_label: "{SITE_NAME} Studio", lang: "en",
+                        span { class: "brand-mark", aria_hidden: "true", "I" }
+                        span { class: "site-name", "{SITE_NAME} Studio" }
                     }
-                    nav { class: if local { "studio-nav" } else { "studio-nav studio-nav-cloud" }, aria_label: "写作空间导航",
-                        for (kind, icon, label, _) in writing {
-                            a { href: kind.list_url(), aria_current: (Some(kind) == active).then_some("location"),
-                                OutlineIcon { icon }
-                                span { "{label}" }
-                            }
-                        }
-                        if !local {
-                            for (href, label, icon) in settings {
-                                a { href, aria_current: (title == label).then_some("location"),
-                                    if let Some(icon) = icon { OutlineIcon { icon } }
-                                    span { "{label}" }
-                                }
-                            }
-                        }
-                    }
+                    {navigation("写作空间导航", "studio-nav", items, false)}
                     div { class: "studio-rail-footer", StudioTools { csrf: csrf.to_owned(), local } }
                 }
                 div { class: "studio-workspace",
-                    header { class: "studio-mobile-bar",
-                        a { class: "studio-home", href: "/studio/", "{SITE_NAME} Studio" }
+                    header { class: "workspace-header studio-mobile-bar",
+                        a { class: "tap-link workspace-brand", href: "/studio/", lang: "en", "{SITE_NAME} Studio" }
                         details { class: "studio-quick-menu",
                             summary { class: "studio-button", "更多" }
                             div { class: "panel glass-surface studio-quick-panel glass-floating",
-                                a { class: "studio-back", href: "/studio/", "{SITE_NAME} Studio" }
-                                for (kind, _, _, label) in writing {
-                                    a { class: "studio-back", href: kind.list_url(), "{label}" }
-                                }
-                                if !local {
-                                    for (href, label, _) in settings {
-                                        a { class: "studio-back", href, "{label}" }
-                                    }
-                                }
                                 StudioTools { csrf: csrf.to_owned(), local }
                             }
                         }
@@ -223,12 +239,10 @@ pub(super) fn workspace(
                         button { class: "studio-button", r#type: "button", "data-close-image": "true", "关闭图片预览" }
                         img { id: "studio-image-dialog-content", alt: "私有图库图片" }
                     }
-                    if let Some(script) = studio_script() {
-                        script { r#type: "module", src: script }
-                    }
                 }
             }
         },
+        studio_script(),
     )
 }
 
@@ -236,13 +250,17 @@ pub(super) fn workspace(
 fn StudioTools(csrf: String, local: bool) -> Element {
     rsx! {
         if !local {
-            a { class: "studio-back", href: "/",
-                "公开阅读"
+            a { class: "studio-tool tap-link", href: "/", aria_label: "公开阅读", title: "公开阅读",
+                OutlineIcon { icon: Glyph::Read }
+                span { class: "nav-label", "公开阅读" }
             }
         }
         form { method: "post", action: "/studio/logout",
             input { r#type: "hidden", name: "csrf", value: "{csrf}" }
-            button { class: "studio-button", r#type: "submit", "退出登录" }
+            button { class: "studio-tool", r#type: "submit", aria_label: "退出登录", title: "退出登录",
+                OutlineIcon { icon: Glyph::LogOut }
+                span { class: "nav-label", "退出登录" }
+            }
         }
     }
 }
