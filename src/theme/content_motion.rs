@@ -11,38 +11,72 @@ pub(super) fn append(css: &mut String) {
   width: fit-content; max-inline-size: min(24rem, calc(100vw - 1.5rem));
   margin: 0; background: var(--paper); pointer-events: none;
 }
-/* The outgoing page stays readable and keeps its scroll position. The
-   skeleton is an overlay, never a substitute for the whole screen. */
-#main[data-im-pending] { position: relative; }
-#main > .im-skeleton {
-  position: absolute; inset: 0 0 auto; pointer-events: none; z-index: 2;
-  display: grid; justify-items: center; block-size: 100%;
-  padding-inline: inherit;
+/* Keep the old geometry and scroll position until the response is valid.
+   Hide the outgoing controls from both pointer and keyboard while covered. */
+#main[data-im-pending], #main [data-im-pending] {
+  position: relative; min-block-size: 8rem;
+}
+#main [data-im-pending] { min-block-size: 4rem; }
+[data-im-pending] > :not(.im-skeleton) { visibility: hidden; }
+#main .im-skeleton {
+  position: absolute; inset: 0; overflow: clip;
+  pointer-events: none; list-style: none; padding-inline: inherit; padding-block-start: inherit;
 }
 #main .im-skeleton > div {
-  position: sticky; top: .65rem; align-self: start; margin: .65rem 0;
-  display: grid; gap: .35rem; grid-template-columns: 1.4fr 1fr 1.2fr .75fr;
-  width: min(9rem, 50%); padding: .55rem .7rem;
-  border: 1px solid var(--border, var(--selected));
-  border-radius: 999px; background: var(--surface, Canvas);
-  box-shadow: 0 .2rem .7rem rgb(0 0 0 / .12);
+  position: sticky; inset-block-start: .75rem;
+  display: grid; gap: 1rem; padding-block: .5rem;
 }
 #main .im-skeleton span {
-  height: .26rem; border-radius: 99px; background: var(--selected);
+  display: grid; gap: .85rem; padding: clamp(1rem,2.5vw,1.65rem);
+  border: 1px solid var(--line); border-radius: var(--panel-radius);
+  background: var(--surface);
 }
-#main .im-skeleton span:nth-child(even) { opacity: .65; }
+#main .im-skeleton span::before, #main .im-skeleton span::after {
+  content: ""; block-size: .85rem; border-radius: 1rem;
+  background: var(--selected); inline-size: 43%;
+}
+#main .im-skeleton span::after { inline-size: 87%; block-size: .65rem; opacity: .72; }
+#main .im-skeleton span:nth-child(even)::before { inline-size: 32%; }
+#main .im-skeleton span:nth-child(even)::after { inline-size: 69%; }
+#main .im-skeleton span:first-child {
+  width: min(13rem,48%); height: 1.6rem; margin-block: .4rem .6rem;
+  padding: 0; border: none; background: var(--selected);
+}
+#main .im-skeleton span:first-child::before,
+#main .im-skeleton span:first-child::after,
+#main [data-im-pending] > .im-skeleton span:first-child { display: none; }
+#main [data-im-pending] > .im-skeleton span {
+  padding: .65rem; background: none; border: none;
+}
+@media (min-width:64rem) {
+  #main > .im-skeleton > div { grid-template-columns: minmax(0,1fr) minmax(14rem,25%); }
+  #main > .im-skeleton span { grid-column: 1; }
+  #main > .im-skeleton span:last-child { grid-column: 2; grid-row: 2; }
+}
+/* Search dialog is independent of #main; keep its query and status visible. */
+#reader-search-results[aria-busy=true] {
+  position: relative; min-block-size: 4rem;
+}
+#reader-search-results[aria-busy=true] > * { visibility: hidden; }
+#reader-search-results[aria-busy=true]::before {
+  content: ""; display: block; position: absolute; inset: .25rem 1.4rem auto;
+  width: 42%; height: .8rem; border-radius: 1rem;
+  background: var(--selected); box-shadow: 0 1.4rem 0 var(--selected), 9vw 1.4rem 0 var(--selected);
+}
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  @keyframes im-read-wait { from { opacity: .7; } to { opacity: 1; } }
-  @keyframes im-read-arrive {
-    from { opacity: .94; }
-    to { opacity: 1; }
+  @keyframes im-read-wait { from { opacity: .62; } to { opacity: 1; } }
+  @keyframes im-read-arrive { from { opacity: .65; } to { opacity: 1; } }
+  #main .im-skeleton span, #reader-search-results[aria-busy=true]:empty::before {
+    animation: im-read-wait 850ms ease-in-out infinite alternate;
   }
-  #main .im-skeleton span { animation: im-read-wait 900ms ease-in-out infinite alternate; }
-  #main[data-im-enter] h1 { animation: im-read-arrive 150ms ease-out; }
+  #main[data-im-enter] > :not(.im-skeleton) { animation: im-read-arrive 150ms ease-out; }
 }
 @media (forced-colors:active) {
-  #main .im-skeleton > div { border-color: CanvasText; }
-  #main .im-skeleton span { background: CanvasText; }
+  #main .im-skeleton span { border-color: CanvasText; }
+  #main .im-skeleton span::before, #main .im-skeleton span::after,
+  #main .im-skeleton span:first-child, #reader-search-results[aria-busy=true]::before {
+    background: CanvasText; forced-color-adjust: none;
+  }
 }
 "#,
     )

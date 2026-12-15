@@ -3,7 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
-    AbortController, Document, Element, Event, EventTarget, HtmlElement, PointerEvent, Window,
+    AbortController, Document, Element, Event, EventTarget, FocusOptions, HtmlElement,
+    PointerEvent, Window,
 };
 
 // A listener has document lifetime. JS owns the closure after registration.
@@ -16,6 +17,36 @@ pub fn listen(
     target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
     callback.forget();
     Ok(())
+}
+
+// Native hash activations append history even for skip links and headings.
+// Keep their keyboard focus and scrolling semantics without changing location.
+pub fn focus_fragment(document: &Document, hash: &str) -> bool {
+    let Some(target) = hash
+        .strip_prefix('#')
+        .and_then(|id| document.get_element_by_id(id))
+    else {
+        if (hash == "#" || hash.eq_ignore_ascii_case("#top"))
+            && let Some(window) = document.default_view()
+        {
+            window.scroll_to_with_x_and_y(0., 0.);
+        }
+        return false;
+    };
+    if let Some(node) = target.dyn_ref::<HtmlElement>() {
+        if node.tab_index() < 0 && !node.has_attribute("tabindex") {
+            let _ = node.set_attribute("tabindex", "-1");
+        }
+        focus(node);
+    }
+    target.scroll_into_view();
+    true
+}
+
+fn focus(node: &HtmlElement) {
+    let options = FocusOptions::new();
+    options.set_prevent_scroll(true);
+    let _ = node.focus_with_options(&options);
 }
 
 // One pointer treatment for the reader and Studio docks, with no idle loop.
@@ -143,18 +174,25 @@ pub async fn read_with_timeout<T>(
 pub struct ReadFeedback {
     window: Window,
     main: Element,
+    region: Element,
     timer: i32,
     _paint: Closure<dyn FnMut()>,
 }
 
 impl ReadFeedback {
-    pub fn begin(window: &Window, document: &Document) -> Option<Self> {
+    pub fn begin(window: &Window, document: &Document, results: Option<Element>) -> Option<Self> {
         let main = document.get_element_by_id("main")?;
-        let region = main.clone();
+        // An inline search owns only its results. Never hide the active field.
+        let area = results.unwrap_or_else(|| main.clone());
+        let region = area.clone();
         let doc = document.clone();
         let paint = Closure::<dyn FnMut()>::new(move || {
             if region.is_connected()
-                && let Ok(cover) = doc.create_element("div")
+                && let Ok(cover) = doc.create_element(if region.tag_name() == "UL" {
+                    "li"
+                } else {
+                    "div"
+                })
                 && let Ok(stack) = doc.create_element("div")
             {
                 cover.set_class_name("im-skeleton");
@@ -165,6 +203,13 @@ impl ReadFeedback {
                     }
                 }
                 if cover.append_child(&stack).is_ok() && region.append_child(&cover).is_ok() {
+                    if doc
+                        .active_element()
+                        .is_some_and(|el| region.contains(Some(&el)))
+                        && let Some(main) = doc.get_element_by_id("main")
+                    {
+                        focus(main.unchecked_ref());
+                    }
                     let _ = region.set_attribute("data-im-pending", "");
                 }
             }
@@ -172,13 +217,14 @@ impl ReadFeedback {
         let timer = window
             .set_timeout_with_callback_and_timeout_and_arguments_0(
                 paint.as_ref().unchecked_ref(),
-                160,
+                120,
             )
             .ok()?;
         let _ = main.set_attribute("aria-busy", "true");
         Some(Self {
             window: window.clone(),
             main,
+            region: area,
             timer,
             _paint: paint,
         })
@@ -189,9 +235,9 @@ impl Drop for ReadFeedback {
     fn drop(&mut self) {
         self.window.clear_timeout_with_handle(self.timer);
         let _ = self.main.remove_attribute("aria-busy");
-        if self.main.has_attribute("data-im-pending") {
-            let _ = self.main.remove_attribute("data-im-pending");
-            if let Ok(Some(cover)) = self.main.query_selector(":scope > .im-skeleton") {
+        if self.region.has_attribute("data-im-pending") {
+            let _ = self.region.remove_attribute("data-im-pending");
+            if let Ok(Some(cover)) = self.region.query_selector(":scope > .im-skeleton") {
                 cover.remove();
             }
         }

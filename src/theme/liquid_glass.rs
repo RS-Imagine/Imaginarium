@@ -215,16 +215,15 @@ pub fn append(css: &mut String, breakpoint: u8) {
   }
   @supports selector(.reader-glass-nav:has(a)) {
     .primary-nav.reader-glass-nav { position: relative; inset: auto; width: 100%; }
-    .reader-dock:has(.dock-actions > a:first-child[aria-current]) { --glass-selection: 3; }
-    .primary-nav.reader-glass-nav:has(> a[aria-current], .dock-actions > a:first-child[aria-current]) > .glass-track[hidden] {
+    .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 0 0 auto;
       height: calc((100% + var(--rail-gap)) / var(--nav-count) - var(--rail-gap));
       translate: 0 calc(var(--glass-selection) * (100% + var(--rail-gap)));
-      border-radius: 13px;
+      border-radius: var(--rail-radius,13px);
       background: linear-gradient(145deg,var(--glass-lens),color-mix(in srgb,var(--accent) 10%,transparent));
       box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 1px var(--glass-edge), 0 2px 10px var(--glass-edge);
     }
-    .reader-glass-nav a[aria-current]:not(:active):not([data-press]) { background: transparent; }
+    .reader-glass-nav > a[aria-current]:not(:active):not([data-press]) { background: transparent; }
     @supports (backdrop-filter: saturate(1.2)) {
       .reader-glass-nav > .glass-track[hidden] { backdrop-filter: saturate(1.22) blur(6px); }
     }
@@ -253,32 +252,25 @@ pub fn append(css: &mut String, breakpoint: u8) {
 "#);
 }
 
-/// The rail and older engines keep four working links. Only split the dock
-/// where the browser can open and dismiss a popover without the Wasm shell.
+/// Both orientations use the same native popover, even without Wasm.
+/// In older browsers the two secondary links join the primary grid.
 fn reader_actions(css: &mut String, breakpoint: u8) {
     css.push_str(
         r#"
-.dock-more, .dock-actions > a:not(:first-child) { display: none; }
+.dock-more { display: none; }
 .dock-actions { display: contents; }
 .dock-actions > a { position: relative; z-index: 2; }
-"#,
-    );
-    writeln!(css, "@media (width < {breakpoint}rem) {{").unwrap();
-    css.push_str(r#"
-  @supports selector(:popover-open) {
+@supports selector(:popover-open) {
     .primary-nav.reader-dock[data-items] {
       --nav-count: 3;
       --split-gap: 12px;
-      --split-width: calc(90px * var(--nav-count) + var(--split-gap) + var(--dock-height));
-      --split-edge: max(var(--dock-edge),env(safe-area-inset-left),env(safe-area-inset-right),(100% - var(--split-width)) / 2);
-      inset-inline: var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height));
     }
     .dock-more {
-      position: absolute; top: -1px; left: calc(100% + var(--split-gap) + 1px);
-      width: var(--dock-height); height: var(--dock-height); border-radius: 50%;
+      position: absolute; width: var(--more-size,var(--dock-height)); aspect-ratio: 1; border-radius: 50%;
       display: grid; place-items: center; padding: 0; color: var(--accent);
       cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
     }
+    .dock-more:focus-visible { outline-offset: -4px; }
     .dock-more span, .dock-more span::before, .dock-more span::after {
       display: block; width: 5px; height: 5px; border-radius: 5px; background: currentColor;
     }
@@ -300,17 +292,17 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
     .reader-dock:has(:popover-open) .dock-more span::after { rotate: -45deg; }
     .dock-actions:not(:popover-open) { display: none; }
     .dock-actions:popover-open {
-      position: fixed; inset: auto var(--split-edge) calc(var(--dock-bottom) + var(--dock-height) + 10px) auto;
+      position: fixed;
       display: grid; gap: 2px; padding: 6px; margin: 0; border-radius: 27px;
-      width: min(11rem,calc(100% - var(--split-edge) * 2));
-      max-height: calc(100dvh - var(--dock-space) - env(safe-area-inset-top)); overflow: auto;
-      overscroll-behavior: contain; transform-origin: calc(100% - var(--dock-height) / 2) bottom;
+      max-height: calc(100dvh - var(--dock-space) - env(safe-area-inset-top) - 16px);
+      overflow: auto; overscroll-behavior: contain;
     }
     .reader-dock .dock-actions > a {
       display: flex; flex-direction: row; justify-content: start; gap: .75rem;
       min-block-size: 46px; padding: 7px 15px; font-size: .94rem; color: var(--ink);
     }
     .reader-dock .dock-actions .ui-icon { width: 22px; height: 22px; }
+    .reader-dock .dock-actions .nav-label { display: block; }
     @media (prefers-reduced-motion: no-preference) {
       .dock-more span::before, .dock-more span::after {
         transition: width 190ms, height 190ms, translate 240ms var(--im-release), rotate 240ms var(--im-release);
@@ -319,9 +311,53 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
       .dock-actions:popover-open { animation: dock-reveal 220ms var(--im-release); }
       @keyframes dock-reveal { from { opacity: 0; transform: translateY(8px) scale(.9); } }
     }
+"#,
+    );
+    writeln!(css, "  @media (width < {breakpoint}rem) {{").unwrap();
+    css.push_str(r#"
+    .primary-nav.reader-dock {
+      --split-width: calc(90px * var(--nav-count) + var(--split-gap) + var(--dock-height));
+      --split-edge: max(var(--dock-edge),env(safe-area-inset-left),env(safe-area-inset-right),(100% - var(--split-width)) / 2);
+      inset-inline: var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height));
+    }
+    .dock-more { top: -1px; left: calc(100% + var(--split-gap) + 1px); }
+    .dock-actions:popover-open {
+      inset: auto var(--split-edge) calc(var(--dock-bottom) + var(--dock-height) + 10px) auto;
+      width: min(11rem,calc(100% - var(--split-edge) * 2));
+      transform-origin: calc(100% - var(--dock-height) / 2) bottom;
+    }
+  }
+"#);
+    writeln!(css, "  @media (min-width: {breakpoint}rem) {{").unwrap();
+    css.push_str(
+        r#"
+    .primary-nav.reader-dock {
+      --more-size: 44px; --rail-radius: 22px;
+      position: relative; inset: auto;
+      margin-block-end: calc(var(--more-size) + var(--split-gap));
+      border-radius: var(--rail-radius);
+      background: var(--im-pane,var(--surface));
+      box-shadow: inset 0 1px 0 var(--im-rim),0 2px 10px var(--im-shadow);
+    }
+    .reader-dock > a { border-radius: var(--rail-radius); }
+    .dock-more {
+      anchor-name: --dock-more;
+      top: calc(100% + var(--split-gap)); left: 50%; translate: -50% 0;
+    }
+    .dock-actions:popover-open {
+      inset: 0 auto 0 calc(var(--rail-width) + var(--split-gap)); margin-block: auto;
+      width: 11rem; transform-origin: left center;
+    }
+    @supports (align-self: anchor-center) {
+      .dock-actions:popover-open {
+        position-anchor: --dock-more; align-self: anchor-center; inset-block: auto;
+        margin-block: max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-bottom));
+      }
+    }
   }
 }
-"#);
+"#,
+    );
 }
 
 /// Material tiers share one palette and edge treatment. Keep the page scene
@@ -391,11 +427,6 @@ fn system(css: &mut String) {
     color: var(--muted);
     margin-block-end: 7px;
   }
-  @media (min-width: 80rem) {
-    .reader-site .workspace-header { display: none; }
-    .reader-site main.frame { padding-block-start: clamp(24px,3vw,44px); }
-  }
-
   /* Resolve the animated glint on each surface, not on the ancestor body. */
   .glass-app :is(.glass-surface,.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.return-link,
                  .reader-search button,.studio-button,.studio-live-switch button) {

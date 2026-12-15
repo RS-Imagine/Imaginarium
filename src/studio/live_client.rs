@@ -1,7 +1,7 @@
 //! Same-document Studio navigation. The Rust Worker still owns rendering and authorization.
 #[path = "../content_switch.rs"]
 mod content_switch;
-use content_switch::{ReadFeedback, install_dock, listen, read_with_timeout};
+use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -286,14 +286,21 @@ impl Shell {
             }
             return;
         }
-        let Ok(Some(link)) = element.closest(".studio-shell a[href]:not([download]):not([target])")
-        else {
+        let Ok(Some(link)) = element.closest(
+            ".studio-shell a[href]:not([download]):not([target]), a.skip-link[href='#main']",
+        ) else {
             return;
         };
         let Some(href) = link.get_attribute("href") else {
             return;
         };
         if href.starts_with('#') {
+            event.prevent_default();
+            if !self.posting.get() {
+                self.cancel_search_timer();
+                self.invalidate();
+            }
+            focus_fragment(&self.doc, &href);
             return;
         }
         if let Some(url) = self.target(&href) {
@@ -626,10 +633,24 @@ impl Shell {
         let version = self.generation.get();
         // Use delayed feedback for all clean reads, including editor, preview
         // and pagination. Never obscure an active search box or unsaved input.
-        if !mode.posting && !mode.search && !self.dirty() && !self.changed_form() {
-            self.feedback
-                .replace(ReadFeedback::begin(&self.win, &self.doc));
-        } else if !mode.auto
+        if !mode.posting && !self.dirty() && !self.changed_form() {
+            let results = if mode.search {
+                self.doc
+                    .query_selector(
+                        ".studio-list-surface > :is(.studio-draft-list, div.studio-empty)",
+                    )
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if !mode.search || results.is_some() {
+                self.feedback
+                    .replace(ReadFeedback::begin(&self.win, &self.doc, results));
+            }
+        }
+        if !mode.auto
+            && self.feedback.borrow().is_none()
             && let Some(main) = self.doc.get_element_by_id("main")
         {
             let _ = main.set_attribute("aria-busy", "true");

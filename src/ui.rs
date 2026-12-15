@@ -178,7 +178,6 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
         (SHORTS_URL, Glyph::Notes, "短记"),
     ]
     .map(item);
-    // The first secondary item is also the final stop on the desktop rail.
     let actions = [
         (ABOUT_URL, Glyph::About, "关于"),
         ("/archive/", Glyph::Calendar, "归档"),
@@ -225,7 +224,8 @@ fn grouped_navigation(
     actions: &[NavItem<'_>],
     list_marker: bool,
 ) -> Element {
-    let count = items.len() + usize::from(!actions.is_empty());
+    // Without native popovers every destination stays directly reachable.
+    let count = items.len() + actions.len();
     let link = |item: &NavItem<'_>| {
         rsx! {
             a {

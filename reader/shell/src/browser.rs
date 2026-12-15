@@ -7,14 +7,14 @@ mod search;
 
 use search::Search;
 
-use content_switch::{ReadFeedback, install_dock, listen, read_with_timeout};
+use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AbortController, Document, DomParser, Element, Event, History, HtmlElement, HtmlInputElement,
     MouseEvent, PointerEvent, RequestCredentials, RequestInit, RequestMode, RequestRedirect,
-    Response, ScrollRestoration, SupportedType, Url, Window,
+    Response, SupportedType, Url, Window,
 };
 
 type Result<T> = std::result::Result<T, JsValue>;
@@ -29,7 +29,6 @@ struct Shell {
     status: Element,
     history: History,
     current: RefCell<String>,
-    visible: RefCell<String>,
     loading: RefCell<Option<Pending>>,
 }
 
@@ -73,7 +72,6 @@ pub fn start() -> Result<()> {
         let _ = jump_to_legacy_short(&legacy_window);
     })?;
     let current = address(&window)?;
-    let visible = window.location().href()?;
     let history = window.history()?;
     let status = required(document.get_element_by_id("view-status"))?;
     let nav = required(document.query_selector(".primary-nav")?)?;
@@ -98,12 +96,8 @@ pub fn start() -> Result<()> {
         status,
         history,
         current: RefCell::new(current),
-        visible: RefCell::new(visible),
         loading: RefCell::new(None),
     });
-    shell
-        .history
-        .set_scroll_restoration(ScrollRestoration::Manual)?;
     install_dock(&shell.window, &shell.nav)?;
     let s = shell.clone();
     listen(&shell.window, "pagehide", move |_| {
@@ -185,9 +179,7 @@ pub fn start() -> Result<()> {
         })?;
     }
     let s = shell.clone();
-    listen(&shell.window, "popstate", move |_| {
-        let _ = s.restore();
-    })?;
+    listen(&shell.window, "popstate", move |_| s.cancel())?;
     shell.nav.set_attribute("data-shell", "ready")
 }
 
@@ -196,7 +188,7 @@ fn address(window: &Window) -> Result<String> {
     Ok(location.pathname()? + &location.search()?)
 }
 
-// Enhance only public HTML routes. Downloads, fragments, media, Studio and
+// Enhance only public HTML routes. Downloads, media, Studio and
 // other origins retain native link behavior, including modifier clicks.
 fn reader_path(path: &str) -> bool {
     TABS.contains(&path)
@@ -242,6 +234,13 @@ impl Shell {
         };
         if raw.starts_with('#') {
             self.cancel();
+            event.prevent_default();
+            let current = self.current.borrow().clone();
+            if let Some(detail) = super::legacy_note_href(&current, &raw) {
+                self.navigate(detail, String::new());
+            } else if focus_fragment(&self.document, &raw) && raw != "#main" {
+                let _ = self.replace_address(&current, &raw);
+            }
             return;
         }
         let Ok(base) = self.window.location().href() else {
@@ -250,7 +249,11 @@ impl Shell {
         let Ok(url) = Url::new_with_base(&raw, &base) else {
             return;
         };
-        let path = url.pathname();
+        let mut path = url.pathname();
+        // Markdown may omit the final slash even though the SSR links include it.
+        if !path.ends_with('/') && !path.contains('.') {
+            path.push('/');
+        }
         if self.window.location().origin().ok().as_deref() != Some(&url.origin())
             || !url.username().is_empty()
             || !url.password().is_empty()
@@ -265,7 +268,11 @@ impl Shell {
         {
             return;
         }
-        self.navigate(path + &url.search(), url.hash(), None);
+        if let Some(detail) = super::legacy_note_href(&path, &url.hash()) {
+            self.navigate(detail, String::new());
+        } else {
+            self.navigate(path + &url.search(), url.hash());
+        }
     }
 
     fn search(self: &Rc<Self>, event: &Event) -> Result<()> {
@@ -277,46 +284,32 @@ impl Shell {
             let url = Url::new_with_base("/search/", &self.window.location().href()?)?;
             url.search_params().set("q", &field.value());
             event.prevent_default();
-            self.navigate(url.pathname() + &url.search(), String::new(), None);
+            self.navigate(url.pathname() + &url.search(), String::new());
         }
         Ok(())
     }
 
-    // The four tabs share the root address. Details, filters and searches
-    // still have real URLs, and Back restores the originating tab and offset.
-    fn save_current(&self) -> Result<()> {
-        let y = self.window.scroll_y()? as i32;
-        self.history.replace_state_with_url(
-            &format!("{y}\n{}", self.current.borrow()).into(),
-            "",
-            Some(&self.visible.borrow()),
-        )
-    }
-
-    fn restore(self: &Rc<Self>) -> Result<()> {
-        let mut next = address(&self.window)?;
-        let mut y = 0.;
-        if let Some(state) = self.history.state()?.as_string()
-            && let Some((offset, view)) = state.split_once('\n')
-        {
-            if next == "/" && TABS.contains(&view) {
-                next = view.to_owned();
-            }
-            y = f64::from(offset.parse::<i32>().unwrap_or_default());
+    // A tab switch from the home shell does not touch History. Shareable
+    // routes replace the current entry only after the response is validated.
+    fn replace_address(&self, next: &str, hash: &str) -> Result<()> {
+        let current = address(&self.window)?;
+        let path = if current == "/" && TABS.contains(&next) && hash.is_empty() {
+            "/"
+        } else {
+            next
+        };
+        if path != current || hash != self.window.location().hash()? {
+            self.history.replace_state_with_url(
+                &JsValue::NULL,
+                "",
+                Some(&format!("{path}{hash}")),
+            )?;
         }
-        let hash = self.window.location().hash()?;
-        // A native fragment change has no reader entry of its own.
-        if !hash.is_empty() && self.history.state()?.is_null() {
-            self.visible.replace(self.window.location().href()?);
-            return Ok(());
-        }
-        self.navigate(next, hash, Some(y));
         Ok(())
     }
 
-    fn navigate(self: &Rc<Self>, next: String, hash: String, restore: Option<f64>) {
-        if restore.is_none()
-            && hash.is_empty()
+    fn navigate(self: &Rc<Self>, next: String, hash: String) {
+        if hash.is_empty()
             && self
                 .loading
                 .borrow()
@@ -327,10 +320,8 @@ impl Shell {
         }
         self.cancel();
         if *self.current.borrow() == next && !next.starts_with("/search/") {
-            if restore.is_none() {
-                let _ = self.save_current();
-            }
-            self.position(&hash, restore);
+            let _ = self.replace_address(&next, &hash);
+            self.position(&hash);
             return;
         }
         let Ok(controller) = AbortController::new() else {
@@ -339,10 +330,14 @@ impl Shell {
 
         let _ = self.status.set_attribute("data-im-reading", "");
         self.status.set_text_content(Some("正在读取…"));
+        let results = next
+            .starts_with("/search/")
+            .then(|| self.document.get_element_by_id("reader-search-response"))
+            .flatten();
         self.loading.replace(Some(Pending {
             next: next.clone(),
             controller: controller.clone(),
-            _feedback: ReadFeedback::begin(&self.window, &self.document),
+            _feedback: ReadFeedback::begin(&self.window, &self.document, results),
         }));
         let shell = self.clone();
         spawn_local(async move {
@@ -359,12 +354,9 @@ impl Shell {
             let _ = shell.status.remove_attribute("data-im-reading");
             shell.status.set_text_content(None);
             if result
-                .and_then(|page| shell.commit(&next, &hash, restore, page))
+                .and_then(|page| shell.commit(&next, &hash, page))
                 .is_err()
             {
-                if restore.is_some() {
-                    let _ = shell.save_current();
-                }
                 shell.status.set_text_content(Some("暂时无法读取，"));
                 if let Ok(link) = shell.document.create_element("a") {
                     link.set_text_content(Some("重试"));
@@ -407,21 +399,13 @@ impl Shell {
         .await
     }
 
-    fn position(&self, hash: &str, restore: Option<f64>) {
-        if let Some(id) = hash.strip_prefix('#')
-            && let Some(target) = self.document.get_element_by_id(id)
-        {
-            target.scroll_into_view();
-            if id == "query" {
-                let _ = target.unchecked_ref::<HtmlElement>().focus();
-            }
-            return;
+    fn position(&self, hash: &str) {
+        if !focus_fragment(&self.document, hash) {
+            self.window.scroll_to_with_x_and_y(0., 0.);
         }
-        self.window
-            .scroll_to_with_x_and_y(0., restore.unwrap_or_default());
     }
 
-    fn commit(&self, next: &str, hash: &str, restore: Option<f64>, page: Document) -> Result<()> {
+    fn commit(&self, next: &str, hash: &str, page: Document) -> Result<()> {
         // Never adopt a redirect, error page, arbitrary head or script.
         required(page.query_selector("body.reader-site > #view-status")?)?;
         let canonical = required(page.query_selector("head link[rel=canonical]")?)?;
@@ -441,19 +425,9 @@ impl Shell {
         const META: &str = "head meta[name=description],head meta[property^='og:'],head meta[name^='twitter:'],head link[rel=canonical]";
         let metadata = page.query_selector_all(META)?;
         main.set_attribute("data-im-enter", "")?;
-        if restore.is_none() && *self.current.borrow() != next {
-            self.save_current()?;
-            let href = if address(&self.window)? == "/" && TABS.contains(&next) && hash.is_empty() {
-                "/".to_owned()
-            } else {
-                format!("{next}{hash}")
-            };
-            self.history
-                .push_state_with_url(&format!("0\n{next}").into(), "", Some(&href))?;
-        }
+        self.replace_address(next, hash)?;
         old.replace_with_with_node_1(&main)?;
         self.current.replace(next.to_owned());
-        self.visible.replace(self.window.location().href()?);
         if let Some(prev) = masthead.query_selector(".sidebar-intro")? {
             prev.remove();
         }
@@ -492,7 +466,7 @@ impl Shell {
         if move_focus {
             let _ = main.unchecked_ref::<HtmlElement>().focus();
         }
-        self.position(hash, restore);
+        self.position(hash);
         Ok(())
     }
 }

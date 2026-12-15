@@ -354,8 +354,24 @@ pub fn stylesheet() -> String {
         ":root",
         &[("--gutter", "calc(clamp(16px, 2vw, 32px) + 10px)")],
     );
+    // The compact rail shares the visible phone header, including its brand.
+    rule(
+        &mut css,
+        ".reader-site .masthead .wordmark",
+        &[("display", "none")],
+    );
     css.push_str("}\n");
     writeln!(css, "@media (min-width: {}rem) {{", SHELL.full_rail_min_rem).unwrap();
+    rule(
+        &mut css,
+        ".reader-site .workspace-header",
+        &[("display", "none")],
+    );
+    rule(
+        &mut css,
+        ".reader-site main.frame",
+        &[("padding-block-start", "clamp(24px,3vw,44px)")],
+    );
     rule(
         &mut css,
         ":root",
