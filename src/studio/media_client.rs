@@ -274,7 +274,9 @@ impl Shell {
             return;
         }
         dialog.close();
-        self.editor_mode(false);
+        if source.client_width() == 0 {
+            self.editor_mode(false);
+        }
         let _ = source.dispatch_event(&input);
         let _ = source.focus();
     }

@@ -11,6 +11,7 @@ pub(super) fn studio_stylesheet() -> String {
     short_notes(&mut css);
     theme::liquid_glass::studio(&mut css);
     publish_action(&mut css);
+    article_tools(&mut css);
     css
 }
 
@@ -274,14 +275,6 @@ fn article_filters(css: &mut String) {
 fn draft_heading(css: &mut String) {
     rule(
         css,
-        ".studio-editor-heading",
-        &[
-            ("padding-block-end", ".875rem"),
-            ("border-block-end", "1px solid var(--line)"),
-        ],
-    );
-    rule(
-        css,
         ".studio-editor-heading-copy",
         &[("min-width", "0"), ("overflow-wrap", "anywhere")],
     );
@@ -457,7 +450,7 @@ fn live_editor(css: &mut String) {
 fn draft_navigation(css: &mut String) {
     rule(
         css,
-        ".studio-editor-context, .studio-picker-nav",
+        ".studio-picker-nav",
         &[("display", "grid"), ("min-width", "0"), ("gap", ".65rem")],
     );
     rule(
@@ -555,8 +548,23 @@ fn article_editor(css: &mut String) {
             ("gap", ".4rem"),
             ("display", "flex"),
             ("flex-wrap", "nowrap"),
-            ("background", "var(--paper)"),
         ],
+    );
+    // Match the ambient scene so scrolled text stays legible even without backdrop filters.
+    css.push_str(
+        r#"
+.studio-article-editor .studio-editor-heading::before {
+  content: ""; position: absolute; inset: -.375rem -.5rem; z-index: -1; pointer-events: none;
+  background: var(--im-ambient,none),var(--paper);
+  background-size: 100vw 100dvh; background-position: calc(50% - var(--rail-width,0px) / 2) top;
+  mask-image: linear-gradient(transparent,black 20%,black 80%,transparent),
+              linear-gradient(90deg,transparent,black .65rem,black calc(100% - .65rem),transparent);
+  mask-composite: intersect;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .studio-article-editor .studio-editor-heading::before { background: var(--paper); }
+}
+"#,
     );
     rule(
         css,
@@ -647,64 +655,46 @@ fn article_editor(css: &mut String) {
             ("border-top", "1px solid var(--line)"),
         ],
     );
-    rule(css, "#studio-article-context > *", &[("padding", "1rem")]);
-    rule(
-        css,
-        "#studio-article-context > details > summary",
-        &[
-            ("display", "flex"),
-            ("align-items", "center"),
-            ("justify-content", "space-between"),
-            ("min-height", "44px"),
-            ("border-radius", ".7rem"),
-            ("padding-inline", ".75rem"),
-            ("background", "var(--wash)"),
-            ("font-weight", "650"),
-            ("cursor", "pointer"),
-            ("list-style", "none"),
-        ],
-    );
-    rule(
-        css,
-        "#studio-article-context summary::-webkit-details-marker",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        "#studio-article-context > details > summary::after",
-        &[
-            ("content", "'›'"),
-            ("font-size", "1.25rem"),
-            ("color", "var(--muted)"),
-        ],
-    );
-    rule(
-        css,
-        "#studio-article-context > details[open] > summary::after",
-        &[("transform", "rotate(90deg)")],
-    );
-    rule(
-        css,
-        "#studio-article-context .studio-editor-actions, #studio-article-context .studio-picker-nav",
-        &[("margin-top", "1rem")],
-    );
-    rule(
-        css,
-        "#studio-article-context .studio-field, .studio-article-release",
-        &[("font-size", ".875rem"), ("line-height", "1.55")],
-    );
-    rule(
-        css,
-        ".studio-article-release",
-        &[("display", "grid"), ("gap", ".65rem")],
-    );
-    rule(
-        css,
-        ".studio-article-release .is-danger",
-        &[("color", "color-mix(in srgb,#d23337 72%,var(--ink))")],
-    );
     css.push_str(r#"
+#studio-article-context {
+  padding: .35rem 1rem; font-size: .875rem; line-height: 1.5; container-type: inline-size;
+}
+#studio-article-context > * { padding-block: .25rem; }
+#studio-article-context > * + * { border-block-start: 1px solid var(--line); }
+#studio-article-context h2 { font-size: 1rem; font-weight: 680; }
+#studio-article-context > details > summary, .studio-release-heading, .studio-release-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 44px;
+}
+#studio-article-context > details > summary { list-style: none; cursor: pointer; padding-inline-end: .25rem; }
+#studio-article-context > details > summary::-webkit-details-marker { display: none; }
+#studio-article-context > details > summary::after {
+  content: ""; width: .55rem; height: .55rem; flex: none; rotate: -45deg;
+  border: solid var(--accent); border-width: 0 2px 2px 0;
+}
+#studio-article-context > details[open] > summary::after { rotate: 45deg; }
+#studio-article-context .studio-editor-actions { gap: .5rem; }
 #studio-article-context .studio-field, #studio-byline-tools { min-width: 0; grid-template-columns: minmax(0,1fr); }
+#studio-article-context .studio-field { gap: .25rem; }
+#studio-article-context .studio-field input { padding: .45rem .6rem; }
+#studio-article-context small { font-size: .8125rem; font-weight: 400; }
+@container (min-width: 14rem) {
+  #studio-article-context .studio-field:has(> input[type=date]) {
+    grid-template-columns: 4em minmax(0,1fr); align-items: center; column-gap: .75rem;
+  }
+  #studio-article-context #draft-date-hint { grid-column: 1 / -1; }
+  #studio-article-context label small { display: block; }
+}
+#studio-article-context button.studio-back {
+  width: fit-content; background: none; border: 0; font: inherit; cursor: pointer; padding: 0;
+}
+#studio-download-draft::before { content: "↓"; font-size: 1.1rem; }
+.studio-release-heading, .studio-release-actions { flex-wrap: wrap; }
+.studio-release-heading .studio-publication-badge {
+  display: inline-grid; grid-template-columns: .3125rem auto;
+  max-width: 100%; background: var(--wash);
+}
+.studio-article-release .is-danger { color: color-mix(in srgb,#d23337 58%,var(--ink)); }
+.studio-article-release small { display: block; padding-bottom: .45rem; }
 #studio-byline-tools summary {
   display: flex; align-items: center; gap: .6rem; min-height: 44px;
   list-style: none; cursor: pointer; border-radius: .75rem;
@@ -778,6 +768,11 @@ fn article_editor(css: &mut String) {
             ("gap", ".75rem"),
             ("align-items", "start"),
         ],
+    );
+    rule(
+        css,
+        ".studio-editor-panes[data-live-view=split] :is(#draft-markdown,.studio-live-page)",
+        &[("overscroll-behavior-y", "contain")],
     );
     rule(
         css,
@@ -1907,6 +1902,84 @@ fn publish_action(css: &mut String) {
   @keyframes im-release-pulse {
     28% { scale:1.045; filter:brightness(1.14); --im-glint-x:50%; --im-glint-strength:1; }
   }
+}
+"#);
+}
+
+fn article_tools(css: &mut String) {
+    css.push_str(r#"
+.studio-article-editor .studio-live-toolbar {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  gap: .35rem .65rem; min-width: 0;
+}
+.studio-format-tools {
+  display: grid; grid-template-columns: repeat(10,minmax(0,1fr));
+  width: min(100%,28rem); justify-self: end;
+}
+.studio-format-tools button, #studio-immersive {
+  border: 0; background: transparent; padding: 0; color: var(--muted); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: .35rem;
+  border-radius: .75rem; min-width: 0; min-height: 44px;
+}
+.studio-article-editor .studio-live-toolbar .ui-icon { width: 20px; height: 20px; }
+@media (forced-colors: none) {
+  .studio-article-editor :is(textarea,input)::selection { background: var(--accent); color: var(--on-accent); }
+}
+.studio-article-editor .studio-live-toolbar button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .studio-format-tools button, #studio-immersive { transition: background-color .18s, scale .2s var(--im-release); }
+  .studio-format-tools button:active, #studio-immersive:active { scale: .92; }
+}
+@media (hover:hover) {
+  .studio-format-tools button:hover, #studio-immersive:hover { background-color: var(--selected); color: var(--accent); }
+}
+#studio-immersive {
+  grid-column: -2; grid-row: 1; min-width: 44px; font: inherit; font-size: .875rem;
+  background: var(--wash); color: var(--accent); box-shadow: inset 0 0 0 1px var(--im-edge);
+}
+#studio-immersive[aria-pressed=true] { padding-inline: .75rem; font-weight: 600; }
+#studio-immersive[aria-pressed=false] :is(span,path:last-child),
+#studio-immersive[aria-pressed=true] path:first-child,
+.studio-article-editor:has([data-live-view=preview]) .studio-format-tools,
+.studio-article-editor[data-immersive] #studio-show-info { display: none; }
+@media (width < 62rem) {
+  .studio-article-editor:has([data-live-view=info]) :is(.studio-format-tools,#studio-immersive) { display: none; }
+  .studio-article-editor[data-immersive] .studio-live-switch:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container (width < 41rem) {
+  .studio-article-editor .studio-live-toolbar { grid-template-columns: minmax(0,1fr) auto; }
+  .studio-format-tools { grid-column: 1/-1; grid-row: 2; justify-self: center; width: 100%; }
+  .studio-article-editor:has([data-live-view=info]) .studio-live-switch { grid-column: 1/-1; }
+}
+@container (width < 27.5rem) {
+  .studio-format-tools { grid-template-columns: repeat(5,minmax(0,1fr)); }
+}
+/* Keep the existing form, selection and save feedback. Hidden controls must
+   also leave the tab order, even after an in-place autosave updates them. */
+html:has(.studio-article-editor[data-immersive]) { overflow: hidden; scrollbar-gutter: auto; }
+body.studio:has(.studio-article-editor[data-immersive]) { visibility: hidden; }
+body.studio:has([data-immersive]) :is(dialog[open],#studio-workspace-error) { visibility: visible; }
+body.studio:has([data-immersive]) #studio-workspace-error { z-index: 102; top: 5rem; }
+.studio-article-editor[data-immersive] .studio-editor {
+  visibility: visible; position: fixed; inset: 0; z-index: 100;
+  width: 100%; height: 100dvh; background-color: var(--paper); border: 0; border-radius: 0;
+  grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto;
+  padding: max(.65rem,env(safe-area-inset-top)) max(.8rem,env(safe-area-inset-right))
+           max(.65rem,env(safe-area-inset-bottom)) max(.8rem,env(safe-area-inset-left));
+}
+[data-immersive] .studio-editor > * { width: min(100%,86rem); margin-inline: auto; }
+[data-immersive] #studio-editor-panes { min-height: 0; grid-template-rows: minmax(0,1fr); }
+[data-immersive] #studio-editor-panes:not([data-live-view=split]) { max-width: 56rem; }
+[data-immersive] #studio-editor-panes :is(.studio-markdown-field,textarea,.studio-live-page) {
+  min-height: 0; height: 100%; max-height: none; resize: none; overscroll-behavior: contain;
+}
+[data-immersive] .studio-markdown-field { grid-template-rows: minmax(0,1fr); }
+[data-immersive] #studio-autosave-status:not([hidden]) {
+  position: fixed; z-index: 101; bottom: max(.65rem,env(safe-area-inset-bottom));
+  inset-inline: 0; width: fit-content; max-width: calc(100% - 9rem); margin-inline: auto;
+  visibility: visible; text-align: center; font-size: .78rem; background: var(--paper);
 }
 "#);
 }

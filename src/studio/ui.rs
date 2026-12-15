@@ -719,12 +719,12 @@ pub(super) fn editor(
             small { id: "draft-date-hint", class: "studio-muted",
                 if date_locked { "首次发布后时间固定，撤回后也会保留。" }
                 else if short { "留空使用首次发布时间，不定时发布。" }
-                else { "留空使用首次发布日期，不定时发布。" }
+                else { "留空取首次发布日期，不定时发布。" }
             }
         }
         if kind == Kind::Article {
             div { class: "studio-field",
-                label { r#for: "draft-updated", "更新日期（可选）" }
+                label { r#for: "draft-updated", "更新日期" small { class: "studio-muted", "（可选）" } }
                 input {
                     id: "draft-updated", name: "updated", r#type: "date", maxlength: "10",
                     value: fields.dates.updated.as_deref().unwrap_or_default(),
@@ -739,10 +739,10 @@ pub(super) fn editor(
                     placeholder: "lilac-knots", aria_describedby: "draft-slug-hint",
                 }
                 small { class: "studio-muted", id: "draft-slug-hint",
-                    "填写 /articles/ 后的小写英文、数字或连字符。发布后新地址生效，旧链接仍可用。"
+                    "/articles/ 后填小写字母、数字或连字符。发布后旧链接仍可用。"
                 }
             }
-            button { id: "studio-download-draft", class: "studio-button", r#type: "button", hidden: true, "下载原稿" }
+            button { id: "studio-download-draft", class: "studio-back", r#type: "button", hidden: true, "下载原稿" }
         }
     };
 
@@ -821,11 +821,7 @@ pub(super) fn editor(
                     }
                     if live_assets::AVAILABLE {
                         div { class: "studio-live-toolbar",
-                            button { id: "studio-choose-image", class: "studio-button", r#type: "button",
-                                aria_controls: "studio-media-picker", aria_haspopup: "dialog", hidden: true,
-                                OutlineIcon { icon: Glyph::Image }
-                                "插入图片"
-                            }
+                            if short { {choose_image(true)} }
                             div { id: "studio-live-switch", class: "studio-live-switch", role: "group", aria_label: "编辑视图", hidden: true,
                                 button { id: "studio-show-writing", r#type: "button", aria_controls: "studio-writing", aria_pressed: "true", "写作" }
                                 if !short {
@@ -836,6 +832,7 @@ pub(super) fn editor(
                                     button { id: "studio-show-info", r#type: "button", aria_controls: "studio-article-context", aria_pressed: "false", "文章信息" }
                                 }
                             }
+                            if !short { {article_tools()} }
                         }
                     }
                     div { id: "studio-editor-panes", class: "studio-editor-panes",
@@ -887,33 +884,38 @@ pub(super) fn editor(
                     }
                 }
                 if !short {
-                    aside { id: "studio-article-context", class: "studio-editor-context", aria_label: "文章信息与发布状态",
-                        details { id: "studio-document-info", class: "panel glass-surface glass-frosted", open: true,
-                            summary { "文章信息" }
+                    aside { id: "studio-article-context", class: "studio-editor-context panel glass-surface glass-frosted", aria_label: "文章信息与发布状态",
+                        details { id: "studio-document-info", open: true,
+                            summary { h2 { "文章信息" } }
                             div { class: "studio-editor-actions", {details} }
                         }
-                        section { class: "panel glass-surface studio-article-release glass-frosted", aria_label: "发布状态",
-                            strong {
-                                if let Some(live) = live_revision {
-                                    if Some(live) == revision { "已发布" }
-                                    else { "已发布 · 有未发布修改" }
-                                } else if generation == Some(0) { "私有草稿" }
-                                else if generation.is_some() { "已撤回" }
-                                else { "发布状态待确认" }
+                        section { class: "studio-article-release", aria_labelledby: "studio-release-title",
+                            div { class: "studio-release-heading",
+                                h2 { id: "studio-release-title", "发布状态" }
+                                strong { class: "studio-saved-badge studio-publication-badge", role: "status",
+                                    if let Some(live) = live_revision {
+                                        if Some(live) == revision { "已发布" }
+                                        else { "已发布 · 有未发布修改" }
+                                    } else if generation == Some(0) { "私有草稿" }
+                                    else if generation.is_some() { "已撤回" }
+                                    else { "发布状态待确认" }
+                                }
                             }
-                            p { class: "studio-muted", "保存草稿仅保存原稿，点击发布后读者才会看到更新。" }
                             if let (Some(_), Some(token)) = (live_revision, generation) {
-                                a { class: "studio-back", href: "{public_path}", "查看公开版本 ↗" }
-                                button { class: "studio-button is-danger", r#type: "submit", name: "withdraw", value: "{token}", formnovalidate: true, "取消发布" }
-                                small { class: "studio-muted", "取消发布不改变草稿。" }
+                                div { class: "studio-release-actions",
+                                    a { class: "studio-back", href: "{public_path}", "查看公开版本 ↗" }
+                                    button { class: "studio-back is-danger", r#type: "submit", name: "withdraw", value: "{token}",
+                                        formnovalidate: true, aria_describedby: "studio-withdraw-hint", "取消发布" }
+                                }
+                                small { id: "studio-withdraw-hint", class: "studio-muted", "保存不影响公开版，撤回保留草稿。" }
                             }
                             if revision.is_some() {
                                 a { class: "studio-back studio-fallback-preview", href: context.preview_url(id), "预览已保存版本" }
                             }
                         }
                         if !choices.is_empty() {
-                            details { class: "panel glass-surface glass-frosted studio-draft-switcher",
-                                summary { "切换稿件" }
+                            details { class: "studio-draft-switcher",
+                                summary { h2 { "切换稿件" } }
                                 DraftNavigation { context: context.clone(), choices, unavailable: choices_unavailable }
                             }
                         }
@@ -922,6 +924,84 @@ pub(super) fn editor(
             }
         }
         if live_assets::AVAILABLE { {media_picker()} }
+    }
+}
+
+fn choose_image(short: bool) -> Element {
+    rsx! {
+        button {
+            id: "studio-choose-image", class: short.then_some("studio-button"), r#type: "button",
+            aria_controls: "studio-media-picker", aria_haspopup: "dialog", hidden: true,
+            aria_label: "插入图片", title: "插入图片",
+            OutlineIcon { icon: Glyph::Image }
+            if short { "插入图片" }
+        }
+    }
+}
+
+fn article_tools() -> Element {
+    let commands = [
+        (
+            "heading",
+            "二级标题",
+            "M4 5v14M14 5v14M4 12h10m3 2a2.5 2.5 0 1 1 4 2l-4 4h5",
+        ),
+        (
+            "bold",
+            "加粗",
+            "M6.5 4.5h7a3.75 3.75 0 0 1 0 7.5h-7Zm0 7.5h8a3.75 3.75 0 0 1 0 7.5h-8Z",
+        ),
+        ("italic", "斜体", "M10 4.5h8M6 19.5h8m1-15-6 15"),
+        (
+            "quote",
+            "引用",
+            "M4 12V6h6v6c0 3-2 5.5-5 6M4 12h6m4 0V6h6v6c0 3-2 5.5-5 6M14 12h6",
+        ),
+        (
+            "list",
+            "无序列表",
+            "M4 6h.6M4 12h.6M4 18h.6M9 6h11M9 12h11M9 18h11",
+        ),
+        (
+            "ordered",
+            "有序列表",
+            "M3 6l2-1v5m-2 4a1.5 1.5 0 1 1 2.5 1.5L3 19h3m4-12h11M10 17h11",
+        ),
+        ("code", "行内代码", "m7.5 7-5 5 5 5m9-10 5 5-5 5m-3-13-3 16"),
+        (
+            "code-block",
+            "代码块",
+            "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Zm5 5-3 3 3 3m4-6 3 3-3 3",
+        ),
+        (
+            "link",
+            "插入链接",
+            "m9 15 6-6m-5.5-1.5 2.8-2.8a5 5 0 0 1 7 7l-2.8 2.8m-2 2-2.8 2.8a5 5 0 0 1-7-7l2.8-2.8",
+        ),
+    ];
+    rsx! {
+        div { class: "studio-format-tools", role: "group", aria_label: "Markdown 格式",
+            for (command, label, path) in commands {
+                button { r#type: "button", "data-markdown": command, aria_label: label, title: label,
+                    aria_controls: "draft-markdown",
+                    svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
+                        stroke_width: if command == "bold" { "2.5" } else { "1.85" },
+                        stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                        path { d: path }
+                    }
+                }
+            }
+            {choose_image(false)}
+        }
+        button { id: "studio-immersive", r#type: "button", "data-markdown": "immersive",
+            aria_label: "沉浸写作", title: "沉浸写作", aria_pressed: "false", aria_controls: "studio-editor-panes",
+            svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
+                stroke_width: "1.8", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                path { d: "M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5" }
+                path { d: "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5" }
+            }
+            span { "退出" }
+        }
     }
 }
 

@@ -14,12 +14,14 @@ fn main() -> io::Result<()> {
         "src/content.rs",
         "src/content_switch.rs",
         "src/markdown.rs",
+        "src/studio/editor_tools.rs",
         "src/studio/identifiers.rs",
         "src/studio/live_assets.rs",
         "src/studio/live_client.rs",
         "src/studio/media_client.rs",
         "src/studio/publish_client.rs",
         "src/studio/short_client.rs",
+        "src/studio/split_scroll.rs",
     ];
     for path in inputs {
         println!("cargo::rerun-if-changed={path}");

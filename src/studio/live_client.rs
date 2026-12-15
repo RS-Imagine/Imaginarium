@@ -1,12 +1,16 @@
 //! Same-document Studio navigation. The Rust Worker still owns rendering and authorization.
 #[path = "../content_switch.rs"]
 mod content_switch;
+#[path = "editor_tools.rs"]
+mod editor_tools;
 #[path = "media_client.rs"]
 mod media_client;
 #[path = "publish_client.rs"]
 mod publish_client;
 #[path = "short_client.rs"]
 mod short_client;
+#[path = "split_scroll.rs"]
+mod split_scroll;
 use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
 use publish_client::Release;
 use std::{
@@ -69,6 +73,7 @@ struct Shell {
     autosave_timer: Cell<Option<i32>>,
     autosave_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     queued_navigation: RefCell<Option<(Url, bool)>>,
+    split: RefCell<Option<split_scroll::SplitScroll>>,
 }
 
 fn node(event: &Event) -> Option<Element> {
@@ -103,6 +108,7 @@ fn start() -> Result<()> {
         autosave_timer: Cell::new(None),
         autosave_callback: RefCell::new(None),
         queued_navigation: RefCell::new(None),
+        split: RefCell::new(None),
     });
     let weak = Rc::downgrade(&shell);
     *shell.search_callback.borrow_mut() = Some(Closure::<dyn FnMut()>::new(move || {
@@ -132,6 +138,7 @@ fn start() -> Result<()> {
         let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
             return;
         };
+        s.editor_key(key);
         if key.key().eq_ignore_ascii_case("s")
             && (key.ctrl_key() || key.meta_key())
             && !key.alt_key()
@@ -316,6 +323,13 @@ impl Shell {
             return;
         }
         let Some(element) = node(&event) else { return };
+        if let Ok(Some(button)) = element.closest("button[data-markdown]")
+            && let Some(command) = button.get_attribute("data-markdown")
+        {
+            event.prevent_default();
+            self.markdown_action(&command);
+            return;
+        }
         if self.media_click(&element) {
             event.prevent_default();
             return;
@@ -603,6 +617,9 @@ impl Shell {
 
     fn input(self: &Rc<Self>, event: Event) {
         let Some(element) = node(&event) else { return };
+        if element.has_attribute("data-formatting") {
+            return;
+        }
         if element.id() == "studio-image" {
             self.setup_upload();
         }
@@ -791,6 +808,9 @@ impl Shell {
                     .filter(|s| !s.is_empty());
                 self.autosave_status(reason.as_deref().unwrap_or("请补齐必填项后再自动保存。"));
             } else {
+                if form.has_attribute("data-immersive") {
+                    self.markdown_action("immersive");
+                }
                 form.report_validity();
             }
             return false;
@@ -1395,6 +1415,7 @@ impl Shell {
     }
 
     fn mounted(&self) {
+        self.split.borrow_mut().take();
         self.setup_upload();
         if let Some(trigger) = self.doc.get_element_by_id("studio-choose-image") {
             let _ = trigger.remove_attribute("hidden");
@@ -1425,6 +1446,11 @@ impl Shell {
     }
 
     fn set_view(&self, view: &str) {
+        *self.split.borrow_mut() = if view == "split" {
+            split_scroll::SplitScroll::attach(&self.doc)
+        } else {
+            None
+        };
         if let Some(panes) = self.doc.get_element_by_id("studio-editor-panes") {
             let _ = panes.set_attribute("data-live-view", view);
         }
@@ -1585,6 +1611,9 @@ impl Shell {
                 .is_some_and(|p| p.has_attribute("data-private-media"));
             let html = crate::markdown::render_live(&markdown, media).html;
             output.set_inner_html(&html);
+        }
+        if let Some(split) = self.split.borrow().as_ref() {
+            split.repaint(&output);
         }
     }
 
