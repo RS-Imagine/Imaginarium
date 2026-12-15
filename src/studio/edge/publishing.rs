@@ -122,7 +122,7 @@ pub(super) async fn manage(
                         input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                         input { r#type: "hidden", name: "generation", value: "{state.generation}" }
                         input { r#type: "hidden", name: "revision", value: "{revision}" }
-                        button { class: "studio-button is-primary", r#type: "submit", name: "action", value: "publish", "{publish_label}" }
+                        ui::PublishAction { label: publish_label.to_owned() }
                     }
                 }
             }
@@ -155,11 +155,16 @@ pub(super) async fn manage(
                         div { class: "studio-field",
                             label { r#for: "publication-slug", "公开地址 · {list_path(kind)}" }
                             input { id: "publication-slug", form: "publish-form", name: "slug", required: true,
+                                value: draft.as_ref().and_then(|d| d.slug.as_deref()).unwrap_or_default(),
                                 maxlength: "64", placeholder: "rainy-day", autocomplete: "off", aria_describedby: "slug-help" }
-                            p { id: "slug-help", class: "studio-muted", "用小写英文或数字，可用连字符分隔。首次发布后地址固定，撤回后仍保留。" }
+                            p { id: "slug-help", class: "studio-muted", "用小写英文或数字，可用连字符分隔。撤回后地址仍保留。" }
                         }
                     } else {
                         p { "公开地址 " code { "{canonical}" } }
+                        if let Some(slug) = draft.as_ref().and_then(|d| d.slug.as_deref())
+                            && Some(slug) != state.slug.as_deref() {
+                            p { "发布新版后改为 " code { "{list_path(kind)}{slug}/" } "。旧地址仍可访问。" }
+                        }
                     }
                     div { class: "studio-actions",
                         if revision.is_some() {
@@ -187,6 +192,33 @@ pub(super) async fn manage(
         },
         site::published_icon(studio).await,
     )
+}
+
+/// Only a just-committed POST can issue a receipt. Read through the same
+/// snapshot and ETag checks as a reader; a concurrent withdrawal or newer
+/// release must not make this action look successful.
+pub(super) async fn acknowledge(
+    studio: &Studio,
+    kind: Kind,
+    id: &str,
+    revision: u64,
+    prior: u64,
+    mut response: Response,
+) -> Result<Response> {
+    let generation = prior.checked_add(1).ok_or_else(invalid_object)?;
+    if response.status_code() == 200
+        && let Some((_, snapshot)) = studio
+            .data
+            .published_at_generation(kind, id, Some(generation))
+            .await?
+        && snapshot.revision == revision
+    {
+        response.headers_mut().set(
+            "X-Imaginarium-Published",
+            &format!("{}/{id}:{revision}:{generation}", kind.segment()),
+        )?;
+    }
+    Ok(response)
 }
 
 pub(super) async fn change(
@@ -246,8 +278,14 @@ pub(super) async fn change(
             Some((draft, images))
         }
     };
-    let slug = if kind == Kind::Article {
-        form.slug
+    let slug = if kind == Kind::Article && matches!(form.action, Action::Publish) {
+        if form.generation == 0 {
+            form.slug
+        } else {
+            draft
+                .as_ref()
+                .and_then(|(draft, _)| draft.fields.slug.clone())
+        }
     } else {
         None
     };
@@ -256,6 +294,22 @@ pub(super) async fn change(
         .change_publication(kind, id, form.generation, draft, slug, token_hash)
         .await?
     {
+        Transition::Committed if studio.swap && matches!(form.action, Action::Publish) => {
+            let response = if kind == Kind::Short && form.quick == Some(true) {
+                super::list(studio, grant, context.clone(), &request.url()?).await?
+            } else {
+                manage(studio, grant, context, id, None).await?
+            };
+            acknowledge(
+                studio,
+                kind,
+                id,
+                form.revision.ok_or_else(invalid_object)?,
+                form.generation,
+                response,
+            )
+            .await
+        }
         Transition::Committed if kind == Kind::Short && form.quick == Some(true) => {
             redirect(&context.list_url())
         }

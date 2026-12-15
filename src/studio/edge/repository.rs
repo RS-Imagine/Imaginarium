@@ -43,6 +43,8 @@ pub(super) struct DraftHeader {
     date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     updated: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) slug: Option<String>,
     pub(super) revision: u64,
     pub(super) updated_at: i64,
     body_id: String,
@@ -249,6 +251,7 @@ impl Repository {
                         date: header.date,
                         updated: header.updated,
                     },
+                    slug: header.slug,
                     title: header.title,
                     summary: header.summary,
                     authors: header.authors,
@@ -295,6 +298,7 @@ impl Repository {
             (None, None) => (absent(), None),
         };
         let header = DraftHeader {
+            slug: fields.slug.clone(),
             date: fields.dates.date.clone(),
             updated: fields.dates.updated.clone(),
             revision: revision.unwrap_or(0) + 1,

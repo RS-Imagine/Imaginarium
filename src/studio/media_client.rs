@@ -1,10 +1,11 @@
 //! One modal gallery. The draft and its native textarea never leave the DOM.
 //! Late uploads may finish in the private library, never in a different draft.
 use super::*;
-use crate::studio_identifiers::private_media;
+use crate::studio_identifiers::{filename, media_markdown, private_media};
 use web_sys::EventInit;
 
 const PAGE: &str = "/studio/media";
+const MAX_BATCH: u32 = 12;
 
 impl Shell {
     pub(super) fn picker_status(&self, status: &str) {
@@ -31,7 +32,9 @@ impl Shell {
     pub(super) fn media_click(self: &Rc<Self>, element: &Element) -> bool {
         if let Ok(Some(button)) = element.closest("[data-copy-media]") {
             if let Some(input) = button
-                .parent_element()
+                .closest(".studio-media-card, .studio-media-reference")
+                .ok()
+                .flatten()
                 .and_then(|p| p.query_selector("input[readonly]").ok().flatten())
                 && let Ok(input) = input.dyn_into::<HtmlInputElement>()
             {
@@ -45,9 +48,10 @@ impl Shell {
                     {
                         button.set_text_content(Some("已复制"));
                     } else {
+                        let _ = input.set_attribute("data-manual", "");
                         let _ = input.focus();
                         input.select();
-                        button.set_text_content(Some("已选中，请手动复制"));
+                        button.set_text_content(Some("手动复制"));
                     }
                 });
             }
@@ -71,7 +75,7 @@ impl Shell {
                         panel.set_text_content(None);
                     }
                     picker.set_scroll_top(0);
-                    self.load_picker(url, None);
+                    self.load_picker(url);
                 } else {
                     self.error("暂时无法打开图库，请从图片页复制引用。");
                 }
@@ -85,8 +89,17 @@ impl Shell {
             picker.close();
             return true;
         }
+        if element.id() == "studio-insert-ready" {
+            if let Some(upload) = self.upload_controls() {
+                self.insert_pictures(&upload.uploaded());
+            }
+            return true;
+        }
         if let Some(path) = element.get_attribute("data-insert-media") {
-            self.insert_picture(&path);
+            self.insert_pictures(&[(
+                path,
+                element.get_attribute("data-image-name").unwrap_or_default(),
+            )]);
             return true;
         }
         if let Ok(Some(link)) = element.closest("a[href]")
@@ -95,7 +108,7 @@ impl Shell {
                 .and_then(|href| self.target(&href))
             && url.pathname() == PAGE
         {
-            self.load_picker(url, None);
+            self.load_picker(url);
             return true;
         }
         false
@@ -109,16 +122,14 @@ impl Shell {
             self.picker_status("无法读取图片表单，请重试。");
             return;
         };
-        if form.id() == "studio-media-upload" {
-            self.load_picker(url, Some(data.into()));
-        } else if form.id() == "studio-media-search" {
+        if form.id() == "studio-media-search" {
             url.search_params()
                 .set("q", &data.get("q").as_string().unwrap_or_default());
-            self.load_picker(url, None);
+            self.load_picker(url);
         }
     }
 
-    fn load_picker(self: &Rc<Self>, url: Url, body: Option<JsValue>) {
+    fn load_picker(self: &Rc<Self>, url: Url) {
         let Some(dialog) = self.picker() else {
             return;
         };
@@ -127,32 +138,23 @@ impl Shell {
         };
         let seq = self.picker_generation.get().wrapping_add(1);
         self.picker_generation.set(seq);
-        let upload = body.is_some();
-        self.picker_status(if upload {
-            "正在上传原图…"
-        } else {
-            "正在读取图库…"
-        });
+        self.picker_status("正在读取图库…");
         let _ = panel.set_attribute("aria-busy", "true");
         let _ = panel.set_attribute("inert", "");
         let s = self.clone();
         spawn_local(async move {
-            let response = s.receive(url, body, upload, true).await;
+            let response = s.receive(url, None, false, true).await;
             if !dialog.is_connected() || !dialog.open() || s.picker_generation.get() != seq {
                 return;
             }
             let _ = panel.remove_attribute("aria-busy");
             let _ = panel.remove_attribute("inert");
-            let Ok((href, body, status)) = response else {
+            let Ok((href, body, status, ..)) = response else {
                 s.picker_status("连接中断，当前稿件已保留。重新打开图库可核对上传结果。");
                 return;
             };
             if status == 401 || s.target(&href).is_none_or(|url| url.pathname() != PAGE) {
                 s.picker_status("登录已失效。请先保留本页的修改，再重新登录。");
-                return;
-            }
-            if upload && status == 200 {
-                s.insert_picture(&body);
                 return;
             }
             let parsed = DomParser::new()
@@ -166,6 +168,7 @@ impl Shell {
                     )
                 {
                     panel.replace_children_with_node_1(&library);
+                    s.setup_upload();
                     dialog.set_scroll_top(0);
                     s.picker_status("");
                     return;
@@ -179,11 +182,15 @@ impl Shell {
         });
     }
 
-    fn insert_picture(&self, path: &str) {
-        let Some(image) = private_media(path) else {
+    fn insert_pictures(&self, pictures: &[(String, String)]) {
+        if pictures.is_empty()
+            || pictures
+                .iter()
+                .any(|(path, _)| private_media(path).is_none())
+        {
             self.picker_status("图片地址未通过验证，请重试。");
             return;
-        };
+        }
         let Some(dialog) = self.picker().filter(|dialog| dialog.open()) else {
             return;
         };
@@ -197,7 +204,11 @@ impl Shell {
             .get_element_by_id("author-image")
             .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
         {
-            if image.format != crate::image_format::ImageFormat::Png {
+            let path = &pictures[0].0;
+            if pictures.len() != 1
+                || private_media(path)
+                    .is_none_or(|image| image.format != crate::image_format::ImageFormat::Png)
+            {
                 self.picker_status("头像只支持 PNG 图片。");
                 return;
             }
@@ -221,13 +232,13 @@ impl Shell {
             .ok()
             .flatten()
             .unwrap_or(source.text_length());
+        let markdown = pictures
+            .iter()
+            .map(|(path, name)| media_markdown(path, name))
+            .collect::<Vec<_>>()
+            .join("\n");
         if source
-            .set_range_text_with_start_and_end_and_mode(
-                &format!("\n![图片描述]({path})\n"),
-                end,
-                end,
-                "end",
-            )
+            .set_range_text_with_start_and_end_and_mode(&format!("\n{markdown}\n"), end, end, "end")
             .is_err()
         {
             self.picker_status("无法插入，请从图片页复制引用。");
@@ -237,5 +248,330 @@ impl Shell {
         self.editor_mode(false);
         let _ = source.dispatch_event(&input);
         let _ = source.focus();
+    }
+}
+
+// The selected files live on the native input. Results belong to that same
+// form, so a retry cannot include completed files or leak into another draft.
+struct Upload {
+    form: HtmlFormElement,
+    dialog: Option<HtmlDialogElement>,
+    input: HtmlInputElement,
+    submit: Element,
+    status: Element,
+    rows: Element,
+    insert: Option<Element>,
+}
+
+enum Outcome {
+    Saved(String),
+    Rejected(String),
+    Unconfirmed,
+}
+
+impl Upload {
+    fn active(&self) -> bool {
+        self.form.is_connected() && self.dialog.as_ref().is_none_or(HtmlDialogElement::open)
+    }
+
+    fn lock(&self, busy: bool) {
+        self.input.set_disabled(busy);
+        let _ = self
+            .form
+            .toggle_attribute_with_force("data-uploading", busy);
+        if let Some(insert) = &self.insert {
+            let _ = insert.set_attribute("hidden", "");
+        }
+        // Leave the close button and live progress usable during the transfer.
+        let mut next = self.form.next_element_sibling();
+        while let Some(rest) = next {
+            next = rest.next_element_sibling();
+            let _ = rest.toggle_attribute_with_force("inert", busy);
+        }
+    }
+
+    fn ready(&self, label: &str, enabled: bool) {
+        self.submit.set_text_content(Some(label));
+        let _ = self
+            .submit
+            .toggle_attribute_with_force("disabled", !enabled);
+    }
+
+    fn selected(&self, doc: &Document) -> Result<()> {
+        let files = self.input.files().ok_or("files")?;
+        let n = files.length();
+        let avatar = !self.input.multiple();
+        self.rows.set_text_content(None);
+        if let Some(insert) = &self.insert {
+            insert.set_attribute("hidden", "")?;
+        }
+        self.ready(
+            if avatar {
+                "上传并选用"
+            } else if self.dialog.is_some() {
+                "上传并插入"
+            } else {
+                "上传图片"
+            },
+            (1..=MAX_BATCH).contains(&n),
+        );
+        if n == 0 || n > MAX_BATCH {
+            self.status.set_text_content(Some(&if n == 0 {
+                if avatar {
+                    "请选择一张 PNG 头像。".to_owned()
+                } else {
+                    format!("可多选，每批最多 {MAX_BATCH} 张。")
+                }
+            } else {
+                format!("已选 {n} 张，每批最多 {MAX_BATCH} 张，请分批选择。")
+            }));
+            return Ok(());
+        }
+        self.status.set_text_content(Some(&format!("已选 {n} 张")));
+        for i in 0..n {
+            let name = files.item(i).ok_or("file")?.name();
+            let row = doc.create_element("li")?;
+            let title = doc.create_element("span")?;
+            title.set_text_content(Some(&name));
+            title.set_attribute("title", &name)?;
+            row.append_child(&title)?;
+            let state = doc.create_element("small")?;
+            state.set_text_content(Some("待上传"));
+            row.append_child(&state)?;
+            self.rows.append_child(&row)?;
+        }
+        Ok(())
+    }
+
+    fn uploaded(&self) -> Vec<(String, String)> {
+        let mut pictures = Vec::new();
+        let mut row = self.rows.first_element_child();
+        while let Some(item) = row {
+            if let Some(path) = item.get_attribute("data-path")
+                && let Some(name) = item.first_element_child().and_then(|t| t.text_content())
+            {
+                pictures.push((path, filename(&name)));
+            }
+            row = item.next_element_sibling();
+        }
+        pictures
+    }
+
+    async fn run(&self, shell: &Shell, url: Url) -> Result<()> {
+        let files = self.input.files().ok_or("files")?;
+        let rows = self.rows.query_selector_all("li")?;
+        let n = files.length();
+        if !(1..=MAX_BATCH).contains(&n) || n != rows.length() {
+            return Err("selection".into());
+        }
+        // The disabled file input is deliberately excluded. Set just one
+        // original File per POST; never concatenate or decode the batch.
+        let data = FormData::new_with_form(&self.form)?;
+        if self.dialog.is_none() {
+            data.set_with_str("pick", "gallery")?;
+        }
+        for i in 0..n {
+            let row: Element = rows.item(i).ok_or("row")?.dyn_into()?;
+            if row.has_attribute("data-path") || row.has_attribute("data-review") {
+                continue;
+            }
+            let file = files.item(i).ok_or("file")?;
+            let state = row.last_element_child().ok_or("state")?;
+            state.set_text_content(Some("上传中…"));
+            self.status.set_text_content(Some(&format!(
+                "正在上传 {}/{n} · {}",
+                i + 1,
+                file.name()
+            )));
+            let mut stop = false;
+            let result = if file.size() > crate::image_format::MAX_FILE as f64 {
+                Outcome::Rejected("超过 10 MiB".to_owned())
+            } else {
+                data.set_with_blob("image", &file)?;
+                match shell
+                    .receive(url.clone(), Some(data.clone().into()), true, true)
+                    .await
+                {
+                    _ if !self.active() => return Ok(()),
+                    Ok((href, body, 200, ..))
+                        if shell.target(&href).is_some_and(|u| u.pathname() == PAGE) =>
+                    {
+                        shell
+                            .accept_image(&body, self.dialog.is_some())
+                            .map_or(Outcome::Unconfirmed, Outcome::Saved)
+                    }
+                    Ok((_, body, status @ 400..=499, ..)) => {
+                        stop = matches!(status, 401 | 403);
+                        Outcome::Rejected(
+                            DomParser::new()?
+                                .parse_from_string(&body, SupportedType::TextHtml)?
+                                .query_selector("[role=alert]")?
+                                .and_then(|e| e.text_content())
+                                .unwrap_or_else(|| format!("请求失败（{status}）")),
+                        )
+                    }
+                    _ => Outcome::Unconfirmed,
+                }
+            };
+            match result {
+                Outcome::Saved(path) => {
+                    row.set_attribute("data-path", &path)?;
+                    state.set_text_content(Some("已上传"));
+                }
+                Outcome::Unconfirmed => {
+                    // A lost response is not proof that R2 did not commit.
+                    row.set_attribute("data-review", "")?;
+                    state.set_text_content(Some("结果未知，请先在图库核对"));
+                    break;
+                }
+                Outcome::Rejected(reason) => {
+                    let hint = if reason.starts_with("无法识别图片") {
+                        state.set_attribute("title", &reason)?;
+                        "格式或尺寸不符"
+                    } else {
+                        &reason
+                    };
+                    state.set_text_content(Some(&format!("失败：{hint}")));
+                }
+            }
+            if stop {
+                break;
+            }
+        }
+        let pictures = self.uploaded();
+        let done = pictures.len() as u32;
+        let review = self.rows.query_selector_all("[data-review]")?.length();
+        let retry = n - done - review;
+        self.lock(false);
+        self.form.remove_attribute("data-im-changed")?;
+        if done == n {
+            self.status
+                .set_text_content(Some(&format!("已上传 {n} 张")));
+            self.input.set_value("");
+            self.ready("上传图片", false);
+            if self.dialog.is_some() {
+                shell.insert_pictures(&pictures);
+            }
+        } else {
+            let mut summary = format!("已上传 {done} 张，未完成 {retry} 张");
+            if review > 0 {
+                summary.push_str(&format!("，另有 {review} 张请在图库核对，不会重传"));
+            }
+            self.status.set_text_content(Some(&summary));
+            self.ready(
+                if retry > 0 {
+                    "重试未完成项"
+                } else {
+                    "请核对图库"
+                },
+                retry > 0,
+            );
+            if done > 0
+                && let Some(insert) = &self.insert
+            {
+                insert.set_text_content(Some(&format!("插入成功的 {done} 张")));
+                insert.remove_attribute("hidden")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Shell {
+    fn upload_controls(&self) -> Option<Upload> {
+        let form: HtmlFormElement = self
+            .doc
+            .get_element_by_id("studio-media-upload")?
+            .dyn_into()
+            .ok()?;
+        Some(Upload {
+            dialog: self.picker().filter(|d| d.contains(Some(&form))),
+            input: self
+                .doc
+                .get_element_by_id("studio-image")?
+                .dyn_into()
+                .ok()?,
+            submit: form.query_selector("button[type=submit]").ok()??,
+            status: self.doc.get_element_by_id("studio-upload-status")?,
+            rows: self.doc.get_element_by_id("studio-upload-files")?,
+            insert: self.doc.get_element_by_id("studio-insert-ready"),
+            form,
+        })
+    }
+
+    pub(super) fn setup_upload(&self) {
+        if let Some(upload) = self.upload_controls() {
+            upload
+                .input
+                .set_multiple(upload.input.accept() != "image/png");
+            let _ = upload.selected(&self.doc);
+        }
+    }
+
+    pub(super) fn upload_batch(self: &Rc<Self>) {
+        let Some(upload) = self.upload_controls() else {
+            return;
+        };
+        let gallery = upload.dialog.is_none();
+        if upload.submit.has_attribute("disabled") || (gallery && self.posting.get()) {
+            return;
+        }
+        let Some(url) = (if gallery {
+            self.target(PAGE)
+        } else {
+            self.gallery_url()
+        }) else {
+            return;
+        };
+        if gallery {
+            self.invalidate();
+            self.posting.set(true);
+        }
+        upload.ready("上传中…", false);
+        upload.lock(true);
+        let s = self.clone();
+        spawn_local(async move {
+            if upload.run(&s, url).await.is_err() && upload.active() {
+                upload.lock(false);
+                upload
+                    .status
+                    .set_text_content(Some("上传中断，请先在图库核对，再重新选择。"));
+            }
+            if gallery {
+                s.posting.set(false);
+            }
+        });
+    }
+
+    fn accept_image(&self, body: &str, picking: bool) -> Option<String> {
+        if picking {
+            return private_media(body).map(|_| body.to_owned());
+        }
+        let doc = DomParser::new()
+            .ok()?
+            .parse_from_string(body, SupportedType::TextHtml)
+            .ok()?;
+        let card = doc.query_selector("li.studio-media-card").ok()??;
+        if card
+            .query_selector("script,iframe,object,embed")
+            .ok()?
+            .is_some()
+        {
+            return None;
+        }
+        let path = card
+            .query_selector("a[href]")
+            .ok()??
+            .get_attribute("href")?;
+        private_media(&path)?;
+        self.doc
+            .query_selector(".studio-media-grid")
+            .ok()??
+            .prepend_with_node_1(&card)
+            .ok()?;
+        if let Some(empty) = self.doc.get_element_by_id("studio-media-empty") {
+            empty.remove();
+        }
+        Some(path)
     }
 }

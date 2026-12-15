@@ -15,7 +15,8 @@ use super::{
 use crate::markdown::{self, Markdown};
 use crate::{
     image_format::{ACCEPT, ImageFormat, MAX_FILE, RULES, inspect},
-    studio_identifiers::{MediaRef, private_media},
+    studio_identifiers::{MediaRef, filename, media_markdown, private_media},
+    ui::{Glyph, OutlineIcon},
 };
 
 pub(super) const PAGE: &str = "/studio/media";
@@ -37,17 +38,6 @@ impl Drop for Transfer {
     }
 }
 
-fn filename(name: &str) -> String {
-    name.rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(100)
-        .collect()
-}
-
 fn file_size(size: u64) -> String {
     if size < 1024 {
         format!("{size} B")
@@ -56,6 +46,14 @@ fn file_size(size: u64) -> String {
     } else {
         format!("{:.1} MiB", size as f64 / 1_048_576.)
     }
+}
+
+fn image_details(format: ImageFormat, size: u64) -> String {
+    format!(
+        "{} · {}",
+        format.ext().to_ascii_uppercase(),
+        file_size(size)
+    )
 }
 
 pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Response> {
@@ -120,12 +118,11 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             {
                 continue;
             }
-            let size = file_size(object.size());
-            let mut details = format!("{} · {size}", image.format.ext().to_ascii_uppercase());
+            let mut details = image_details(image.format, object.size());
             if let (Some(w), Some(h)) = (metadata.get("width"), metadata.get("height"))
                 && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
             {
-                details.push_str(&format!(" · {w} × {h}"));
+                details.push_str(&format!(" · {w}×{h}"));
             }
             let at = object.uploaded().as_millis() as i64;
             pictures.push((at, format!("{PAGE}/{file}"), name, details));
@@ -148,9 +145,21 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     };
     let first = page_link(None);
     let next = after.as_deref().map(|s| page_link(Some(s)));
-    let added = param("added")
-        .map(|value| format!("{PAGE}/{value}"))
-        .filter(|path| private_media(path).is_some());
+    // The native single-file redirect may refer to an object outside
+    // this R2 page. Resolve its name privately rather than putting it in the URL.
+    let mut added = None;
+    if let Some(file) = param("added")
+        && let Some(image) = MediaRef::parse(&file)
+        && let Some(object) = studio.data.media(image, true).await?
+    {
+        let path = format!("{PAGE}/{file}");
+        let metadata = object.custom_metadata()?;
+        let name = metadata
+            .get("filename")
+            .map(|n| filename(n))
+            .unwrap_or_default();
+        added = Some((media_markdown(&path, &name), path));
+    }
     let accept = if avatar { "image/png" } else { ACCEPT };
     let rules = if avatar {
         "头像请选择 PNG，最大 10 MiB。头像会随作者已发布的稿件公开。"
@@ -163,18 +172,29 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                 input { r#type: "hidden", name: "pick", value: "{pick}" }
                 div { class: "studio-media-row",
-                    input { id: "studio-image", name: "image", r#type: "file", accept, required: true,
-                        aria_label: "选择本地图片", aria_describedby: "studio-image-rules" }
+                    label { class: "studio-file-choice studio-button",
+                        span {
+                            OutlineIcon { icon: Glyph::Image }
+                            if avatar { "选择头像" } else { "选择图片" }
+                        }
+                        input { id: "studio-image", name: "image", r#type: "file", accept, required: true,
+                            aria_label: if avatar { "选择头像" } else { "选择图片" }, aria_describedby: "studio-image-rules studio-upload-status" }
+                    }
                     button { class: "studio-button is-primary", r#type: "submit",
                         if avatar { "上传并选用" } else if picking { "上传并插入" } else { "上传图片" }
                     }
+                    if picking && !avatar {
+                        button { id: "studio-insert-ready", hidden: true, class: "studio-button", r#type: "button" }
+                    }
                 }
+                small { id: "studio-upload-status", class: "studio-muted", role: "status" }
+                ol { id: "studio-upload-files", role: "list", aria_label: "本次选择的图片" }
                 small { id: "studio-image-rules", class: "studio-muted", "{rules}" }
             }
-            if let Some(path) = added {
+            if let Some((reference, path)) = added {
                 div { class: "studio-media-reference",
                     a { class: "studio-button", href: "{path}", "查看新图片" }
-                    input { r#type: "text", readonly: true, value: "![图片描述]({path})", aria_label: "新图片的 Markdown 引用" }
+                    input { r#type: "text", readonly: true, value: "{reference}", aria_label: "新图片的 Markdown 引用" }
                     button { class: "studio-button", r#type: "button", "data-copy-media": "true", "复制引用" }
                 }
             }
@@ -185,38 +205,14 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 button { class: "studio-button", r#type: "submit", "搜索" }
             }
             if pictures.is_empty() {
-                p { class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
+                p { id: "studio-media-empty", class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
                     else if avatar { "没有匹配的 PNG 头像。" }
                     else { "没有匹配的图片。" }
                 }
             }
             ul { class: "studio-media-grid", role: "list",
                 for (at, path, name, details) in &pictures {
-                    li { class: "glass-surface glass-reading studio-media-card", key: "{path}",
-                        a { href: "{path}", aria_label: "查看原图：{name}",
-                            img { src: "{path}", alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
-                        }
-                        strong { title: "{name}", "{name}" }
-                        small { class: "studio-muted", "{details}" }
-                        small { class: "studio-muted", SavedTime { at: *at } }
-                        if picking {
-                            button { class: "studio-button", r#type: "button", "data-insert-media": "{path}",
-                                if avatar { "用作头像" } else { "插入正文" }
-                            }
-                        } else {
-                            input { r#type: "text", readonly: true, value: "![图片描述]({path})", aria_label: "{name} 的 Markdown 引用" }
-                            button { class: "studio-button", r#type: "button", "data-copy-media": "true", "复制引用" }
-                            details {
-                                summary { class: "studio-button", "重命名" }
-                                form { class: "studio-login-form", action: PAGE, method: "post",
-                                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                                    input { r#type: "hidden", name: "path", value: "{path}" }
-                                    input { name: "filename", value: "{name}", maxlength: "100", required: true, aria_label: "图片新名称" }
-                                    button { class: "studio-button", r#type: "submit", "保存名称" }
-                                }
-                            }
-                        }
-                    }
+                    {media_card(*at, path, name, details, picking, avatar, &grant.csrf)}
                 }
             }
             nav { class: "studio-actions", aria_label: "图库分页",
@@ -243,6 +239,47 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
         },
         super::site::published_icon(studio).await,
     )
+}
+
+fn media_card(
+    at: i64,
+    path: &str,
+    name: &str,
+    details: &str,
+    picking: bool,
+    avatar: bool,
+    csrf: &str,
+) -> Element {
+    let reference = media_markdown(path, name);
+    rsx! {
+        li { class: "glass-surface glass-reading studio-media-card", key: "{path}",
+            a { href: "{path}", aria_label: "查看原图：{name}",
+                img { src: "{path}", alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
+            }
+            strong { title: "{name}", "{name}" }
+            small { class: "studio-muted", "{details}" }
+            small { class: "studio-muted", SavedTime { at } }
+            if picking {
+                button { class: "studio-button", r#type: "button", "data-insert-media": "{path}", "data-image-name": "{name}",
+                    if avatar { "用作头像" } else { "插入正文" }
+                }
+            } else {
+                input { r#type: "text", readonly: true, value: "{reference}", aria_label: "{name} 的 Markdown 引用" }
+                div { class: "studio-media-tools",
+                    button { class: "studio-button", r#type: "button", "data-copy-media": "true", "复制引用" }
+                    details {
+                        summary { class: "studio-button", "重命名" }
+                        form { action: PAGE, method: "post",
+                            input { r#type: "hidden", name: "csrf", value: "{csrf}" }
+                            input { r#type: "hidden", name: "path", value: "{path}" }
+                            input { name: "filename", value: "{name}", maxlength: "100", required: true, aria_label: "图片新名称" }
+                            button { class: "studio-button", r#type: "submit", "保存" }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -389,10 +426,30 @@ pub(super) async fn upload(
     }
     let id = random_hex::<16>()?;
     let image = MediaRef { id: &id, format };
+    let name = filename(&file.name());
     studio
         .data
-        .put_image(image, filename(&file.name()), size, bytes)
+        .put_image(image, name.clone(), size, bytes)
         .await?;
+    if studio.swap && pick == "gallery" {
+        // Render only the new card; no full gallery read per file.
+        let path = format!("{PAGE}/{}", image.filename());
+        let details = format!(
+            "{} · {}×{}",
+            image_details(format, file.size() as u64),
+            size.0,
+            size.1
+        );
+        return Response::from_html(dioxus_ssr::render_element(media_card(
+            super::now_millis() as i64,
+            &path,
+            &name,
+            &details,
+            false,
+            false,
+            &grant.csrf,
+        )));
+    }
     if matches!(pick.as_str(), "editor" | "avatar") {
         return Response::ok(format!("{PAGE}/{}", image.filename()));
     }
@@ -478,8 +535,18 @@ pub(super) async fn published_download(
         return missing();
     };
     let reference = file.snapshot_key();
-    if canonical != slug || !snapshot.images.iter().any(|allowed| allowed == &reference) {
+    if !snapshot.images.iter().any(|allowed| allowed == &reference) {
         return missing();
+    }
+    if canonical != slug {
+        if kind != Kind::Article || !routes::valid_slug(slug) {
+            return missing();
+        }
+        return super::redirect(&format!(
+            "{}media/{}",
+            routes::detail_path(kind, &canonical),
+            file.filename()
+        ));
     }
     serve(studio, file, head).await
 }

@@ -137,6 +137,10 @@ pub(super) fn matches_article_keyword(
 pub(super) struct Fields {
     #[serde(flatten)]
     pub(super) dates: Dates,
+    // Proposed address belongs to the private draft header, never to a
+    // reader snapshot. Only the publication gate owns the canonical slug.
+    #[serde(skip)]
+    pub(super) slug: Option<String>,
     pub(super) title: String,
     pub(super) summary: String,
     pub(super) authors: String,

@@ -11,7 +11,7 @@ use super::{
     Studio, accepts_csrf, invalid_form, missing, problem,
     publications::slug_key,
     read_form,
-    repository::{Grant, absent, encode},
+    repository::{Grant, Repository, absent, encode, matching},
     screen, unauthorized,
 };
 
@@ -32,6 +32,31 @@ impl AddressClaim {
 
     pub(super) fn legacy(&self) -> bool {
         matches!(self, Self::Legacy { .. })
+    }
+}
+
+impl Repository {
+    pub(super) async fn retain_address(&self, kind: Kind, slug: &str, id: &str) -> Result<bool> {
+        let key = slug_key(kind, slug);
+        let Some((etag, claim)) = self.record::<AddressClaim>(&key).await? else {
+            return Ok(false);
+        };
+        if claim.owner() != id {
+            return Ok(false);
+        }
+        if claim.legacy() {
+            return Ok(true);
+        }
+        let alias = AddressClaim::Legacy {
+            legacy_owner: id.to_owned(),
+        };
+        Ok(self
+            .0
+            .put(&key, encode(&alias)?)
+            .only_if(matching(etag))
+            .execute()
+            .await?
+            .is_some())
     }
 }
 

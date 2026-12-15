@@ -5,10 +5,12 @@ pub(super) fn studio_stylesheet() -> String {
     draft_heading(&mut css);
     live_editor(&mut css);
     draft_navigation(&mut css);
+    article_editor(&mut css);
     article_filters(&mut css);
     article_status(&mut css);
     short_notes(&mut css);
     theme::liquid_glass::studio(&mut css);
+    publish_action(&mut css);
     css
 }
 
@@ -40,7 +42,7 @@ pub(super) fn stylesheet() -> String {
     css.push_str("@media (min-width: 68rem) {\n");
     rule(
         &mut css,
-        ".studio-edit-layout, .studio-manage-layout",
+        ".studio-manage-layout",
         &[("grid-template-columns", "minmax(0, 1fr) 18rem")],
     );
     rule(
@@ -421,7 +423,7 @@ fn live_editor(css: &mut String) {
 
     rule(
         css,
-        ".studio-editor-panes[data-live-view]",
+        ".studio-short-editor .studio-editor-panes[data-live-view]",
         &[
             ("display", "grid"),
             ("grid-template-columns", "minmax(0, 1fr) minmax(0, 1fr)"),
@@ -431,17 +433,17 @@ fn live_editor(css: &mut String) {
     );
     rule(
         css,
-        ".studio-live-switch:not([hidden])",
+        ".studio-short-editor .studio-live-switch:not([hidden])",
         &[("display", "none")],
     );
     rule(
         css,
-        ".studio-editor-panes[data-live-view] .studio-markdown-field",
+        ".studio-short-editor .studio-editor-panes[data-live-view] .studio-markdown-field",
         &[("display", "grid")],
     );
     rule(
         css,
-        ".studio-editor-panes[data-live-view] .studio-live-page:not([hidden])",
+        ".studio-short-editor .studio-editor-panes[data-live-view] .studio-live-page:not([hidden])",
         &[
             ("display", "block"),
             ("min-height", "18rem"),
@@ -458,46 +460,6 @@ fn draft_navigation(css: &mut String) {
         ".studio-editor-context, .studio-picker-nav",
         &[("display", "grid"), ("min-width", "0"), ("gap", ".65rem")],
     );
-    rule(css, ".studio-picker-desktop", &[("display", "none")]);
-    rule(
-        css,
-        ".studio-picker-desktop h2",
-        &[("font-size", "1rem"), ("margin-bottom", ".7rem")],
-    );
-    rule(
-        css,
-        ".studio-picker-mobile > summary",
-        &[
-            ("display", "flex"),
-            ("justify-content", "space-between"),
-            ("border-radius", ".8rem"),
-            ("list-style", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-picker-mobile > summary::-webkit-details-marker",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        ".studio-picker-mobile > summary::after",
-        &[
-            ("content", "\"\""),
-            ("inline-size", ".45rem"),
-            ("block-size", ".45rem"),
-            ("border-inline-end", "2px solid currentColor"),
-            ("border-block-end", "2px solid currentColor"),
-            ("transform", "rotate(45deg)"),
-            ("margin-inline-end", ".25rem"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-picker-mobile[open] > summary::after",
-        &[("transform", "rotate(225deg)")],
-    );
-    rule(css, ".studio-picker-sheet", &[("margin-top", ".5rem")]);
     rule(
         css,
         ".studio-picker-list",
@@ -571,10 +533,303 @@ fn draft_navigation(css: &mut String) {
             ("padding-inline", ".3rem"),
         ],
     );
-    css.push_str("@media (min-width: 68rem) {\n");
-    rule(css, ".studio-picker-mobile", &[("display", "none")]);
-    rule(css, ".studio-picker-desktop", &[("display", "block")]);
-    css.push_str("}\n");
+}
+
+// The same form and textarea survive saves and view changes. The right
+// column becomes the third tab only once the browser module is ready.
+fn article_editor(css: &mut String) {
+    rule(
+        css,
+        ".studio-article-editor [hidden], .studio-article-editor .studio-back-label, .studio-article-editor:has([data-live-view]) .studio-fallback-preview",
+        &[("display", "none")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-heading",
+        &[
+            ("position", "sticky"),
+            ("top", "env(safe-area-inset-top,0px)"),
+            ("z-index", "4"),
+            ("padding-block", ".55rem"),
+            ("margin", "0"),
+            ("gap", ".4rem"),
+            ("display", "flex"),
+            ("flex-wrap", "nowrap"),
+            ("background", "var(--paper)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-heading .studio-back-icon",
+        &[("padding", "0"), ("width", "44px")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-heading-copy, .studio-article-editor .studio-editor-commands",
+        &[
+            ("gap", ".35rem"),
+            ("flex-wrap", "nowrap"),
+            ("white-space", "nowrap"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor, .studio-article-editor .studio-editor-panes, #studio-article-context > *",
+        &[("min-width", "0"), ("overflow-wrap", "anywhere")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor",
+        &[
+            ("padding", "clamp(.65rem,1.55vw,1.35rem)"),
+            ("gap", ".75rem"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-live-switch:not([hidden])",
+        &[
+            ("order", "-1"),
+            ("display", "grid"),
+            ("grid-template-columns", "repeat(3,minmax(0,1fr))"),
+            ("min-width", "0"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-live-switch button",
+        &[
+            ("padding-inline", ".5rem"),
+            ("font-size", ".875rem"),
+            ("white-space", "nowrap"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor :is(.studio-markdown-field textarea,.studio-live-page)",
+        &[
+            ("min-width", "0"),
+            ("background", "transparent"),
+            ("border-color", "transparent"),
+            ("padding", ".5rem"),
+            ("min-height", "clamp(18rem,51dvh,32rem)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-live-page",
+        &[("max-height", "max(20rem,62dvh)"), ("overflow", "auto")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-live-page .prose",
+        &[("font-size", "1.04rem"), ("line-height", "1.95")],
+    );
+    rule(
+        css,
+        ".studio-article-editor :is(.studio-live-heading,.studio-markdown-field label)",
+        &[
+            ("position", "absolute"),
+            ("width", "1px"),
+            ("height", "1px"),
+            ("overflow", "hidden"),
+            ("clip-path", "inset(50%)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-count",
+        &[
+            ("display", "flex"),
+            ("justify-content", "space-between"),
+            ("font-size", ".78rem"),
+            ("padding-top", ".6rem"),
+            ("border-top", "1px solid var(--line)"),
+        ],
+    );
+    rule(css, "#studio-article-context > *", &[("padding", "1rem")]);
+    rule(
+        css,
+        "#studio-article-context > details > summary",
+        &[
+            ("display", "flex"),
+            ("align-items", "center"),
+            ("justify-content", "space-between"),
+            ("min-height", "44px"),
+            ("border-radius", ".7rem"),
+            ("padding-inline", ".75rem"),
+            ("background", "var(--wash)"),
+            ("font-weight", "650"),
+            ("cursor", "pointer"),
+            ("list-style", "none"),
+        ],
+    );
+    rule(
+        css,
+        "#studio-article-context summary::-webkit-details-marker",
+        &[("display", "none")],
+    );
+    rule(
+        css,
+        "#studio-article-context > details > summary::after",
+        &[
+            ("content", "'›'"),
+            ("font-size", "1.25rem"),
+            ("color", "var(--muted)"),
+        ],
+    );
+    rule(
+        css,
+        "#studio-article-context > details[open] > summary::after",
+        &[("transform", "rotate(90deg)")],
+    );
+    rule(
+        css,
+        "#studio-article-context .studio-editor-actions, #studio-article-context .studio-picker-nav",
+        &[("margin-top", "1rem")],
+    );
+    rule(
+        css,
+        "#studio-article-context .studio-field, .studio-article-release",
+        &[("font-size", ".875rem"), ("line-height", "1.55")],
+    );
+    rule(
+        css,
+        ".studio-article-release",
+        &[("display", "grid"), ("gap", ".65rem")],
+    );
+    rule(
+        css,
+        ".studio-article-release .is-danger",
+        &[("color", "color-mix(in srgb,#d23337 72%,var(--ink))")],
+    );
+    rule(
+        css,
+        ".studio-byline-row",
+        &[
+            ("display", "flex"),
+            ("gap", ".35rem"),
+            ("flex-wrap", "wrap"),
+            ("min-width", "0"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-byline-row .studio-button",
+        &[
+            ("max-width", "100%"),
+            ("overflow-wrap", "anywhere"),
+            ("font-size", ".8rem"),
+            ("padding-inline", ".65rem"),
+        ],
+    );
+    rule(
+        css,
+        "#studio-article-context .studio-field, #studio-byline-tools",
+        &[
+            ("min-width", "0"),
+            ("grid-template-columns", "minmax(0,1fr)"),
+        ],
+    );
+    css.push_str("@media (min-width:62rem) {");
+    rule(
+        css,
+        ".studio-article-editor",
+        &[
+            ("grid-template-columns", "minmax(0,1fr) minmax(17rem,24%)"),
+            ("grid-template-rows", "auto auto 1fr"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-heading",
+        &[("grid-column", "1 / -1")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-edit-layout",
+        &[("display", "contents")],
+    );
+    rule(
+        css,
+        ".studio-article-editor :is(.studio-editor-document,.studio-editor)",
+        &[("grid-column", "1")],
+    );
+    rule(
+        css,
+        "#studio-article-context",
+        &[("grid-column", "2"), ("grid-row", "2 / span 2")],
+    );
+    rule(
+        css,
+        ".studio-article-editor:has(.studio-edit-error) #studio-article-context",
+        &[("grid-row", "3 / span 2")],
+    );
+    rule(css, "#studio-show-info", &[("display", "none")]);
+    rule(
+        css,
+        ".studio-editor-panes[data-live-view=split]",
+        &[
+            ("display", "grid"),
+            ("grid-template-columns", "repeat(2,minmax(0,1fr))"),
+            ("gap", ".75rem"),
+            ("align-items", "start"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-editor-panes[data-live-view=split] .studio-live-page",
+        &[
+            ("border-inline-start-color", "var(--line)"),
+            ("border-radius", "0"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-editor-panes[data-live-view=info] .studio-live-page",
+        &[("display", "none")],
+    );
+    css.push_str("} @media (width < 62rem) {");
+    rule(
+        css,
+        "#studio-show-split, .studio-editor-panes[data-live-view=split] .studio-live-page, .studio-article-editor:has([data-live-view]:not([data-live-view=info])) #studio-article-context",
+        &[("display", "none")],
+    );
+    rule(
+        css,
+        ".studio-article-editor:has([data-live-view=info]) :is(#studio-editor-panes,#studio-choose-image,.studio-article-count)",
+        &[("display", "none")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-live-switch:not([hidden])",
+        &[("width", "100%")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-edit-layout",
+        &[("gap", ".7rem")],
+    );
+    css.push_str("} @media (width < 32rem) {");
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-commands .studio-button",
+        &[
+            ("font-size", "clamp(.75rem,3.5vw,.875rem)"),
+            ("padding-inline", "clamp(.35rem,2vw,.65rem)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-heading-copy h1",
+        &[("font-size", "clamp(.9rem,4.5vw,1.125rem)")],
+    );
+    rule(
+        css,
+        ".studio-article-editor .studio-live-switch button",
+        &[("padding-inline", ".1rem"), ("font-size", ".8rem")],
+    );
+    css.push_str("}");
 }
 
 fn preferences(css: &mut String) {
@@ -982,15 +1237,57 @@ fn controls(css: &mut String) {
         &[("flex", "1 1 10rem")],
     );
     rule(css, ".studio-media-row > button", &[("flex", "0 1 auto")]);
-    rule(
-        css,
-        ".studio-media-row > input[type=file]:not([type=hidden])",
-        &[("flex-basis", "14rem")],
-    );
-    rule(
-        css,
-        "#studio-media-upload .studio-media-row > button",
-        &[("flex-grow", "1")],
+    css.push_str(
+        r#"
+.studio-file-choice { min-width: 0; position: relative; flex: 1 1 12rem; }
+.studio-shell:not([data-workbench-ready]) .studio-file-choice { display: contents; }
+.studio-shell:not([data-workbench-ready]) .studio-file-choice > span, #studio-media-upload [hidden],
+#studio-upload-status:empty, #studio-upload-files:empty,
+.studio-shell:not([data-workbench-ready]) [data-copy-media] { display: none; }
+#studio-image::file-selector-button {
+  padding: .375rem .75rem; color: var(--accent); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 99px; font: inherit; cursor: pointer;
+}
+#studio-media-upload .studio-media-row > button { flex: 1 1 auto; }
+[data-workbench-ready] .studio-file-choice { flex: 1 1 auto; }
+[data-workbench-ready] .studio-file-choice > span {
+  display: inline-flex; align-items: center; gap: .375rem;
+}
+@media (min-width: 48rem) {
+  [data-workbench-ready] #studio-media-upload { grid-template-columns: auto minmax(0,1fr); align-items: center; gap: .625rem 1rem; }
+  #studio-upload-files, #studio-image-rules { grid-column: 1 / -1; }
+}
+[data-workbench-ready] #studio-image {
+  position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; padding: 0;
+}
+.studio-file-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+#studio-media-upload :is(button:disabled, .studio-file-choice:has(input:disabled)) {
+  opacity: .63; cursor: default;
+}
+#studio-upload-status, #studio-upload-files { overflow-wrap: anywhere; }
+#studio-upload-files {
+  max-height: 10rem; overflow: auto; margin: 0; padding: .25rem .75rem;
+  list-style: none; font-size: .875rem; border-radius: .75rem; background: var(--wash);
+}
+#studio-upload-files li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .5rem; padding-block: .25rem; }
+#studio-upload-files span { flex: 1 0 min(6rem, 100%); min-width: 0; }
+#studio-upload-files small { margin-inline-start: auto; max-width: 100%; font-size: .8125rem; color: var(--muted); }
+#studio-upload-files [data-path] small { color: var(--accent); }
+[data-workbench-ready] .studio-media-card > input[readonly]:not([data-manual]) { display: none; }
+.studio-media-tools, .studio-media-tools form {
+  display: flex; gap: .375rem; min-width: 0; margin-top: .25rem;
+}
+.studio-media-tools > * { flex: 1 1 auto; min-width: 0; }
+.studio-media-card > .studio-media-tools { margin-top: auto; }
+.studio-media-tools .studio-button {
+  padding-inline: .5rem; font-size: .875rem; white-space: nowrap;
+}
+.studio-media-tools summary { width: 100%; list-style: none; }
+.studio-media-tools summary::-webkit-details-marker { display: none; }
+.studio-media-tools:has(details[open]) [data-copy-media] { display: none; }
+.studio-media-tools [open] summary::before { content: "取消"; }
+.studio-media-tools form button { flex-shrink: 0; }
+"#,
     );
     rule(
         css,
@@ -1012,7 +1309,6 @@ fn controls(css: &mut String) {
         "#studio-picker-panel[aria-busy=true]",
         &[("opacity", ".6")],
     );
-    rule(css, ".studio-media-card > details", &[("min-width", "0")]);
     rule(
         css,
         ".studio-media-grid",
@@ -1032,10 +1328,9 @@ fn controls(css: &mut String) {
         css,
         ".studio-media-card",
         &[
-            ("display", "grid"),
-            ("grid-template-columns", "minmax(0,1fr)"),
+            ("display", "flex"),
+            ("flex-direction", "column"),
             ("gap", ".375rem"),
-            ("align-content", "start"),
             ("min-width", "0"),
             ("padding", ".75rem"),
             ("border-radius", ".875rem"),
@@ -1530,4 +1825,60 @@ fn content(css: &mut String) {
         ".studio-preview-summary",
         &[("color", "var(--muted)"), ("font-size", "1rem")],
     );
+}
+
+// The shape changes, not the hit area. Both surfaces use the reader's
+// tinted-glass tokens; no canvas, absolute page overlay or animation clock.
+fn publish_action(css: &mut String) {
+    css.push_str(r#"
+.studio.glass-app .studio-button.studio-publish {
+  --drop: 2.25rem;
+  --fill: color-mix(in srgb,var(--accent) 97%,transparent);
+  isolation:isolate; position:relative; gap:.32rem; min-height:44px;
+  padding:0; border:none; background:none; box-shadow:none; white-space:nowrap;
+}
+.studio-publish::before,.studio-publish-drop {
+  border-radius:inherit;
+  background:var(--im-glint),linear-gradient(158deg,color-mix(in srgb,var(--im-light) 36%,transparent),transparent 50%),var(--fill);
+  box-shadow:inset 0 1px 1px #fff6,inset 0 -1px 1px var(--im-edge),0 3px 9px var(--im-shadow);
+  -webkit-backdrop-filter:blur(14px) saturate(1.3); backdrop-filter:blur(14px) saturate(1.3);
+}
+.studio-publish::before {
+  content:""; position:absolute; inset:2px calc(var(--drop) + .32rem) 2px 0; z-index:-1;
+}
+.studio-publish-label { padding-inline:.35rem; min-width:4.75em; text-align:center; }
+.studio-publish-drop {
+  display:grid; place-items:center; width:var(--drop); aspect-ratio:1;
+}
+.studio-publish:is(:active,[data-release=pending],[data-release=done])::before { right:0; }
+.studio-publish:is(:active,[data-release=pending],[data-release=done]) .studio-publish-drop {
+  translate:-.25rem; background:none; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
+}
+.studio-publish[aria-disabled=true] { cursor:default; }
+.studio-publish[data-release=pending] { cursor:progress; }
+.studio-publish[data-release=pending] svg,.studio-publish[data-release=done] .publish-arrow { display:none; }
+.studio-publish[data-release=done] .publish-check { display:inline; }
+.studio-publish[data-release=pending] .studio-publish-drop::before {
+  content:""; width:1rem; aspect-ratio:1; border-radius:50%;
+  border:2px solid color-mix(in srgb,currentColor 35%,transparent); border-top-color:currentColor;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .studio-publish::before { transition:right .27s var(--im-ease); }
+  .studio-publish-drop { transition:translate .26s var(--im-ease),box-shadow .21s; }
+  .studio-publish[data-release=pending] .studio-publish-drop { animation:im-drop-join .28s both; }
+  .studio-publish[data-release=pending] .studio-publish-drop::before { animation:im-release-spin .75s linear infinite; }
+  .studio-publish[data-release=done] { animation:im-release-pulse .53s var(--im-ease); }
+  .studio-publish[data-release=done] .publish-check { stroke-dasharray:22; animation:im-release-check .35s ease-out; }
+  @keyframes im-drop-join {
+    from { background-color:var(--fill); }
+    44% { scale:1.24 .79; background-color:var(--fill); }
+    to { background-color:transparent; }
+  }
+  @keyframes im-release-spin { to { rotate:360deg; } }
+  @keyframes im-release-check { from { stroke-dashoffset:22; } }
+  @keyframes im-release-pulse {
+    28% { scale:1.045; filter:brightness(1.14); --im-glint-x:50%; --im-glint-strength:1; }
+  }
+}
+"#);
 }

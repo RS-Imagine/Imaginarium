@@ -23,7 +23,7 @@ const SNAPSHOT_LIMIT: u64 = 6 * crate::markdown::MARKDOWN_LIMIT as u64 + 16 * 10
 pub(super) struct Publication {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) original: Option<Original>,
-    // None on legacy publications. Never change a previously assigned path.
+    // Older publications can have an ID instead of a slug.
     #[serde(default)]
     pub(super) slug: Option<String>,
     pub(super) generation: u64,
@@ -129,8 +129,10 @@ impl Repository {
         if expected != prior.generation || current == revision {
             return Ok(Transition::Conflict);
         }
-        if let Some(slug) = &requested_slug {
-            if expected != 0 || draft.is_none() || !valid_slug(slug) {
+        if let Some(slug) = &requested_slug
+            && prior.slug.as_ref() != Some(slug)
+        {
+            if kind != Kind::Article || draft.is_none() || !valid_slug(slug) {
                 return Ok(Transition::Conflict);
             }
             // An address is only a lookup hint. Readers also check the state
@@ -149,6 +151,14 @@ impl Repository {
                     .is_none_or(|(_, owner)| owner.owner() != id)
             {
                 return Ok(Transition::Taken);
+            }
+            // Only a previously *committed* canonical address can become an
+            // alias. Before a failed/racing gate write it still identifies the
+            // same owner. A losing new claim never satisfies published().
+            if let Some(previous) = &prior.slug
+                && !self.retain_address(kind, previous, id).await?
+            {
+                return Ok(Transition::Conflict);
             }
         }
         let old_key = prior
@@ -174,7 +184,7 @@ impl Repository {
         }
         let mut next = Publication {
             original,
-            slug: prior.slug.or(requested_slug),
+            slug: requested_slug.or(prior.slug),
             generation: expected.checked_add(1).ok_or_else(invalid_object)?,
             visible: None,
         };
@@ -182,6 +192,13 @@ impl Repository {
         let mut staged = None;
         if let Some((draft, images)) = draft {
             let released_at = now_millis() as i64;
+            // Article dates are editorial metadata. Keep the actual first
+            // release timestamp (and the immutable short-note time) intact.
+            if kind == Kind::Article
+                && let Some(original) = next.original.as_mut()
+            {
+                original.date.clone_from(&draft.fields.dates.date);
+            }
             let Some(original) = draft
                 .fields
                 .dates
@@ -309,6 +326,15 @@ impl Repository {
         kind: Kind,
         address: &str,
     ) -> Result<Option<(String, Snapshot)>> {
+        self.published_at_generation(kind, address, None).await
+    }
+
+    pub(super) async fn published_at_generation(
+        &self,
+        kind: Kind,
+        address: &str,
+        generation: Option<u64>,
+    ) -> Result<Option<(String, Snapshot)>> {
         let owner;
         let mut is_alias = false;
         let id = if valid_id(address) {
@@ -338,6 +364,9 @@ impl Repository {
             let Some((etag, state)) = self.record::<Publication>(&key).await? else {
                 return Ok(None);
             };
+            if generation.is_some_and(|expected| state.generation != expected) {
+                return Ok(None);
+            }
             let canonical = state.slug.as_deref().unwrap_or(id);
             if !is_alias && address != id && address != canonical {
                 return Ok(None);

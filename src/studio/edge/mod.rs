@@ -488,6 +488,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
             &grant.csrf,
             ui::EditorResources {
                 drafts: None,
+                canonical: None,
                 generation: Some(0),
                 live_revision: None,
                 reading_font,
@@ -612,12 +613,18 @@ async fn private_list_row(
         draft.fields.dates = header.dates();
         draft.fields.title = header.title;
         draft.fields.summary = header.summary;
+        draft.fields.slug = header.slug;
         draft.fields.authors = header.authors;
         draft.fields.author_names = header.author_names;
         draft.updated_at = header.updated_at;
     }
     if !needle.is_empty()
         && !matches_article_keyword(&draft.fields.title, &draft.fields.summary, path, needle)
+        && !draft
+            .fields
+            .slug
+            .as_ref()
+            .is_some_and(|slug| slug.contains(needle))
     {
         return Ok(None);
     }
@@ -720,8 +727,10 @@ struct DraftForm {
     revision: Option<u64>,
     #[serde(default)]
     title: String,
-    // Only the explicit short-note publish button submits a generation.
+    slug: Option<String>,
+    // Plain saves (including autosave) never carry a publication generation.
     publish: Option<u64>,
+    withdraw: Option<u64>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -756,6 +765,7 @@ async fn save(
         &form.summary,
         &form.authors,
         form.author_names.as_deref().unwrap_or_default(),
+        form.slug.as_deref().unwrap_or_default(),
         form.date.as_deref().unwrap_or_default(),
         form.updated.as_deref().unwrap_or_default(),
     ]
@@ -773,7 +783,9 @@ async fn save(
         }
         _ => return problem(400, "草稿版本缺失，请重新打开编辑页。"),
     };
-    if form.publish.is_some() && kind != Kind::Short {
+    if (kind == Kind::Short && (form.slug.is_some() || form.withdraw.is_some()))
+        || (form.withdraw.is_some() && (form.publish.is_some() || revision.is_none()))
+    {
         return invalid_form();
     }
     let prior = match revision {
@@ -799,8 +811,14 @@ async fn save(
     } else if author_names.is_some() {
         legacy_byline.clear();
     }
+    let slug = form
+        .slug
+        .map(|s| s.trim().to_owned())
+        .or_else(|| prior.as_ref().and_then(|p| p.slug.clone()))
+        .filter(|s| !s.is_empty());
     let mut fields = Fields {
         dates,
+        slug,
         title: if kind == Kind::Article {
             form.title
         } else {
@@ -816,12 +834,44 @@ async fn save(
     if fields.markdown.len() > crate::markdown::MARKDOWN_LIMIT {
         return problem(413, crate::markdown::TOO_LONG);
     }
-    let validation = if let Some(prior) = prior_dates
+    if let Some(generation) = form.withdraw {
+        // Taking a release offline must not depend on the current working
+        // copy being valid. Only the publication generation is consumed.
+        use publications::Transition;
+        let state = match studio
+            .data
+            .change_publication(kind, id, generation, None, None, token_hash)
+            .await
+        {
+            Ok(Transition::Committed) => SaveState::Withdrawn,
+            Ok(Transition::Revoked) => return unauthorized(false),
+            Ok(_) => SaveState::Error(
+                StatusCode::CONFLICT,
+                "发布状态已变化，未撤回。请核对后再试。",
+            ),
+            Err(_) => SaveState::Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "暂时无法确认撤回结果。请核对公开版本。",
+            ),
+        };
+        return editor(studio, grant, context, id, revision, &fields, state).await;
+    }
+    let validation = if kind == Kind::Short
+        && let Some(prior) = prior_dates
         && prior.date != fields.dates.date
         && studio.data.publication(kind, id).await?.generation != 0
     {
         fields.dates.date = prior.date;
-        Err("首次发布后不能改动原发布日期或时间。")
+        Err("首次发布后不能改动原发布时间。")
+    } else if kind == Kind::Article
+        && fields
+            .slug
+            .as_deref()
+            .is_some_and(|s| !routes::valid_slug(s))
+    {
+        Err("文章地址只支持小写英文和数字，可用单个连字符分隔，不能使用 calendar 或稿件 ID。")
+    } else if kind == Kind::Article && form.publish.is_some() && fields.slug.is_none() {
+        Err("请在「文章信息」中填写文章地址，再发布。")
     } else {
         fields.validate_write(kind)
     };
@@ -869,15 +919,36 @@ async fn save(
                         id,
                         generation,
                         Some((draft, images)),
-                        None,
+                        fields.slug.clone(),
                         token_hash,
                     )
                     .await;
                 let message = match result {
+                    Ok(Transition::Committed) if studio.swap => {
+                        let response = editor(
+                            studio,
+                            grant,
+                            context,
+                            id,
+                            Some(next),
+                            &fields,
+                            SaveState::Saved {
+                                at,
+                                just_saved: true,
+                                warning: None,
+                            },
+                        )
+                        .await?;
+                        return publishing::acknowledge(
+                            studio, kind, id, next, generation, response,
+                        )
+                        .await;
+                    }
                     Ok(Transition::Committed) => return redirect(&context.saved_url(id, next)),
                     Ok(Transition::Revoked) => return unauthorized(false),
-                    Ok(_) => "草稿已保存，但发布状态有变化。请核对后重新发布。",
-                    Err(_) => "草稿已保存，暂时无法确认发布结果。请到短记列表核对。",
+                    Ok(Transition::Taken) => "草稿已保存，但文章地址已被占用。请换一个地址再发布。",
+                    Ok(Transition::Conflict) => "草稿已保存，但发布状态有变化。请核对后重新发布。",
+                    Err(_) => "草稿已保存，暂时无法确认发布结果。请到列表核对。",
                 };
                 // Saving and releasing are separate conditional writes. Return
                 // the committed revision even if publication did not succeed.
@@ -1185,8 +1256,11 @@ async fn editor(
         &grant.csrf,
         ui::EditorResources {
             drafts: drafts.as_deref(),
+            canonical: publication.as_ref().and_then(|s| s.slug.as_deref()),
             generation: publication.as_ref().map(|s| s.generation),
-            live_revision: publication.and_then(|s| s.visible.map(|v| v.revision)),
+            live_revision: publication
+                .as_ref()
+                .and_then(|s| s.visible.as_ref().map(|v| v.revision)),
             reading_font,
         },
     );

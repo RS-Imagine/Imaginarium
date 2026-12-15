@@ -19,6 +19,7 @@ pub(super) const SAVED_PREVIEW_TITLE: &str = "已保存草稿预览";
 #[derive(Clone, Copy)]
 pub(super) enum SaveState {
     New,
+    Withdrawn,
     Saved {
         at: i64,
         just_saved: bool,
@@ -480,8 +481,9 @@ pub(super) fn draft_list(
                             p { class: "studio-muted", "文章日期 · " {article_date(row)} }
                             p { class: "studio-muted", "上次保存 · " SavedTime { at: row.draft.updated_at } }
                             a { class: "studio-button is-primary", href: context.edit_url(&row.draft.id), "编辑这篇文章" }
-                            a { class: "studio-button", href: context.preview_url(&row.draft.id), "预览已保存版本" }
-                            a { class: "studio-button", href: context.publication_url(&row.draft.id), "管理发布" }
+                            a { class: "studio-button", href: context.preview_url(&row.draft.id),
+                                "data-article-editor": context.edit_url(&row.draft.id), "预览已保存版本"
+                            }
                             if row.publication.visible() == Some(true) {
                                 if let Some(path) = &row.article_path {
                                     a { class: "studio-back", href: "{path}", "查看公开版本" }
@@ -508,6 +510,28 @@ fn article_badge(row: &DraftListRow) -> Element {
     let (tone, label) = row.publication.badge();
     rsx! {
         span { class: "studio-saved-badge studio-publication-badge", "data-tone": tone, "{label}" }
+    }
+}
+
+/// A real submitter even before the workbench module has loaded. Only
+/// editor releases submit a generation directly; management uses its form.
+#[component]
+pub(super) fn PublishAction(label: String, generation: Option<u64>) -> Element {
+    rsx! {
+        button {
+            class: "studio-button is-primary studio-publish", r#type: "submit",
+            name: if generation.is_some() { "publish" } else { "action" },
+            value: generation.map_or_else(|| "publish".to_owned(), |n| n.to_string()),
+            "data-label": "{label}",
+            span { class: "studio-publish-label", "{label}" }
+            span { class: "studio-publish-drop", aria_hidden: "true",
+                svg { width: "18", height: "18", view_box: "0 0 20 20", fill: "none",
+                    stroke: "currentColor", stroke_width: "2", stroke_linecap: "round", stroke_linejoin: "round",
+                    path { class: "publish-arrow", d: "M4 10h12m-5.5-5.5L16 10l-5.5 5.5" }
+                    path { class: "publish-check", display: "none", d: "m3.5 10 4 4 9-9" }
+                }
+            }
+        }
     }
 }
 
@@ -541,9 +565,7 @@ fn short_card(context: &ListContext, row: &DraftListRow, csrf: &str) -> Element 
                         input { r#type: "hidden", name: "generation", value: "{generation}" }
                         input { r#type: "hidden", name: "revision", value: "{draft.revision}" }
                         input { r#type: "hidden", name: "quick", value: "true" }
-                        button { class: "studio-button is-primary", r#type: "submit", name: "action", value: "publish",
-                            if tone == "changed" { "发布新版" } else { "发布" }
-                        }
+                        PublishAction { label: if tone == "changed" { "发布新版" } else { "发布" } }
                     }
                 }
             }
@@ -568,9 +590,9 @@ pub(super) fn DraftHeading(
             div { class: "studio-editor-heading-copy",
                 a {
                     class: "studio-button studio-back-icon",
-                    href: "{back_href}",
+                    href: "{back_href}", aria_label: "{back_label}",
                     span { class: "studio-back-arrow", aria_hidden: "true", "←" }
-                    "{back_label}"
+                    span { class: "studio-back-label", "{back_label}" }
                 }
                 h1 { "{title}" }
             }
@@ -581,6 +603,7 @@ pub(super) fn DraftHeading(
 
 pub(super) struct EditorResources<'a> {
     pub(super) drafts: Option<&'a [Draft]>,
+    pub(super) canonical: Option<&'a str>,
     pub(super) generation: Option<u64>,
     pub(super) live_revision: Option<u64>,
     pub(super) reading_font: ReadingFont,
@@ -597,6 +620,7 @@ pub(super) fn editor(
 ) -> Element {
     let EditorResources {
         drafts,
+        canonical,
         generation,
         live_revision,
         reading_font,
@@ -608,16 +632,25 @@ pub(super) fn editor(
         context.new_url()
     };
     let short = kind == Kind::Short;
-    let date_locked = generation != Some(0);
+    let date_locked = short && generation != Some(0);
     let can_publish = cfg!(target_arch = "wasm32") && revision.is_some();
     let (date_label, date_format) = if short {
         ("发布时间（北京时间）", "YYYY-MM-DD HH:MM")
     } else {
-        ("原发布日期", "YYYY-MM-DD")
+        ("文章日期", "YYYY-MM-DD")
     };
     let choices = draft_choices(drafts, kind, id, fields, revision.is_some(), saved);
     let choices_unavailable = drafts.is_none();
+    let address = fields.slug.as_deref().or(canonical).unwrap_or_default();
+    let public_path = super::routes::detail_path(kind, canonical.unwrap_or(id));
+    let recent = drafts
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|draft| draft.fields.byline())
+        .filter(|name| !name.chars().any(char::is_control) && name.encode_utf16().count() <= 80)
+        .collect::<std::collections::BTreeSet<_>>();
     let saved_message = match kind {
+        Kind::Article if revision.is_some() && revision == live_revision => "文章已发布。",
         Kind::Article if live_revision.is_some() && live_revision != revision => {
             "草稿已保存，公开版本未变。"
         }
@@ -639,12 +672,29 @@ pub(super) fn editor(
                 aria_describedby: (!short).then_some("draft-authors-hint"),
                 "{fields.author_input()}"
             }
-            if !short { small { id: "draft-authors-hint", class: "studio-muted", "每行填一位作者，按填写顺序署名。姓名中的标点会保留。" } }
+            if !short {
+                small { id: "draft-authors-hint", class: "studio-muted", "每行一位，按填写顺序署名。" }
+                if live_assets::AVAILABLE {
+                    div { id: "studio-byline-tools", hidden: true,
+                        div { id: "studio-byline-chips", class: "studio-byline-row", aria_label: "当前署名" }
+                        if !recent.is_empty() {
+                            details {
+                                summary { class: "studio-back", "选择已有作者" }
+                                div { class: "studio-byline-row",
+                                    for name in recent {
+                                        button { class: "studio-button", r#type: "button", "data-author-add": "{name}", "{name}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         div { class: "studio-field",
             label { r#for: "draft-date", "{date_label}" }
             input {
-                id: "draft-date", name: "date", maxlength: "16",
+                id: "draft-date", name: "date", r#type: if short { "text" } else { "date" }, maxlength: "16",
                 value: fields.dates.date.as_deref().unwrap_or_default(),
                 placeholder: if date_locked { "使用首次发布时间" } else { date_format },
                 readonly: date_locked, aria_describedby: "draft-date-hint",
@@ -652,24 +702,37 @@ pub(super) fn editor(
             small { id: "draft-date-hint", class: "studio-muted",
                 if date_locked { "首次发布后时间固定，撤回后也会保留。" }
                 else if short { "留空使用首次发布时间，不定时发布。" }
-                else { "留空使用首次发布时间。仅用于显示和排序，不会定时发布。" }
+                else { "留空使用首次发布日期，不定时发布。" }
             }
         }
         if kind == Kind::Article {
             div { class: "studio-field",
                 label { r#for: "draft-updated", "更新日期（可选）" }
                 input {
-                    id: "draft-updated", name: "updated", maxlength: "10",
+                    id: "draft-updated", name: "updated", r#type: "date", maxlength: "10",
                     value: fields.dates.updated.as_deref().unwrap_or_default(),
                     placeholder: "YYYY-MM-DD",
                 }
             }
+            div { class: "studio-field",
+                label { r#for: "draft-slug", "文章地址" }
+                input {
+                    id: "draft-slug", name: "slug", value: "{address}", maxlength: "64",
+                    autocomplete: "off", autocapitalize: "none", spellcheck: "false",
+                    placeholder: "lilac-knots", aria_describedby: "draft-slug-hint",
+                }
+                small { class: "studio-muted", id: "draft-slug-hint",
+                    "填写 /articles/ 后的小写英文、数字或连字符。发布后新地址生效，旧链接仍可用。"
+                }
+            }
+            button { id: "studio-download-draft", class: "studio-button", r#type: "button", hidden: true, "下载原稿" }
         }
     };
 
     rsx! {
-        form { id: "studio-edit-form", class: if short { "studio-edit-grid studio-short-editor" } else { "studio-edit-grid" }, method: "post", action: "{action}",
-            "data-uncommitted": matches!(saved, SaveState::Error(..)).then_some("true"),
+        form { id: "studio-edit-form", class: if short { "studio-edit-grid studio-short-editor" } else { "studio-edit-grid studio-article-editor" }, method: "post", action: "{action}",
+            "data-uncommitted": matches!(saved, SaveState::Error(..) | SaveState::Withdrawn).then_some("true"),
+            "data-withdrawn": matches!(saved, SaveState::Withdrawn).then_some("true"),
             "data-autosave": (kind == Kind::Article).then_some("true"),
             "data-short": short.then_some(id),
             input { r#type: "hidden", name: "csrf", value: "{csrf}" }
@@ -683,17 +746,14 @@ pub(super) fn editor(
                     title: editor_title(kind, revision.is_some()),
                     back_href: context.list_url(),
                     back_label: "返回列表",
-                    if revision.is_some() {
-                        a { class: "studio-button", href: context.preview_url(id), "预览已保存版本" }
-                    }
-                    button { class: if can_publish { "studio-button" } else { "studio-button is-primary" }, r#type: "submit", "保存草稿" }
-                    if can_publish {
-                        a { class: "studio-button is-primary", href: context.publication_url(id), "管理发布" }
+                    button { class: "studio-button", r#type: "submit", "保存草稿" }
+                    if let Some(token) = generation {
+                        PublishAction { generation: token, label: if live_revision.is_some() { "发布新版" } else { "发布这篇" } }
                     }
                 }
             }
             if let SaveState::Error(_, message) = saved {
-                p { class: "studio-save-error studio-edit-error", role: "alert", "保存失败：{message}" }
+                p { class: "studio-save-error studio-edit-error", role: "alert", "操作未完成：{message}" }
             }
             section { class: "studio-editor-document", aria_label: if short { "短记状态" } else { "草稿标题与状态" },
                 if !short {
@@ -714,22 +774,15 @@ pub(super) fn editor(
                     span { class: "studio-state-dot", aria_hidden: "true" }
                     if short {
                         strong { class: "studio-short-title", {editor_title(kind, revision.is_some())} }
-                    } else {
-                        span { class: "studio-muted",
-                            if let Some(live) = live_revision {
-                                if Some(live) == revision { "已保存版本与公开版本一致" }
-                                else { "公开版本 {live} · 有未发布修改" }
-                            } else if generation == Some(0) { "私有草稿 · 保存后需确认发布" }
-                            else if generation.is_some() { "已撤回 · 仅自己可见" }
-                        }
                     }
                     if generation.is_none() {
                         span { class: "studio-save-error", role: "alert", "发布状态暂时不可用，可先保存草稿。" }
                     }
                     match saved {
                         SaveState::New => rsx! { span { "尚未保存" } },
+                        SaveState::Withdrawn => rsx! { span { "已取消发布，当前修改尚未保存。" } },
                         SaveState::Saved { warning: Some(message), .. } => rsx! {
-                            span { class: "studio-save-error", role: "alert", "{message}" }
+                            span { class: "studio-save-error", role: "alert", "data-release-warning": "", "{message}" }
                         },
                         SaveState::Saved { at, just_saved, .. } => rsx! {
                             strong {
@@ -745,14 +798,6 @@ pub(super) fn editor(
                 }
             }
             div { class: if short { "studio-short-layout" } else { "studio-edit-layout" },
-                if !short {
-                    details { class: "studio-picker-mobile",
-                        summary { class: "studio-button", "切换稿件" }
-                        div { class: "panel glass-surface studio-picker-sheet glass-floating",
-                            DraftNavigation { context: context.clone(), choices: choices.clone(), unavailable: choices_unavailable }
-                        }
-                    }
-                }
                 section { class: "panel glass-surface studio-editor glass-reading", aria_label: "草稿正文",
                     if short {
                         div { class: "studio-short-fields", {details.clone()} }
@@ -766,7 +811,13 @@ pub(super) fn editor(
                             }
                             div { id: "studio-live-switch", class: "studio-live-switch", role: "group", aria_label: "编辑视图", hidden: true,
                                 button { id: "studio-show-writing", r#type: "button", aria_controls: "studio-writing", aria_pressed: "true", "写作" }
+                                if !short {
+                                    button { id: "studio-show-split", r#type: "button", aria_controls: "studio-writing studio-live-page", aria_pressed: "false", "分栏" }
+                                }
                                 button { id: "studio-show-preview", r#type: "button", aria_controls: "studio-live-page", aria_pressed: "false", "预览" }
+                                if !short {
+                                    button { id: "studio-show-info", r#type: "button", aria_controls: "studio-article-context", aria_pressed: "false", "文章信息" }
+                                }
                             }
                         }
                     }
@@ -799,13 +850,17 @@ pub(super) fn editor(
                             }
                         }
                     }
+                    if !short {
+                        footer { class: "studio-article-count studio-muted",
+                            span { id: "studio-article-count", "{fields.markdown.chars().count()} 字符" }
+                            span { "Markdown" }
+                        }
+                    }
                     if short {
                         footer { class: "studio-editor-heading studio-editor-commands",
                             button { class: "studio-button", r#type: "submit", "保存草稿" }
                             if let Some(token) = generation {
-                                button { class: "studio-button is-primary", r#type: "submit", name: "publish", value: "{token}",
-                                    if live_revision.is_some() { "发布新版" } else { "发布" }
-                                }
+                                PublishAction { generation: token, label: if live_revision.is_some() { "发布新版" } else { "发布" } }
                             }
                             a { class: "studio-button studio-short-cancel", href: context.list_url(), "取消" }
                             if can_publish {
@@ -815,14 +870,35 @@ pub(super) fn editor(
                     }
                 }
                 if !short {
-                    aside { class: "studio-editor-context", aria_label: "稿件与文档信息",
-                        section { class: "panel glass-surface studio-picker-desktop glass-frosted",
-                            h2 { "{kind.label()}稿件" }
-                            DraftNavigation { context: context.clone(), choices, unavailable: choices_unavailable }
+                    aside { id: "studio-article-context", class: "studio-editor-context", aria_label: "文章信息与发布状态",
+                        details { id: "studio-document-info", class: "panel glass-surface glass-frosted", open: true,
+                            summary { "文章信息" }
+                            div { class: "studio-editor-actions", {details} }
                         }
-                        section { class: "panel glass-surface studio-editor-actions glass-frosted", aria_labelledby: "studio-document-info",
-                            h2 { id: "studio-document-info", "文档信息" }
-                            {details}
+                        section { class: "panel glass-surface studio-article-release glass-frosted", aria_label: "发布状态",
+                            strong {
+                                if let Some(live) = live_revision {
+                                    if Some(live) == revision { "已发布" }
+                                    else { "已发布 · 有未发布修改" }
+                                } else if generation == Some(0) { "私有草稿" }
+                                else if generation.is_some() { "已撤回" }
+                                else { "发布状态待确认" }
+                            }
+                            p { class: "studio-muted", "保存草稿仅保存原稿，点击发布后读者才会看到更新。" }
+                            if let (Some(_), Some(token)) = (live_revision, generation) {
+                                a { class: "studio-back", href: "{public_path}", "查看公开版本 ↗" }
+                                button { class: "studio-button is-danger", r#type: "submit", name: "withdraw", value: "{token}", formnovalidate: true, "取消发布" }
+                                small { class: "studio-muted", "取消发布不改变草稿。" }
+                            }
+                            if revision.is_some() {
+                                a { class: "studio-back studio-fallback-preview", href: context.preview_url(id), "预览已保存版本" }
+                            }
+                        }
+                        if !choices.is_empty() {
+                            details { class: "panel glass-surface glass-frosted studio-draft-switcher",
+                                summary { "切换稿件" }
+                                DraftNavigation { context: context.clone(), choices, unavailable: choices_unavailable }
+                            }
                         }
                     }
                 }
