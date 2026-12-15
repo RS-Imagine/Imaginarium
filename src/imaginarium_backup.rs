@@ -147,7 +147,10 @@ pub fn is_record_path(path: &str) -> bool {
 
 fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
     fields.iter().all(|(key, _)| match kind {
-        RecordKind::Draft => matches!(key.as_str(), "title" | "summary" | "updated"),
+        RecordKind::Draft => matches!(
+            key.as_str(),
+            "title" | "summary" | "updated" | "revision" | "date" | "authors"
+        ),
         RecordKind::Gate => matches!(
             key.as_str(),
             "visible"

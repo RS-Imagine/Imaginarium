@@ -7,6 +7,7 @@ pub(super) fn studio_stylesheet() -> String {
     draft_navigation(&mut css);
     article_filters(&mut css);
     article_status(&mut css);
+    short_notes(&mut css);
     theme::liquid_glass::studio(&mut css);
     css
 }
@@ -34,7 +35,6 @@ pub(super) fn stylesheet() -> String {
         &[("grid-template-columns", "minmax(0, 1fr) 5.75rem 9rem 4rem")],
     );
     rule(&mut css, ".studio-list-caption", &[("display", "grid")]);
-    rule(&mut css, ".studio-row-time-label", &[("display", "none")]);
     css.push_str("}\n");
     css.push_str("@media (min-width: 68rem) {\n");
     rule(
@@ -50,6 +50,97 @@ pub(super) fn stylesheet() -> String {
     css.push_str("}\n");
     mobile_workspace(&mut css);
     css
+}
+
+fn short_notes(css: &mut String) {
+    rule(
+        css,
+        ".studio-short-list, .studio-short-editor",
+        &[
+            ("max-width", "64rem"),
+            ("margin-inline", "auto"),
+            ("min-width", "0"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-short-card",
+        &[
+            ("display", "grid"),
+            ("gap", ".65rem"),
+            ("padding", "1rem .625rem"),
+            ("overflow-wrap", "anywhere"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-short-card + .studio-short-card",
+        &[("border-top", "1px solid var(--line)")],
+    );
+    rule(
+        css,
+        ".studio-short-meta, .studio-short-card .studio-actions",
+        &[
+            ("display", "flex"),
+            ("flex-wrap", "wrap"),
+            ("align-items", "center"),
+            ("gap", ".45rem .7rem"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-short-meta .studio-publication-badge",
+        &[("max-width", "100%"), ("white-space", "nowrap")],
+    );
+    rule(
+        css,
+        ".studio-short-card .studio-button",
+        &[("font-size", ".875rem"), ("padding-inline", ".65rem")],
+    );
+    rule(
+        css,
+        ".studio-short-body",
+        &[
+            ("display", "block"),
+            ("line-height", "1.75"),
+            ("color", "var(--ink)"),
+            ("text-decoration", "none"),
+            ("min-height", "2.75rem"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-short-body:hover",
+        &[("color", "var(--accent)")],
+    );
+    rule(
+        css,
+        ".studio-short-fields",
+        &[
+            ("display", "grid"),
+            ("gap", "1rem"),
+            ("align-items", "start"),
+            (
+                "grid-template-columns",
+                "repeat(auto-fit,minmax(min(100%,15rem),1fr))",
+            ),
+        ],
+    );
+    rule(
+        css,
+        ".studio-short-editor .studio-markdown-field textarea",
+        &[("min-height", "14rem"), ("font-family", "inherit")],
+    );
+    rule(
+        css,
+        "#studio-short-media .studio-field",
+        &[("margin-top", ".75rem"), ("justify-items", "start")],
+    );
+    rule(
+        css,
+        ".studio-short-editor .studio-field small, .studio-short-editor #studio-preview-length",
+        &[("color", "var(--muted)"), ("font-size", ".8125rem")],
+    );
 }
 
 fn article_status(css: &mut String) {

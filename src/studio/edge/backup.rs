@@ -105,7 +105,7 @@ fn backup_metadata(
     metadata: std::collections::HashMap<String, String>,
 ) -> BTreeMap<String, String> {
     let allowed: &[&str] = if key.starts_with("studio/v1/drafts/") {
-        &["title", "summary", "updated"]
+        &["title", "summary", "updated", "revision", "date", "authors"]
     } else if key.starts_with("studio/v1/publication/state/") {
         &[
             "visible",

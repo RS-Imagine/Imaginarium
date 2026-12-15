@@ -24,6 +24,7 @@ struct Load {
     draft: bool,
     auto: bool,
     logout: bool,
+    insert_image: bool,
 }
 
 const EDITOR_FIELDS: &[&str] = &[
@@ -309,7 +310,10 @@ impl Shell {
                 self.image(&url);
                 return;
             }
-            let search = href.contains("#studio-article-query");
+            let search = matches!(
+                url.hash().as_str(),
+                "#studio-article-query" | "#studio-short-query"
+            );
             if self.posting.get() {
                 if self.active_draft_save.get() && self.article_form().is_some() {
                     *self.queued_navigation.borrow_mut() = Some((url, search));
@@ -367,7 +371,9 @@ impl Shell {
             return;
         }
         event.prevent_default();
-        if self.composing.get() || !self.may_navigate(Some(&form)) {
+        if self.composing.get()
+            || (form.id() != "studio-short-upload" && !self.may_navigate(Some(&form)))
+        {
             return;
         }
         let submitter = event
@@ -427,6 +433,7 @@ impl Shell {
                 posting,
                 search,
                 draft: form.id() == "studio-edit-form",
+                insert_image: form.id() == "studio-short-upload",
                 auto,
                 logout,
             },
@@ -464,7 +471,7 @@ impl Shell {
             .or_else(|| element.closest("form").ok().flatten());
         if let Some(form) = form
             && form
-                .matches("#main form[method=post]:not(#studio-edit-form)")
+                .matches("#main form[method=post]:not(#studio-edit-form, #studio-short-upload)")
                 .unwrap_or(false)
         {
             let _ = form.set_attribute("data-im-changed", "");
@@ -481,7 +488,10 @@ impl Shell {
         {
             self.schedule_autosave();
         }
-        if element.id() != "studio-article-query" {
+        if !matches!(
+            element.id().as_str(),
+            "studio-article-query" | "studio-short-query"
+        ) {
             return;
         }
         let Ok(Some(form)) = element.closest("form[data-current-filter]") else {
@@ -681,7 +691,12 @@ impl Shell {
                 return;
             }
             // A slow settings / upload response must not erase subsequent edits.
-            if mode.posting && !mode.draft && !mode.logout && s.edited_while_posting.get() {
+            if mode.posting
+                && !mode.draft
+                && !mode.logout
+                && !mode.insert_image
+                && s.edited_while_posting.get()
+            {
                 s.status("");
                 s.error("提交期间有新输入，已保留在当前页面。请核对保存结果。");
                 return;
@@ -772,6 +787,7 @@ impl Shell {
         for selector in [
             ".studio-editor-heading",
             ".studio-save-state",
+            "#draft-date-hint",
             ".studio-picker-sheet",
             ".studio-picker-desktop",
         ] {
@@ -798,7 +814,12 @@ impl Shell {
             ) {
                 let baseline = original.default_value();
                 field.set_default_value(&baseline);
-                let desired = more.unwrap_or(&baseline);
+                field.set_read_only(original.read_only());
+                let desired = if original.read_only() {
+                    &baseline
+                } else {
+                    more.unwrap_or(&baseline)
+                };
                 if field.value() != desired {
                     field.set_value(desired);
                 }
@@ -824,10 +845,13 @@ impl Shell {
     // siblings (including empty state, status, context and pagination) from
     // one validated server response, without a focus / blur cycle.
     fn update_filter(&self, incoming: &Element) -> Result<bool> {
-        let Some(input) = self.doc.get_element_by_id("studio-article-query") else {
+        let Some(input) = self
+            .doc
+            .query_selector("#studio-article-query, #studio-short-query")?
+        else {
             return Ok(false);
         };
-        let Some(fresh) = incoming.query_selector("#studio-article-query")? else {
+        let Some(fresh) = incoming.query_selector(&format!("#{}", input.id()))? else {
             return Ok(false);
         };
         let value = fresh.dyn_ref::<HtmlInputElement>().ok_or("input")?.value();
@@ -950,6 +974,52 @@ impl Shell {
         {
             return Err(error());
         }
+        if mode.insert_image {
+            let added = url.search_params().get("added").ok_or_else(error)?;
+            let path = format!("/studio/media/{added}");
+            if url.pathname() != "/studio/media"
+                || crate::studio_identifiers::private_media(&path).is_none()
+            {
+                return Err(error());
+            }
+            // Insert at the current caret; never replace a user's selection
+            // or any text typed while the image was uploading.
+            let source = self
+                .doc
+                .get_element_by_id("draft-markdown")
+                .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+                .ok_or_else(error)?;
+            let end = source
+                .selection_end()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| source.value().encode_utf16().count() as u32);
+            source
+                .set_range_text_with_start_and_end(
+                    &format!(
+                        "
+![图片描述]({path})
+"
+                    ),
+                    end,
+                    end,
+                )
+                .map_err(|_| "图片已上传，请从私有图片库复制引用。".to_owned())?;
+            if let Some(form) = self
+                .doc
+                .get_element_by_id("studio-short-upload")
+                .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+            {
+                form.reset();
+            }
+            if let Some(panel) = self.doc.get_element_by_id("studio-short-media") {
+                let _ = panel.remove_attribute("open");
+            }
+            self.editor_mode(false);
+            self.hints();
+            let _ = source.focus();
+            return Ok(());
+        }
         if mode.draft {
             self.update_editor(&incoming, newer)
                 .map_err(|_| "保存响应不能确认，当前输入已保留。".to_owned())?;
@@ -1009,7 +1079,11 @@ impl Shell {
     fn mounted(&self) {
         if self.doc.get_element_by_id("studio-edit-form").is_some() {
             self.editor_mode(false);
-            for id in ["studio-live-page", "studio-live-switch"] {
+            for id in [
+                "studio-live-page",
+                "studio-live-switch",
+                "studio-short-media",
+            ] {
                 if let Some(e) = self
                     .doc
                     .get_element_by_id(id)
@@ -1058,6 +1132,10 @@ impl Shell {
             return;
         };
         let markdown = source.value();
+        if let Some(count) = self.doc.get_element_by_id("studio-short-count") {
+            let length = markdown.chars().filter(|c| !c.is_whitespace()).count();
+            count.set_text_content(Some(&format!("{length} 字")));
+        }
         let message = if markdown.len() > 128 * 1024 {
             Some("正文超过 128 KiB。")
         } else if markdown.trim().is_empty() {

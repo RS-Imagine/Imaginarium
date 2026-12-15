@@ -1,5 +1,7 @@
 //! Keep the original SSR document, header and navigation. The server's Dioxus
 //! components remain the single rendering and public-data boundary.
+#[path = "calendar.rs"]
+mod calendar;
 #[path = "../../../src/content_switch.rs"]
 mod content_switch;
 #[path = "search.rs"]
@@ -105,6 +107,14 @@ pub fn start() -> Result<()> {
         loading: RefCell::new(None),
     });
     install_dock(&shell.window, &shell.nav)?;
+    let calendar_document = shell.document.clone();
+    listen(&shell.window, "resize", move |_| {
+        if let Ok(Some(trigger)) = calendar_document.query_selector(".calendar-trigger")
+            && trigger.get_bounding_client_rect().width() == 0.
+        {
+            calendar::close(&calendar_document);
+        }
+    })?;
     let s = shell.clone();
     listen(&shell.window, "pagehide", move |_| {
         s.cancel();
@@ -256,6 +266,14 @@ impl Shell {
         let Some(raw) = link.get_attribute("href") else {
             return;
         };
+        if link.has_attribute("data-month-step") && calendar::step(&link).is_ok() {
+            event.prevent_default();
+            self.cancel();
+            return;
+        }
+        if link.has_attribute("data-calendar-date") {
+            calendar::close(&self.document);
+        }
         if raw.starts_with('#') {
             self.cancel();
             event.prevent_default();
@@ -319,6 +337,12 @@ impl Shell {
     // a direct link. Keep explicit anchors and detail URLs shareable.
     fn replace_address(&self, next: &str, hash: &str) -> Result<()> {
         let current = address(&self.window)?;
+        // Calendar destinations are positions within a list, not permalinks.
+        let hash = if next.starts_with("/shorts/") && hash.starts_with("#shorts-day-") {
+            ""
+        } else {
+            hash
+        };
         let path = if hash.is_empty() && shell_view(next) {
             "/"
         } else {
@@ -439,6 +463,9 @@ impl Shell {
     }
 
     fn position(&self, hash: &str) {
+        if let Some(day) = hash.strip_prefix("#shorts-day-") {
+            calendar::reveal(&self.document, day);
+        }
         if !focus_fragment(&self.document, hash) {
             self.window.scroll_to_with_x_and_y(0., 0.);
         }
@@ -450,7 +477,9 @@ impl Shell {
         let canonical = required(page.query_selector("head link[rel=canonical]")?)?;
         let path = required(canonical.get_attribute("href"))?;
         let main = required(page.query_selector("body.reader-site > main#main.frame")?)?;
-        if !reader_path(&path) || main.query_selector("script,iframe,object,embed")?.is_some() {
+        if !reader_path(path.split('?').next().unwrap_or_default())
+            || main.query_selector("script,iframe,object,embed")?.is_some()
+        {
             return Err(JsValue::UNDEFINED);
         }
         let old = required(self.document.get_element_by_id("main"))?;

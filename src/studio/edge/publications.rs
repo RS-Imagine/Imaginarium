@@ -22,7 +22,7 @@ const SNAPSHOT_LIMIT: u64 = 64 * 1024;
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Publication {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    original: Option<Original>,
+    pub(super) original: Option<Original>,
     // None on legacy publications. Never change a previously assigned path.
     #[serde(default)]
     pub(super) slug: Option<String>,

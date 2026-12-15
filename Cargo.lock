@@ -803,6 +803,7 @@ dependencies = [
 name = "imaginarium-shell"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

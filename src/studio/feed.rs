@@ -75,9 +75,7 @@ pub(super) fn sitemap(origin: &str, items: Vec<Item>, partial: bool) -> Option<S
         r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
     );
     if partial {
-        xml.push_str(
-            "<!-- 仅包含文章和短记各自前两页发布状态中的可见链接，未覆盖全部历史记录。 -->",
-        );
+        xml.push_str("<!-- 文章超出本次索引范围，未覆盖全部历史记录。 -->");
     }
     for (path, modified) in paths {
         write!(

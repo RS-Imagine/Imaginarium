@@ -37,6 +37,7 @@ struct PublicationForm {
     revision: Option<u64>,
     action: Action,
     slug: Option<String>,
+    quick: Option<bool>,
 }
 
 pub(super) async fn manage(
@@ -73,14 +74,31 @@ pub(super) async fn manage(
     let title = draft
         .as_ref()
         .map_or(kind.label(), |draft| kind.display_title(&draft.title));
-    let heading = "管理发布";
-    let (back_href, back_label) = if revision.is_some() {
+    let short_body = if kind == Kind::Short
+        && let Some(header) = &draft
+    {
+        studio
+            .data
+            .markdown(kind, id, header)
+            .await?
+            .map(|source| crate::markdown::render(&source, "").html)
+    } else {
+        None
+    };
+    let heading = if kind == Kind::Short {
+        "短记发布"
+    } else {
+        "管理发布"
+    };
+    let (back_href, back_label) = if kind == Kind::Short {
+        (context.list_url(), "返回短记")
+    } else if revision.is_some() {
         (context.preview_url(id), "返回预览")
     } else {
         (context.list_url(), "返回列表")
     };
     let endpoint = context.publication_url(id);
-    let legacy_endpoint = format!("{}/{id}/legacy-link", context.list_url());
+    let legacy_endpoint = format!("{}/{id}/legacy-link", kind.list_url());
     let canonical = detail_path(kind, state.slug.as_deref().unwrap_or(id));
     screen(
         notice.map_or(200, |(code, _)| code),
@@ -125,29 +143,38 @@ pub(super) async fn manage(
                         }
                     }
                 }
-                if state.generation == 0 {
-                    div { class: "studio-field",
-                        label { r#for: "publication-slug", "公开地址 · {list_path(kind)}" }
-                        input { id: "publication-slug", form: "publish-form", name: "slug", required: true,
-                            maxlength: "64", placeholder: "rainy-day", autocomplete: "off", aria_describedby: "slug-help" }
-                        p { id: "slug-help", class: "studio-muted", "用小写英文或数字，可用连字符分隔。首次发布后地址固定，撤回后仍保留。" }
+                if kind == Kind::Short {
+                    if let Some(body) = short_body {
+                        div { class: "prose markdown-body", dangerous_inner_html: body }
+                    }
+                    if revision.is_some() {
+                        a { class: "studio-button", href: context.edit_url(id), "编辑短记" }
                     }
                 } else {
-                    p { "公开地址 " code { "{canonical}" } }
-                }
-                p { class: "studio-muted", "正文可引用私有图片库里的 PNG、JPEG、GIF 和 WebP。图片只有在稿件发布且引用时可见。" }
-                form { class: "studio-login-form", method: "post", action: "{legacy_endpoint}",
-                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                    div { class: "studio-field",
-                        label { r#for: "legacy-address", "旧链接的末段" }
-                        input { id: "legacy-address", name: "alias", required: true, maxlength: "100", placeholder: "Old_Post_2024", aria_describedby: "legacy-address-help" }
-                        small { id: "legacy-address-help", class: "studio-muted", "仅填旧链接最后一段，不填完整网址。保留原大小写；已属于其他稿件的地址不会被覆盖。" }
+                    if state.generation == 0 {
+                        div { class: "studio-field",
+                            label { r#for: "publication-slug", "公开地址 · {list_path(kind)}" }
+                            input { id: "publication-slug", form: "publish-form", name: "slug", required: true,
+                                maxlength: "64", placeholder: "rainy-day", autocomplete: "off", aria_describedby: "slug-help" }
+                            p { id: "slug-help", class: "studio-muted", "用小写英文或数字，可用连字符分隔。首次发布后地址固定，撤回后仍保留。" }
+                        }
+                    } else {
+                        p { "公开地址 " code { "{canonical}" } }
                     }
-                    button { class: "studio-button", r#type: "submit", "登记旧链接" }
-                }
-                if live.is_some() {
-                    p {
-                        a { class: "studio-back", href: "{canonical}", "查看公开版本" }
+                    p { class: "studio-muted", "正文可引用私有图片库里的 PNG、JPEG、GIF 和 WebP。图片只有在稿件发布且引用时可见。" }
+                    form { class: "studio-login-form", method: "post", action: "{legacy_endpoint}",
+                        input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+                        div { class: "studio-field",
+                            label { r#for: "legacy-address", "旧链接的末段" }
+                            input { id: "legacy-address", name: "alias", required: true, maxlength: "100", placeholder: "Old_Post_2024", aria_describedby: "legacy-address-help" }
+                            small { id: "legacy-address-help", class: "studio-muted", "仅填旧链接最后一段，不填完整网址。保留原大小写；已属于其他稿件的地址不会被覆盖。" }
+                        }
+                        button { class: "studio-button", r#type: "submit", "登记旧链接" }
+                    }
+                    if live.is_some() {
+                        p {
+                            a { class: "studio-back", href: "{canonical}", "查看公开版本" }
+                        }
                     }
                 }
             }
@@ -177,7 +204,10 @@ pub(super) async fn change(
     let draft = match form.action {
         Action::Withdraw => None,
         Action::Publish => {
-            if form.generation == 0 && !form.slug.as_deref().is_some_and(valid_slug) {
+            if kind == Kind::Article
+                && form.generation == 0
+                && !form.slug.as_deref().is_some_and(valid_slug)
+            {
                 return manage(
                     studio,
                     grant,
@@ -196,7 +226,7 @@ pub(super) async fn change(
             if form.revision != Some(draft.revision) {
                 return manage(studio, grant, context, id, Some((409, CONFLICT))).await;
             }
-            if let Err(message) = draft.fields.validate(kind) {
+            if let Err(message) = draft.fields.validate_write(kind) {
                 return manage(studio, grant, context, id, Some((422, message))).await;
             }
             let images = match media::validate_public_images(studio, &draft.fields.markdown).await?
@@ -209,11 +239,19 @@ pub(super) async fn change(
             Some((draft, images))
         }
     };
+    let slug = if kind == Kind::Article {
+        form.slug
+    } else {
+        None
+    };
     match studio
         .data
-        .change_publication(kind, id, form.generation, draft, form.slug, token_hash)
+        .change_publication(kind, id, form.generation, draft, slug, token_hash)
         .await?
     {
+        Transition::Committed if kind == Kind::Short && form.quick == Some(true) => {
+            redirect(&context.list_url())
+        }
         Transition::Committed => redirect(&context.publication_url(id)),
         Transition::Conflict => manage(studio, grant, context, id, Some((409, CONFLICT))).await,
         Transition::Taken => {
@@ -267,14 +305,14 @@ async fn read_page(
         )),
         Reader::Feed => {
             let (site, (items, partial)) =
-                try_join!(site::published(studio), publication_window(studio, true))?;
+                try_join!(site::published(studio), publication_window(studio))?;
             publication_xml(
                 feed::render(&studio.origin, items, partial, &site),
                 "application/rss+xml; charset=utf-8",
             )
         }
         Reader::Sitemap => {
-            let (items, partial) = publication_window(studio, false).await?;
+            let (items, partial) = publication_window(studio).await?;
             publication_xml(
                 feed::sitemap(&studio.origin, items, partial),
                 "application/xml; charset=utf-8",
@@ -292,9 +330,10 @@ async fn read_page(
                 catalog(studio, Kind::Article),
                 catalog(studio, Kind::Short)
             )?;
+            let notes = load_shorts(studio, &shorts, None, &site).await?;
             let page = home(
                 &articles,
-                &shorts,
+                &notes,
                 (articles.len() > ARTICLE_PAGE_SIZE).then(|| numbered_path(Kind::Article, 2)),
                 (shorts.len() > SHORT_PAGE_SIZE).then(|| numbered_path(Kind::Short, 2)),
                 &site,
@@ -333,7 +372,14 @@ async fn read_page(
             read_list(studio, url, Kind::Short, Some(selection)).await
         }
         Reader::Calendar(selection) => {
-            read_numbered(studio, view, Kind::Short, 1, Some(selection)).await
+            let page = url
+                .query_pairs()
+                .find(|(k, _)| k == "page")
+                .map_or(Some(1), |(_, value)| value.parse::<usize>().ok());
+            let Some(page @ 1..=4000) = page else {
+                return reading_problem(400, "分页地址无效。");
+            };
+            read_numbered(studio, view, Kind::Short, page, Some(selection)).await
         }
         Reader::Detail(kind, key) => read_detail(studio, kind, key).await,
         Reader::Author(kind, id, page) => {
@@ -341,7 +387,7 @@ async fn read_page(
         }
         Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id).await,
         Reader::LegacyPost(key) => legacy_redirect(studio, Kind::Article, key).await,
-        Reader::LegacyShort(key) => legacy_redirect(studio, Kind::Short, Some(key)).await,
+        Reader::LegacyShort(key) => read_detail(studio, Kind::Short, key).await,
         Reader::Missing | Reader::PublishedImage(..) => reading_problem(404, "此内容当前不可见。"),
     }
 }
@@ -364,27 +410,11 @@ fn permanent_redirect(location: &str) -> Result<Response> {
     Ok(response)
 }
 
-async fn publication_window(
-    studio: &Studio,
-    articles_only: bool,
-) -> Result<(Vec<feed::Item>, bool)> {
-    if articles_only {
-        return publication_window_kind(studio, Kind::Article, 8, 128).await;
-    }
-    let ((mut articles, articles_partial), (shorts, shorts_partial)) = try_join!(
-        publication_window_kind(studio, Kind::Article, 2, 20),
-        publication_window_kind(studio, Kind::Short, 2, 20)
-    )?;
-    articles.extend(shorts);
-    Ok((articles, articles_partial || shorts_partial))
-}
-
-async fn publication_window_kind(
-    studio: &Studio,
-    kind: Kind,
-    pages: usize,
-    size: u32,
-) -> Result<(Vec<feed::Item>, bool)> {
+async fn publication_window(studio: &Studio) -> Result<(Vec<feed::Item>, bool)> {
+    // Articles are the only detail URLs indexed in both RSS and the sitemap.
+    let kind = Kind::Article;
+    let pages = CATALOG_READS;
+    let size = CATALOG_BATCH;
     let mut items = Vec::new();
     let mut cursor = None;
     // The next R2 cursor depends on the previous page; independent content
@@ -412,8 +442,7 @@ async fn publication_window_kind(
 async fn archive(studio: &Studio, view: ReaderView) -> Result<Response> {
     use chrono::Datelike;
     type Entry = (NaiveDate, feed::Item);
-    let (site, (items, partial)) =
-        try_join!(site::published(studio), publication_window(studio, true))?;
+    let (site, (items, partial)) = try_join!(site::published(studio), publication_window(studio))?;
     let total = items.len();
     let mut by_month = std::collections::BTreeMap::<(i32, u32), Vec<Entry>>::new();
     for item in items {
@@ -635,7 +664,7 @@ fn publication_xml(xml: Option<String>, mime: &str) -> Result<Response> {
 
 fn home(
     articles: &[PublishedEntry],
-    shorts: &[PublishedEntry],
+    shorts: &[Note],
     article_next: Option<String>,
     short_next: Option<String>,
     site: &SiteSettings,
@@ -689,15 +718,8 @@ fn home(
                             a { class: "tap-link", href: SHORTS_URL, "全部短记 →" }
                         }
                         if shorts.is_empty() { {ui::home_empty(Kind::Short,short_next.as_deref())} }
-                        for entry in shorts.iter().take(3) {
-                            div { class: "short-preview",
-                                div { class: "byline", {public_time(entry.dates)} }
-                                {authors::links(Kind::Short, &entry.key, listed_authors(entry, site))}
-                                a { class: "tap-link short-preview-link", href: detail_path(Kind::Short,&entry.key),
-                                    strong { "{entry.title}" }
-                                    span { "{entry.summary}" }
-                                }
-                            }
+                        for note in shorts {
+                            div { class: "short-preview", {short_card(note, site)} }
                         }
                     }
                 }
@@ -804,7 +826,7 @@ async fn author_page(
     let Some(name) = name else {
         return reading_problem(404, "此作者没有公开内容。");
     };
-    let size = if kind == Kind::Article { 10 } else { 3 };
+    let size = ARTICLE_PAGE_SIZE;
     matches.sort_by(|left, right| {
         right
             .dates
@@ -812,6 +834,20 @@ async fn author_page(
             .cmp(&left.dates.at)
             .then_with(|| right.key.cmp(&left.key))
     });
+    if kind == Kind::Short {
+        return shorts_page(
+            studio,
+            ReaderView::default(),
+            matches,
+            ShortScope {
+                page: number,
+                author: Some((id, &name)),
+                ..Default::default()
+            },
+            site,
+        )
+        .await;
+    }
     let offset = (number - 1) * size;
     if offset >= matches.len() {
         return reading_problem(404, "此作者没有这一页公开内容。");
@@ -829,8 +865,7 @@ async fn author_page(
                         h1 { "{title}" }
                         a { class: "tap-link", href: list_path(kind), "查看全部{kind.label()}" }
                     }
-                    if kind == Kind::Article { {article_cards(rows, true, site)} }
-                    else { {short_timeline(rows, site)} }
+                    {article_cards(rows, true, site)}
                     nav { class: "panel-heading", aria_label: "作者筛选分页",
                         if number > 1 {
                             a { class: "tap-link", href: authors::list_url(kind, id, number - 1), "上一页" }
@@ -874,26 +909,13 @@ fn has_cursor(url: &Url) -> bool {
     url.query_pairs().any(|(k, _)| k == "cursor")
 }
 
-struct Numbered {
-    page: usize,
-    pages: usize,
-    incomplete: bool,
-    calendar_dates: Option<std::collections::BTreeSet<NaiveDate>>,
-}
-
-impl Numbered {
-    fn pagination(&self, kind: Kind) -> Element {
-        let page = self.page;
-        let pages = self.pages;
-        let back = (page > 1).then(|| numbered_path(kind, page - 1));
-        let ahead = (page < pages).then(|| numbered_path(kind, page + 1));
-        rsx! {
-            if pages > 1 {
-                nav { class: "panel-heading", aria_label: "公开列表分页",
-                    if let Some(back) = back { a { class: "tap-link", href: "{back}", "上一页" } }
-                    span { "第 {page} / {pages} 页" }
-                    if let Some(ahead) = ahead { a { class: "tap-link", href: "{ahead}", "下一页" } }
-                }
+fn pagination(page: usize, pages: usize, path: impl Fn(usize) -> String) -> Element {
+    rsx! {
+        if pages > 1 {
+            nav { class: "panel-heading", aria_label: "公开列表分页",
+                if page > 1 { a { class: "tap-link", href: path(page - 1), "上一页" } }
+                span { "第 {page} / {pages} 页" }
+                if page < pages { a { class: "tap-link", href: path(page + 1), "下一页" } }
             }
         }
     }
@@ -907,39 +929,27 @@ async fn read_numbered(
     selection: Option<Calendar>,
 ) -> Result<Response> {
     let (site, (catalog, partial)) = try_join!(site::published(studio), catalog(studio, kind))?;
-    let length = if kind == Kind::Article {
-        ARTICLE_PAGE_SIZE
-    } else {
-        SHORT_PAGE_SIZE
-    };
-    let pages = if selection.is_some() {
-        1
-    } else {
-        catalog.len().div_ceil(length).max(1)
-    };
+    if kind == Kind::Short {
+        return shorts_page(
+            studio,
+            view,
+            catalog,
+            ShortScope {
+                page,
+                selection,
+                partial,
+                ..Default::default()
+            },
+            &site,
+        )
+        .await;
+    }
+    let pages = catalog.len().div_ceil(ARTICLE_PAGE_SIZE).max(1);
     if page > pages {
         return reading_problem(404, "找不到这一页公开内容。");
     }
-    let calendar_dates =
-        (kind == Kind::Short).then(|| catalog.iter().filter_map(publication_day).collect());
-    let info = Numbered {
-        page,
-        pages,
-        incomplete: partial,
-        calendar_dates,
-    };
-    let rows: Vec<_> = if selection.is_some() {
-        catalog
-    } else {
-        catalog
-            .into_iter()
-            .skip((page - 1) * length)
-            .take(length)
-            .collect()
-    };
-    if kind == Kind::Short {
-        return shorts_page(rows, None, None, selection, view, Some(&info), &site);
-    }
+    let offset = (page - 1) * ARTICLE_PAGE_SIZE;
+    let rows = &catalog[offset..catalog.len().min(offset + ARTICLE_PAGE_SIZE)];
     let location = numbered_path(kind, page);
     reader_document(
         view,
@@ -956,8 +966,8 @@ async fn read_numbered(
                         }
                     }
                     if rows.is_empty() { p { class: "empty-notes", "还没有已发布文章。" } }
-                    else { {article_cards(&rows,true,&site)} }
-                    {info.pagination(kind)}
+                    else { {article_cards(rows,true,&site)} }
+                    {pagination(page, pages, |p| numbered_path(kind, p))}
                 }
                 crate::ui::SiteContext { about_link: true }
             }
@@ -984,22 +994,34 @@ async fn read_list(
     let first = cursor.is_none();
     // Publication gates are ordered by draft key, not publication time.
     // The grid and feed must describe the same bounded page, even after republication.
-    let (site, (entries, next)) = try_join!(
-        site::published(studio),
-        studio.data.published_list(kind, cursor.clone())
-    )?;
+    let (site, (entries, next)) = try_join!(site::published(studio), async {
+        if kind == Kind::Short {
+            studio
+                .data
+                .published_page(kind, cursor.clone(), SHORT_PAGE_SIZE as u32)
+                .await
+        } else {
+            studio.data.published_list(kind, cursor.clone()).await
+        }
+    })?;
     // The canonical route alone also represents aliases and paginated results.
     let view = ReaderView::default();
     if kind == Kind::Short {
         return shorts_page(
-            entries,
-            cursor.as_deref(),
-            next.as_deref(),
-            calendar,
+            studio,
             view,
-            None,
+            entries,
+            ShortScope {
+                page: 1,
+                cursor: cursor.as_deref(),
+                next: next.as_deref(),
+                partial: true,
+                selection: calendar,
+                ..Default::default()
+            },
             &site,
-        );
+        )
+        .await;
     }
     let location = list_path(kind);
     reader_document(
@@ -1033,45 +1055,69 @@ fn publication_day(entry: &PublishedEntry) -> Option<NaiveDate> {
     ui::beijing_time(entry.dates.at).map(|at| at.date_naive())
 }
 
-fn shorts_page(
-    mut entries: Vec<PublishedEntry>,
-    cursor: Option<&str>,
-    next: Option<&str>,
-    calendar: Option<Calendar>,
+#[derive(Default)]
+struct ShortScope<'a> {
+    page: usize,
+    author: Option<(&'a str, &'a str)>,
+    selection: Option<Calendar>,
+    cursor: Option<&'a str>,
+    next: Option<&'a str>,
+    partial: bool,
+}
+
+async fn shorts_page(
+    studio: &Studio,
     view: ReaderView,
-    numbered: Option<&Numbered>,
+    mut rows: Vec<PublishedEntry>,
+    scope: ShortScope<'_>,
     site: &SiteSettings,
 ) -> Result<Response> {
-    use crate::{
-        notes::{SHORTS_URL, calendar_url, month_start},
-        shorts_ui::{CalendarGrid, CalendarLauncher, CalendarMonthNav, calendar_heading},
-        ui::{Glyph, OutlineIcon},
-    };
-    let filtered = calendar.is_some();
-    let daily = matches!(calendar, Some(Calendar::Day(_)));
-    let dates = if let Some(global) = numbered.and_then(|view| view.calendar_dates.as_ref()) {
-        global.clone()
-    } else {
-        entries
-            .iter()
-            .map(publication_day)
-            .collect::<Option<std::collections::BTreeSet<_>>>()
-            .ok_or_else(invalid_object)?
-    };
-    let date = match calendar {
-        Some(Calendar::Month(date) | Calendar::Day(date)) => date,
-        Some(Calendar::Latest) | None => dates
-            .last()
-            .copied()
-            .or_else(|| ui::beijing_time(super::now_millis() as i64).map(|at| at.date_naive()))
-            .ok_or_else(invalid_object)?,
-    };
-    let month = month_start(date);
-    let month_url = calendar_url(month, false);
+    use crate::notes::{CalendarIndex, SHORTS_URL, calendar_url, month_start};
+    let ShortScope {
+        page,
+        author,
+        cursor,
+        next,
+        partial,
+        selection,
+    } = scope;
+    let today = ui::beijing_time(super::now_millis() as i64)
+        .ok_or_else(invalid_object)?
+        .date_naive();
+    let mut dates = CalendarIndex::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let day = publication_day(row).ok_or_else(invalid_object)?;
+        let entry = dates.entry(day).or_insert((0, index / SHORT_PAGE_SIZE + 1));
+        entry.0 += 1;
+        if author.is_none() && names.len() <= 24 {
+            names.extend(listed_authors(row, site).into_iter().map(str::to_owned));
+        }
+    }
     let query = cursor_query(cursor);
-    let partial = numbered.map_or(cursor.is_some() || next.is_some(), |view| view.incomplete);
-    let (heading, location) = if filtered {
-        entries.retain(|entry| {
+    let base = author.map_or_else(
+        || format!("{SHORTS_URL}{query}"),
+        |(id, _)| authors::list_url(Kind::Short, id, 1),
+    );
+    let mut heading = author.map_or_else(|| "短记".to_owned(), |(_, name)| format!("{name}的短记"));
+    let mut month = month_start(today);
+    let mut calendar_path = None;
+    if let Some(selection) = selection {
+        let date = match selection {
+            Calendar::Day(date) | Calendar::Month(date) => date,
+            Calendar::Latest => dates.keys().next_back().copied().unwrap_or(today),
+        };
+        let daily = matches!(selection, Calendar::Day(_));
+        month = month_start(date);
+        calendar_path = Some(calendar_url(date, daily));
+        heading = date
+            .format(if daily {
+                "%Y 年 %-m 月 %-d 日"
+            } else {
+                "%Y 年 %-m 月"
+            })
+            .to_string();
+        rows.retain(|entry| {
             publication_day(entry).is_some_and(|day| {
                 if daily {
                     day == date
@@ -1080,112 +1126,161 @@ fn shorts_page(
                 }
             })
         });
-        (calendar_heading(date, daily), calendar_url(date, daily))
+    }
+    let location = |number| {
+        if let Some((id, _)) = author {
+            authors::list_url(Kind::Short, id, number)
+        } else if let Some(path) = &calendar_path {
+            if number == 1 {
+                path.clone()
+            } else {
+                format!("{path}?page={number}")
+            }
+        } else {
+            numbered_path(Kind::Short, number)
+        }
+    };
+    let total = rows.len();
+    let pages = total.div_ceil(SHORT_PAGE_SIZE).max(1);
+    if page > pages {
+        return reading_problem(404, "找不到这一页公开短记。");
+    }
+    let offset = (page - 1) * SHORT_PAGE_SIZE;
+    let notes = load_shorts(studio, &rows[offset..], author.map(|(_, name)| name), site).await?;
+    let route = location(page);
+    let controls = if cursor.is_some() {
+        pager(&route, false, next)
     } else {
-        (
-            "短记".to_owned(),
-            numbered.map_or_else(
-                || SHORTS_URL.to_owned(),
-                |view| numbered_path(Kind::Short, view.page),
-            ),
-        )
-    };
-    let empty = match (filtered, partial, daily) {
-        (false, _, _) if next.is_some() => "此页没有公开内容，可继续浏览下一页。",
-        (false, _, _) => "本页没有已发布短记。",
-        (true, true, true) => "本页没有这一天的公开短记。",
-        (true, true, false) => "本页没有这个月的公开短记。",
-        (true, false, true) => "当天没有公开短记。",
-        (true, false, false) => "本月没有公开短记。",
-    };
-    let panel = rsx! {
-        aside { class: if filtered { "panel glass-surface reader-context calendar-panel glass-frosted" } else { "panel glass-surface reader-context calendar-panel shorts-calendar-preview glass-frosted" },
-            div { class: "panel-heading",
-                h2 { class: "calendar-title", OutlineIcon { icon: Glyph::Calendar } "短记日历" }
-                if filtered {
-                    a { class: "tap-link", href: format!("{SHORTS_URL}{query}"), "全部短记" }
-                } else {
-                    a { class: "tap-link", href: format!("{month_url}{query}"), "按月浏览" }
-                }
-            }
-            CalendarMonthNav {
-                month, first_month: NaiveDate::from_ymd_opt(1,1,1).unwrap(),
-                last_month: NaiveDate::from_ymd_opt(9999,12,1).unwrap(),
-                link_to_month: daily, query: query.clone()
-            }
-            CalendarGrid { month, selected: daily.then_some(date), dates: dates.clone(), query: query.clone() }
-            if partial {
-                p { class: "timeline-intro",
-                    if numbered.is_some() { "公开索引超出当前读取范围，日历可能不完整。" }
-                    else { "日历只标记本页的短记。其他页也可能有同月的短记。" }
-                }
-            }
-        }
-    };
-    let feed = rsx! {
-        section { class: "panel glass-surface shorts-stream glass-frosted",
-            header { class: "timeline-heading",
-                div { class: "panel-heading",
-                    h1 { "{heading}" }
-                    if !filtered {
-                        CalendarLauncher {
-                            month, first_month: NaiveDate::from_ymd_opt(1,1,1).unwrap(),
-                            last_month: NaiveDate::from_ymd_opt(9999,12,1).unwrap(),
-                            dates, query: query.clone(), partial
-                        }
-                    }
-                }
-                p { class: "timeline-intro", "按发布时间（北京时间）倒序排列 · 本页 {entries.len()} 条" }
-            }
-            if entries.is_empty() {
-                p { class: "empty-notes", "{empty}" }
-            } else { {short_timeline(&entries, site)} }
-            if let Some(view) = numbered { {view.pagination(Kind::Short)} }
-            else { {pager(&location,cursor.is_none(),next)} }
-        }
+        pagination(page, pages, location)
     };
     reader_document(
         view,
         &heading,
-        &location,
+        &route,
         rsx! {
-            if filtered {
-                div { class: "reader-columns context-first", {panel} {feed} }
-            } else {
-                div { class: "reader-columns", {feed} {panel} }
+            div { class: "reader-columns shorts-layout",
+                section { class: "panel glass-surface shorts-stream glass-frosted",
+                    header { class: "timeline-heading",
+                        div { class: "panel-heading",
+                            h1 { "{heading}" }
+                            span { class: "item-count",
+                                if partial { "已收录 {total} 条" } else { "共 {total} 条" }
+                            }
+                        }
+                        if author.is_some() || selection.is_some() {
+                            a { class: "tap-link", href: SHORTS_URL, "查看全部短记" }
+                        } else if (2..=24).contains(&names.len()) {
+                            nav { class: "short-filters byline", aria_label: "按短记作者筛选",
+                                "来自于"
+                                for name in names {
+                                    a { class: "tap-link author-chip", href: authors::list_url(Kind::Short, &authors::id(&name), 1), "{name}" }
+                                }
+                            }
+                        }
+                        if partial { p { class: "timeline-intro", "当前仅显示部分公开索引。" } }
+                    }
+                    if notes.is_empty() {
+                        p { class: "empty-notes", "这里还没有公开短记。" }
+                    } else { {short_timeline(&notes, site)} }
+                    {controls}
+                }
+                crate::shorts_ui::CalendarPanel { today, month, dates, base, query, partial }
             }
         },
         site,
     )
 }
 
-fn short_timeline(entries: &[PublishedEntry], site: &SiteSettings) -> Element {
+struct Note {
+    key: String,
+    dates: PublishedDates,
+    authors: Vec<String>,
+    html: String,
+}
+
+fn published_note(
+    studio: &Studio,
+    key: String,
+    snapshot: super::publications::Snapshot,
+) -> Result<Note> {
+    let dates = snapshot.dates(Kind::Short)?;
+    let body = media::reader_markdown(
+        studio,
+        Kind::Short,
+        &key,
+        &snapshot.fields.markdown,
+        &snapshot.images,
+    )
+    .map_err(|_| invalid_object())?;
+    let authors = snapshot
+        .fields
+        .byline()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok(Note {
+        key,
+        dates,
+        authors,
+        html: body.html,
+    })
+}
+
+async fn load_shorts(
+    studio: &Studio,
+    rows: &[PublishedEntry],
+    filter: Option<&str>,
+    site: &SiteSettings,
+) -> Result<Vec<Note>> {
+    // Never use the excerpt as Markdown. Verify each visible gate, revision and
+    // image grant, and fetch no more than a single page even on a calendar URL.
+    let mut snapshots = stream::iter(rows.iter().take(SHORT_PAGE_SIZE))
+        .map(|entry| studio.data.published(Kind::Short, &entry.id))
+        .buffered(SHORT_PAGE_SIZE);
+    let mut notes = Vec::new();
+    while let Some(found) = snapshots.try_next().await? {
+        if let Some((key, snapshot)) = found {
+            if let Some(name) = filter
+                && !site.byline(snapshot.fields.byline()).contains(&name)
+            {
+                continue;
+            }
+            notes.push(published_note(studio, key, snapshot)?);
+        }
+    }
+    Ok(notes)
+}
+
+fn short_timeline(notes: &[Note], site: &SiteSettings) -> Element {
     rsx! {
         div { class: "note-feed",
-            for group in entries.chunk_by(|a,b| publication_day(a)==publication_day(b)) {
-                section { class: "note-group",
-                    if let Some(date) = publication_day(&group[0]) {
-                        {crate::shorts_ui::note_day(date)}
-                    } else { h2 { class: "note-day", "发布时间未知" } }
-                    for entry in group {
-                        article { class: "note-card", id: "note-{entry.key}",
-                            span { id: "note:{entry.key}", aria_hidden: "true" }
-                            header { class: "note-header",
-                                div { class: "byline",
-                                    if let Some(at) = ui::beijing_time(entry.dates.at) {
-                                        time { datetime: at.to_rfc3339(), {at.format("%H:%M").to_string()} }
-                                    }
-                                }
-                                {authors::links(Kind::Short, &entry.key, listed_authors(entry, site))}
-                                h3 { class: "note-title",
-                                    a { class: "tap-link", href: detail_path(Kind::Short,&entry.key), "{entry.title}" }
-                                }
-                            }
-                            if !entry.summary.is_empty() { p { class: "prose", "{entry.summary}" } }
-                        }
-                    }
+            for group in notes.chunk_by(|a,b| note_date(a) == note_date(b)) {
+                div { class: "note-group", id: "shorts-day-{note_date(&group[0])}",
+                    for note in group { {short_card(note, site)} }
                 }
             }
+        }
+    }
+}
+
+fn note_date(note: &Note) -> NaiveDate {
+    ui::beijing_time(note.dates.at)
+        .expect("validated publication time")
+        .date_naive()
+}
+
+fn short_card(note: &Note, site: &SiteSettings) -> Element {
+    let names = site.byline(note.authors.iter().map(String::as_str).collect());
+    rsx! {
+        article { class: "note-card", id: "note-{note.key}",
+            span { id: "note:{note.key}", aria_hidden: "true" }
+            header { class: "note-header byline",
+                {authors::links(Kind::Short, &note.key, names)}
+                if let Some(at) = ui::beijing_time(note.dates.at) {
+                    time { datetime: at.to_rfc3339(), title: "北京时间", {at.format("%Y-%m-%d %H:%M").to_string()} }
+                }
+            }
+            div { class: "prose markdown-body note-body", dangerous_inner_html: note.html.as_str() }
         }
     }
 }
@@ -1218,6 +1313,32 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
     let Some((canonical, snapshot)) = published else {
         return reading_problem(404, "此内容当前不可见。");
     };
+    if kind == Kind::Short {
+        // An internal publication ID is only a key for media and avatar grants.
+        if valid_id(&canonical) {
+            return permanent_redirect(crate::notes::SHORTS_URL);
+        }
+        // Previously shared slugs and aliases remain readable, without
+        // minting a new permalink or requiring the shell to follow redirects.
+        let note = published_note(studio, canonical, snapshot)?;
+        return reading(
+            "短记",
+            crate::notes::SHORTS_URL,
+            rsx! {
+                div { class: "reader-columns",
+                    section { class: "panel glass-surface shorts-stream glass-frosted",
+                        header { class: "panel-heading",
+                            h1 { "短记" }
+                            a { class: "tap-link", href: crate::notes::SHORTS_URL, "查看全部短记" }
+                        }
+                        {short_timeline(&[note], &site)}
+                    }
+                    crate::ui::SiteContext { about_link: true }
+                }
+            },
+            &site,
+        );
+    }
     if id != canonical && !valid_id(id) {
         return permanent_redirect(&detail_path(kind, &canonical));
     }
@@ -1235,10 +1356,7 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
     let path = detail_path(kind, &canonical);
     let preview = crate::ui::SharePreview {
         url: format!("{}{path}", studio.origin),
-        summary: match kind {
-            Kind::Article => snapshot.fields.summary.clone(),
-            Kind::Short => super::publications::short_excerpt(&snapshot.fields.markdown),
-        },
+        summary: snapshot.fields.summary.clone(),
     };
     let detail = |page| {
         Response::from_html(ui::reading(
@@ -1250,59 +1368,24 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
             &site,
         ))
     };
-    if kind == Kind::Article {
-        let article = crate::ui::article_reading(
-            title,
-            &snapshot.fields.summary,
-            rsx! {
-                {authors::links(kind, &canonical, authors.iter().copied())}
-                {article_byline(dates)}
-            },
-            &rendered,
-            list_path(kind),
-            "返回文章列表",
-        );
-        let layout = crate::ui::article_layout(
-            article,
-            &rendered.headings,
-            &authors.join("、"),
-            public_time(dates),
-        );
-        return detail(layout);
-    }
-    detail(rsx! {
-        a { class: "tap-link read-back", href: list_path(kind),
-            span { aria_hidden: "true", "← " }
-            "返回{kind.label()}列表"
-        }
-        article { class: "panel glass-surface article-reading glass-reading",
-            header { class: "article-headline",
-                h1 { "{title}" }
-                if !snapshot.fields.summary.is_empty() {
-                    p { class: "studio-preview-summary", "{snapshot.fields.summary}" }
-                }
-                div { class: "note-header byline",
-                    {authors::links(kind, &canonical, authors.iter().copied())}
-                    span {
-                        "发布时间 "
-                        {public_time(dates)}
-                        "（北京时间）"
-                    }
-                }
-            }
-            if rendered.html.trim().is_empty() {
-                p { class: "studio-muted", "正文为空。" }
-            } else {
-                div { class: "prose markdown-body article-prose", dangerous_inner_html: rendered.html }
-            }
-            footer { class: "article-footer",
-                a { class: "tap-link reader-button", href: list_path(kind),
-                    span { aria_hidden: "true", "←" }
-                    "返回{kind.label()}列表"
-                }
-            }
-        }
-    })
+    let article = crate::ui::article_reading(
+        title,
+        &snapshot.fields.summary,
+        rsx! {
+            {authors::links(kind, &canonical, authors.iter().copied())}
+            {article_byline(dates)}
+        },
+        &rendered,
+        list_path(kind),
+        "返回文章列表",
+    );
+    let layout = crate::ui::article_layout(
+        article,
+        &rendered.headings,
+        &authors.join("、"),
+        public_time(dates),
+    );
+    detail(layout)
 }
 
 fn reading(title: &str, route: &str, page: Element, site: &SiteSettings) -> Result<Response> {

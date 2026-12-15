@@ -39,8 +39,8 @@ impl Kind {
     }
 
     pub(super) fn display_title(self, title: &str) -> &str {
-        if self == Self::Short && title.trim().is_empty() {
-            "无标题短记"
+        if self == Self::Short {
+            self.label()
         } else {
             title
         }
@@ -104,16 +104,13 @@ impl PublicationFilter {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct ArticleFilter<'a> {
+pub(super) struct DraftFilter<'a> {
     pub(super) keyword: &'a str,
     pub(super) publication: PublicationFilter,
 }
 
-impl<'a> ArticleFilter<'a> {
-    pub(super) fn new(kind: Kind, keyword: &'a str, publication: &str) -> Self {
-        if kind == Kind::Short {
-            return Self::default();
-        }
+impl<'a> DraftFilter<'a> {
+    pub(super) fn new(keyword: &'a str, publication: &str) -> Self {
         Self {
             keyword: keyword.trim(),
             publication: match publication {
@@ -222,6 +219,16 @@ impl Fields {
         Ok(())
     }
 
+    // Old snapshots may contain a title without a body. They must still
+    // deserialize and remain withdrawable, but don't create blank notes.
+    pub(super) fn validate_write(&self, kind: Kind) -> Result<(), &'static str> {
+        self.validate(kind)?;
+        if kind == Kind::Short && self.markdown.trim().is_empty() {
+            return Err("请写下短记内容或插入图片。");
+        }
+        Ok(())
+    }
+
     pub(super) fn display_title(&self, kind: Kind) -> &str {
         kind.display_title(&self.title)
     }
@@ -238,6 +245,7 @@ pub(super) struct Draft {
 pub(super) struct DraftListRow {
     pub(super) draft: Draft,
     pub(super) publication: PublicationStatus,
+    pub(super) publish_generation: Option<u64>,
 }
 
 pub(super) enum PublicationStatus {
@@ -251,11 +259,9 @@ pub(super) enum PublicationStatus {
 }
 
 impl PublicationStatus {
-    pub(super) fn badge(&self, kind: Kind) -> (&'static str, &'static str) {
+    pub(super) fn badge(&self) -> (&'static str, &'static str) {
         match self {
             Self::Draft => ("draft", "草稿"),
-            #[cfg(target_arch = "wasm32")]
-            Self::Published if kind == Kind::Short => ("published", "已发布 · 原稿保留"),
             #[cfg(target_arch = "wasm32")]
             Self::Published => ("published", "已发布"),
             #[cfg(target_arch = "wasm32")]
@@ -299,7 +305,6 @@ impl ListContext {
             || keyword.contains('\u{fffd}')
             || keyword.chars().any(char::is_control)
             || !matches!(status, "all" | "draft" | "published")
-            || (kind == Kind::Short && (params.q.is_some() || params.filter.is_some()))
         {
             return context;
         }

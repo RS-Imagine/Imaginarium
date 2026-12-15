@@ -24,7 +24,7 @@ use super::{
     dates::Dates,
     live_assets,
     model::{
-        ArticleFilter, Draft, DraftListRow, Fields, Kind, ListContext, PublicationFilter,
+        Draft, DraftFilter, DraftListRow, Fields, Kind, ListContext, PublicationFilter,
         PublicationStatus, matches_article_keyword, valid_id,
     },
     owner_login::{OwnerLogin, hex, session_hash},
@@ -287,13 +287,17 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     match (parts.next(), parts.next(), parts.next(), read) {
         (None, None, None, true) => list(studio, &grant, context, url).await,
         (Some("new"), None, None, true) => {
+            let mut fields = Fields::default();
+            if kind == Kind::Short {
+                fields.dates.date = ui::beijing_minute(now_millis() as i64);
+            }
             editor(
                 studio,
                 &grant,
                 context,
                 &format!("{:016x}{}", u64::MAX - now_millis(), random_hex::<8>()?),
                 None,
-                &Fields::default(),
+                &fields,
                 SaveState::New,
             )
             .await
@@ -319,6 +323,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
                 SaveState::Saved {
                     at: draft.updated_at,
                     just_saved,
+                    warning: None,
                 },
             )
             .await
@@ -340,7 +345,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
         (Some(id), Some("publication"), None, true) => {
             publishing::manage(studio, &grant, &context, id, None).await
         }
-        (Some(id), Some("legacy-link"), None, false) => {
+        (Some(id), Some("legacy-link"), None, false) if kind == Kind::Article => {
             aliases::save(request, studio, &grant, &context, id, &token_hash).await
         }
         (Some(id), Some("publication"), None, false) => {
@@ -370,8 +375,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
     }) {
         return problem(400, "关键词无效，请输入一行较短的文字。");
     }
-    let filter = ArticleFilter::new(
-        kind,
+    let filter = DraftFilter::new(
         keyword.as_deref().unwrap_or_default(),
         parameter("filter").as_deref().unwrap_or_default(),
     );
@@ -409,7 +413,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
         }
     }
     let total = (first && next.is_none()).then_some(inspected);
-    let listing = ui::draft_list(context, &rows, total, filter);
+    let listing = ui::draft_list(context, &rows, total, filter, &grant.csrf);
     let location = kind.list_url();
     let mut destination = url.clone();
     destination.set_query(None);
@@ -465,6 +469,73 @@ async fn private_list_row(
         Err(_) if filter == PublicationFilter::All && needle.is_empty() => None,
         Err(error) => return Err(error),
     };
+    if kind == Kind::Short {
+        let query = super::search_text::Query::new(needle);
+        // New cards are self-contained. Read the full note for older records
+        // and when the match may be past the cached opening of the body.
+        let matches = |draft: &Draft| {
+            query.as_ref().is_none_or(|q| {
+                q.matches(&draft.fields.summary)
+                    || draft
+                        .fields
+                        .byline()
+                        .into_iter()
+                        .any(|name| q.matches(name))
+                    || draft
+                        .fields
+                        .dates
+                        .date
+                        .as_deref()
+                        .is_some_and(|date| q.matches(date))
+            })
+        };
+        let original = state
+            .as_ref()
+            .and_then(|s| s.original.as_ref())
+            .and_then(|date| ui::beijing_minute(date.first_at));
+        draft.fields.dates.date = draft.fields.dates.date.or_else(|| original.clone());
+        if draft.revision == 0 || !matches(&draft) {
+            let Some(full) = studio.data.get(kind, &draft.id).await? else {
+                return Ok(None);
+            };
+            draft = full;
+            draft.fields.dates.date = draft.fields.dates.date.or(original);
+            draft.fields.summary = publications::short_excerpt(&draft.fields.markdown);
+            if let Some(query) = &query
+                && !matches(&draft)
+            {
+                let Some(snippet) =
+                    super::search_text::SearchText::from_public_markdown(&draft.fields.markdown)
+                        .snippet(query)
+                else {
+                    return Ok(None);
+                };
+                draft.fields.summary = snippet;
+            }
+        }
+        let publication = match &state {
+            None => PublicationStatus::Unknown,
+            Some(s) => match &s.visible {
+                None => PublicationStatus::Draft,
+                Some(live) if live.revision == draft.revision => PublicationStatus::Published,
+                Some(live) if live.revision < draft.revision => PublicationStatus::Changed,
+                _ => PublicationStatus::Unknown,
+            },
+        };
+        let publish_generation = state
+            .filter(|_| {
+                matches!(
+                    publication,
+                    PublicationStatus::Draft | PublicationStatus::Changed
+                )
+            })
+            .map(|s| s.generation);
+        return Ok(Some(DraftListRow {
+            draft,
+            publication,
+            publish_generation,
+        }));
+    }
     let slug = state
         .as_ref()
         .and_then(|state| state.slug.as_deref())
@@ -509,7 +580,11 @@ async fn private_list_row(
     {
         return Ok(None);
     }
-    Ok(Some(DraftListRow { draft, publication }))
+    Ok(Some(DraftListRow {
+        draft,
+        publication,
+        publish_generation: None,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -579,7 +654,10 @@ struct DraftForm {
     updated: Option<String>,
     draft_id: Option<String>,
     revision: Option<u64>,
+    #[serde(default)]
     title: String,
+    // Only the explicit short-note publish button submits a generation.
+    publish: Option<u64>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -613,6 +691,9 @@ async fn save(
         }
         _ => return problem(400, "草稿版本缺失，请重新打开编辑页。"),
     };
+    if form.publish.is_some() && kind != Kind::Short {
+        return invalid_form();
+    }
     let prior = match revision {
         Some(expected) => studio
             .data
@@ -638,7 +719,12 @@ async fn save(
     }
     let mut fields = Fields {
         dates,
-        title: form.title,
+        title: if kind == Kind::Article {
+            form.title
+        } else {
+            // Existing native notes may have a title. Keep it for backup only.
+            prior.map(|p| p.title).unwrap_or_default()
+        },
         summary: form.summary,
         authors: legacy_byline,
         author_names,
@@ -652,26 +738,81 @@ async fn save(
         fields.dates.date = prior.date;
         Err("首次发布后不能改动原发布日期或时间。")
     } else {
-        fields.validate(kind)
+        fields.validate_write(kind)
     };
-    if let Err(message) = validation {
-        return editor(
-            studio,
-            grant,
-            context,
-            id,
-            revision,
-            &fields,
-            SaveState::Error(StatusCode::UNPROCESSABLE_ENTITY, message),
-        )
-        .await;
-    }
+    let pending = match (validation, form.publish) {
+        (Err(message), _) => Err(message),
+        (Ok(()), Some(generation)) => media::validate_public_images(studio, &fields.markdown)
+            .await?
+            .map(|images| Some((generation, images))),
+        (Ok(()), None) => Ok(None),
+    };
+    let pending = match pending {
+        Ok(pending) => pending,
+        Err(message) => {
+            return editor(
+                studio,
+                grant,
+                context,
+                id,
+                revision,
+                &fields,
+                SaveState::Error(StatusCode::UNPROCESSABLE_ENTITY, message),
+            )
+            .await;
+        }
+    };
     match studio
         .data
         .save(kind, id, revision, &fields, token_hash)
         .await
     {
-        Ok(Save::Saved(next)) => redirect(&context.saved_url(id, next)),
+        Ok(Save::Saved(next)) => {
+            if let Some((generation, images)) = pending {
+                use publications::Transition;
+                let at = now_millis() as i64;
+                let draft = Draft {
+                    id: id.to_owned(),
+                    revision: next,
+                    updated_at: at,
+                    fields: fields.clone(),
+                };
+                let result = studio
+                    .data
+                    .change_publication(
+                        kind,
+                        id,
+                        generation,
+                        Some((draft, images)),
+                        None,
+                        token_hash,
+                    )
+                    .await;
+                let message = match result {
+                    Ok(Transition::Committed) => return redirect(&context.saved_url(id, next)),
+                    Ok(Transition::Revoked) => return unauthorized(false),
+                    Ok(_) => "草稿已保存，但发布状态有变化。请核对后重新发布。",
+                    Err(_) => "草稿已保存，暂时无法确认发布结果。请到短记列表核对。",
+                };
+                // Saving and releasing are separate conditional writes. Return
+                // the committed revision even if publication did not succeed.
+                return editor(
+                    studio,
+                    grant,
+                    context,
+                    id,
+                    Some(next),
+                    &fields,
+                    SaveState::Saved {
+                        at,
+                        just_saved: true,
+                        warning: Some(message),
+                    },
+                )
+                .await;
+            }
+            redirect(&context.saved_url(id, next))
+        }
         Ok(Save::Revoked) => unauthorized(false),
         Ok(Save::Missing) => missing(),
         Ok(Save::Conflict) => {
@@ -909,15 +1050,23 @@ async fn editor(
     };
     // Optional reads are independent. Failed lookups must neither lose the
     // submitted text nor unlock an already published date.
-    let (drafts, date_locked, reading_font) = futures_util::join!(
-        studio.data.list(kind, None),
+    let (drafts, publication, reading_font) = futures_util::join!(
         async {
-            revision.is_some()
-                && studio
-                    .data
-                    .publication(kind, id)
-                    .await
-                    .map_or(true, |state| state.generation != 0)
+            if kind != Kind::Article {
+                return None;
+            }
+            studio
+                .data
+                .list(kind, None)
+                .await
+                .ok()
+                .map(|(drafts, _)| drafts)
+        },
+        async {
+            match revision {
+                Some(_) => studio.data.publication(kind, id).await.ok(),
+                None => Some(publications::Publication::default()),
+            }
         },
         async {
             if live_assets::AVAILABLE {
@@ -927,7 +1076,6 @@ async fn editor(
             }
         }
     );
-    let drafts = drafts.ok().map(|(drafts, _)| drafts);
     let page = ui::editor(
         context,
         id,
@@ -937,7 +1085,8 @@ async fn editor(
         &grant.csrf,
         ui::EditorResources {
             drafts: drafts.as_deref(),
-            date_locked,
+            generation: publication.as_ref().map(|s| s.generation),
+            live_revision: publication.and_then(|s| s.visible.map(|v| v.revision)),
             reading_font,
         },
     );

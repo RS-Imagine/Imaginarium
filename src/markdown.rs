@@ -44,10 +44,18 @@ pub(crate) fn render_public(
 #[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
 pub(crate) fn render_public_media(
     source: &str,
+    heading_prefix: &str,
     private_link: &dyn Fn(&str) -> bool,
     image_url: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Result<Markdown, &'static str> {
-    render_markdown(source, "", Some(private_link), true, false, Some(image_url))
+    render_markdown(
+        source,
+        heading_prefix,
+        Some(private_link),
+        true,
+        false,
+        Some(image_url),
+    )
 }
 
 fn render_markdown(
@@ -128,15 +136,32 @@ fn render_markdown(
                     Event::End(TagEnd::CodeBlock),
                 ]);
             }
-            Event::Start(Tag::Link { ref dest_url, .. }) => {
-                let private = publication.is_some_and(|private_link| private_link(dest_url));
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let private = publication.is_some_and(|private_link| private_link(&dest_url));
                 if private {
                     return Err("正文包含私有 Studio 链接，请移除后再发布。");
                 }
-                let keep = linkify && safe_link(dest_url);
+                let keep = linkify && safe_link(&dest_url);
                 links.push(keep);
                 if keep {
-                    output.push(event);
+                    // A note lives alongside other Markdown documents on one page.
+                    let dest_url = match dest_url.strip_prefix('#') {
+                        Some(anchor) if !heading_prefix.is_empty() && publication.is_some() => {
+                            format!("#{heading_prefix}{anchor}").into()
+                        }
+                        _ => dest_url,
+                    };
+                    output.push(Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }));
                 }
             }
             Event::End(TagEnd::Link) => {

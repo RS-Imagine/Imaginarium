@@ -209,7 +209,7 @@ pub(super) async fn validate_public_images(
     let base = Url::parse(&studio.origin)?;
     let mut ids = BTreeSet::new();
     if let Err(message) =
-        markdown::render_public_media(source, &|link| private_link(&base, link), &mut |path| {
+        markdown::render_public_media(source, "", &|link| private_link(&base, link), &mut |path| {
             let file = private_media(path)?;
             ids.insert(file.snapshot_key());
             (ids.len() <= MAX_IMAGES_PER_PUBLICATION).then(|| "/media.png".to_owned())
@@ -240,14 +240,23 @@ pub(super) fn reader_markdown(
 ) -> std::result::Result<Markdown, &'static str> {
     let origin = Url::parse(&studio.origin).expect("validated origin");
     let path = routes::detail_path(kind, slug);
-    markdown::render_public_media(source, &|link| private_link(&origin, link), &mut |source| {
-        let file = private_media(source)?;
-        let reference = file.snapshot_key();
-        visible_images
-            .iter()
-            .any(|allowed| allowed == &reference)
-            .then(|| format!("{path}media/{}", file.filename()))
-    })
+    let prefix = match kind {
+        Kind::Article => String::new(),
+        Kind::Short => format!("short-{}-{slug}-", slug.len()),
+    };
+    markdown::render_public_media(
+        source,
+        &prefix,
+        &|link| private_link(&origin, link),
+        &mut |source| {
+            let file = private_media(source)?;
+            let reference = file.snapshot_key();
+            visible_images
+                .iter()
+                .any(|allowed| allowed == &reference)
+                .then(|| format!("{path}media/{}", file.filename()))
+        },
+    )
 }
 
 pub(super) async fn published_download(

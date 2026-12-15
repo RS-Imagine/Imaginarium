@@ -202,7 +202,10 @@ impl Repository {
             let mut metadata = object.custom_metadata()?;
             drafts.push(Draft {
                 id: id.to_owned(),
-                revision: 0,
+                revision: metadata
+                    .remove("revision")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_default(),
                 updated_at: metadata
                     .get("updated")
                     .and_then(|value| value.parse().ok())
@@ -210,6 +213,14 @@ impl Repository {
                 fields: Fields {
                     title: metadata.remove("title").unwrap_or_default(),
                     summary: metadata.remove("summary").unwrap_or_default(),
+                    dates: Dates {
+                        date: metadata.remove("date"),
+                        updated: None,
+                    },
+                    author_names: metadata
+                        .remove("authors")
+                        .map(|v| serde_json::from_str(&v).map_err(|_| invalid_object()))
+                        .transpose()?,
                     ..Fields::default()
                 },
             });
@@ -299,7 +310,29 @@ impl Repository {
         if encoded.len() as u64 > RECORD_LIMIT {
             return Err(invalid_object());
         }
-        let summary: String = fields.summary.chars().take(144).collect();
+        let mut metadata = std::collections::HashMap::from([(
+            "updated".to_owned(),
+            header.updated_at.to_string(),
+        )]);
+        if kind == Kind::Short {
+            // The list can render a card and submit its exact revision without
+            // fetching the body. Older headers have no revision in metadata.
+            metadata.insert("revision".into(), header.revision.to_string());
+            metadata.insert(
+                "summary".into(),
+                super::publications::short_excerpt(&fields.markdown),
+            );
+            metadata.insert(
+                "authors".into(),
+                serde_json::to_string(&fields.byline()).map_err(|_| invalid_object())?,
+            );
+            if let Some(date) = &fields.dates.date {
+                metadata.insert("date".into(), date.clone());
+            }
+        } else {
+            metadata.insert("title".into(), fields.title.clone());
+            metadata.insert("summary".into(), fields.summary.chars().take(144).collect());
+        }
         if self
             .0
             .put(&content, fields.markdown.as_bytes().to_vec())
@@ -319,11 +352,7 @@ impl Repository {
         if self
             .0
             .put(&key, encoded)
-            .custom_metadata([
-                ("title".to_owned(), fields.title.clone()),
-                ("summary".to_owned(), summary),
-                ("updated".to_owned(), header.updated_at.to_string()),
-            ])
+            .custom_metadata(metadata)
             .only_if(condition)
             .execute()
             .await?
@@ -358,7 +387,12 @@ impl Repository {
         }
     }
 
-    async fn markdown(&self, kind: Kind, id: &str, header: &DraftHeader) -> Result<Option<String>> {
+    pub(super) async fn markdown(
+        &self,
+        kind: Kind,
+        id: &str,
+        header: &DraftHeader,
+    ) -> Result<Option<String>> {
         let Some(object) = self
             .0
             .get(body_key(kind, id, &header.body_id)?)

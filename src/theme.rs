@@ -260,30 +260,10 @@ pub fn stylesheet() -> String {
             ("margin-block-start", ".5rem"),
         ],
     );
-    rule(
-        &mut css,
-        ".context-first > .reader-context",
-        &[("grid-area", "1 / 2")],
-    );
-    rule(
-        &mut css,
-        ".context-first > .shorts-stream",
-        &[("grid-area", "1 / 1")],
-    );
-    rule(
-        &mut css,
-        ".shorts-calendar-preview",
-        &[("display", "block")],
-    );
-    rule(
-        &mut css,
-        ".narrow-calendar, .compact-contents",
-        &[("display", "none")],
-    );
+    rule(&mut css, ".compact-contents", &[("display", "none")]);
     rule(&mut css, ".article-reading", &[("padding", "30px")]);
     rule(&mut css, ".outline-jump", &[("display", "inline-flex")]);
     rule(&mut css, ".article-context", &[("display", "grid")]);
-    rule(&mut css, ".calendar-day", &[("min-block-size", "0")]);
     css.push_str("}\n");
 
     writeln!(
@@ -334,11 +314,6 @@ pub fn stylesheet() -> String {
             ("max-block-size", "35dvh"),
             ("overflow-y", "auto"),
         ],
-    );
-    rule(
-        &mut css,
-        ".shorts-calendar-preview",
-        &[("position", "sticky"), ("inset-block-start", "24px")],
     );
     css.push_str("}\n");
 
@@ -493,15 +468,12 @@ fn reader_feedback(css: &mut String) {
     css.push_str("}\n");
 }
 
-// Keep feedback on real links. Note text, dates and any independent links
-// stay outside the title target. Borrow horizontal room from the panel inset.
+// Borrow horizontal room from the panel inset for article link feedback.
 fn reading_link_surfaces(css: &mut String) {
     let article = ".shorts-stream > .article-list > li > a.article-link";
-    let short = ".shorts-stream .note-group .note-title > a.tap-link";
-    let links = format!(":is({article}, {short})");
     rule(
         css,
-        &links,
+        article,
         &[
             ("margin-inline", "-8px"),
             ("padding-inline", "8px"),
@@ -532,34 +504,33 @@ fn reading_link_surfaces(css: &mut String) {
             ("border-radius", "18px"),
         ],
     );
-    rule(css, short, &[("max-inline-size", "calc(100% + 16px)")]);
     css.push_str("@media (hover: hover) and (pointer: fine) {\n");
     rule(
         css,
-        &format!("{links}:hover"),
+        &format!("{article}:hover"),
         &[("background-color", "var(--wash)")],
     );
     css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     rule(
         css,
-        &links,
+        article,
         &[("transition", "background-color 180ms ease-out")],
     );
     rule(
         css,
-        &format!("{links}:is(:active, [data-press])"),
+        &format!("{article}:is(:active, [data-press])"),
         &[("transition-duration", "40ms")],
     );
     css.push_str("}\n}\n");
     // Keep the existing global 3px outline and never animate the focus cue.
     rule(
         css,
-        &format!("{links}:focus-visible"),
+        &format!("{article}:focus-visible"),
         &[("background-color", "var(--wash)"), ("transition", "none")],
     );
     rule(
         css,
-        &format!("{links}:is(:active, [data-press])"),
+        &format!("{article}:is(:active, [data-press])"),
         &[("background-color", "var(--selected)")],
     );
     css.push_str("@media (hover: none), (pointer: coarse) {\n");
@@ -1281,29 +1252,6 @@ fn page_styles(css: &mut String) {
     rule(css, ".short-preview:last-child", &[("padding-bottom", "0")]);
     rule(
         css,
-        ".short-preview-link",
-        &[
-            ("display", "grid"),
-            ("align-content", "center"),
-            ("gap", "4px"),
-            ("line-height", "1.7"),
-            ("margin-top", "4px"),
-            ("color", "var(--ink)"),
-            ("text-decoration", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".short-preview-link:hover",
-        &[("text-decoration", "underline")],
-    );
-    rule(
-        css,
-        ".short-preview-link strong",
-        &[("font-size", ".875rem")],
-    );
-    rule(
-        css,
         ".context-link",
         &[
             ("gap", ".6rem"),
@@ -1928,527 +1876,151 @@ fn markdown_styles(css: &mut String) {
     );
 }
 
-// A nonmodal calendar keeps the dock usable. Reserve the extra label line
-// already accounted for by the shell and leave overflow inside the sheet.
-fn mobile_calendar(css: &mut String) {
-    writeln!(css, "@media (width < {}rem) {{", SHELL.tablet_min_rem).unwrap();
-    rule(css, ".calendar-fallback", &[("display", "none")]);
-    rule(css, ".calendar-trigger", &[("display", "inline-flex")]);
-    let drawer = ".calendar-drawer";
-    let open = ".calendar-drawer:popover-open";
-    rule(
-        css,
-        drawer,
-        &[
-            (
-                "--sheet-side",
-                "max(12px, env(safe-area-inset-left), env(safe-area-inset-right))",
-            ),
-            ("--sheet-bottom", "calc(var(--dock-space) - 6px)"),
-            ("inset", "auto 0 var(--sheet-bottom)"),
-            (
-                "inline-size",
-                "min(30rem, calc(100% - 2 * var(--sheet-side)))",
-            ),
-            (
-                "max-block-size",
-                "min(85dvh, 36rem, calc(100dvh - var(--sheet-bottom) - env(safe-area-inset-top) - 10px))",
-            ),
-            ("border-radius", "24px"),
-            ("box-shadow", "var(--dock-shadow)"),
-        ],
-    );
-    rule(
-        css,
-        ".calendar-panel.calendar-drawer",
-        &[("padding", "10px 12px 14px")],
-    );
-    rule(
-        css,
-        ".calendar-drawer .calendar-title",
-        &[("font-size", "1rem")],
-    );
-    rule(
-        css,
-        ".calendar-drawer .calendar-nav",
-        &[
-            ("background", "var(--wash)"),
-            ("border-radius", "14px"),
-            ("margin-top", "6px"),
-        ],
-    );
-    rule(
-        css,
-        ".calendar-drawer .timeline-intro",
-        &[("font-size", ".75rem"), ("line-height", "1.5")],
-    );
-    rule(
-        css,
-        ".calendar-drawer::backdrop",
-        &[("background", "rgb(0 0 0 / .25)")],
-    );
-    // Both discrete transitions are needed to keep the native top layer
-    // through exit. Without them, use the browser's instant open and close.
-    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
-    css.push_str("@supports (overlay: auto) and (transition-behavior: allow-discrete) {\n");
-    let closed = [("opacity", "0"), ("transform", "translateY(16px)")];
-    rule(css, drawer, &closed);
-    rule(
-        css,
-        drawer,
-        &[
-            (
-                "transition-property",
-                "opacity, transform, display, overlay",
-            ),
-            ("transition-duration", "180ms"),
-            ("transition-timing-function", "ease-in"),
-            ("transition-behavior", "allow-discrete"),
-            ("pointer-events", "none"),
-        ],
-    );
-    rule(
-        css,
-        open,
-        &[
-            ("opacity", "1"),
-            ("transform", "translateY(0)"),
-            ("transition-duration", "240ms"),
-            ("transition-timing-function", "ease-out"),
-            ("pointer-events", "auto"),
-        ],
-    );
-    css.push_str("@starting-style {\n");
-    rule(css, open, &closed);
-    css.push_str("}\n}\n}\n}\n");
+fn note_styles(css: &mut String) {
+    css.push_str(
+        r#"
+.timeline-intro { margin-top: 10px; color: var(--muted); font-size: .8125rem; }
+.empty-notes { padding: 14px; border-radius: 12px; background: var(--wash); color: var(--muted); }
+.short-filters { padding-block: 8px; gap: 6px; }
+.short-filters .author-chip { text-decoration: none; min-block-size: 32px; }
+.note-card { padding-block: 16px 20px; scroll-margin-top: 20px; }
+.note-group + .note-group, .note-card + .note-card { border-top: 1px solid var(--line); }
+.note-group { scroll-margin-block-start: 22px; }
+.note-header { justify-content: space-between; gap: 0 10px; margin-bottom: 8px; }
+.note-header .author-chip {
+  gap: 8px; border: 0; padding: 0; text-decoration: none;
+  font-size: .875rem; font-weight: 600; color: var(--ink);
+}
+.note-header .author-chip:hover { color: var(--accent); text-decoration: underline; }
+.note-header .published-author-avatar { width: 28px; height: 28px; border-radius: 50%; flex: none; }
+.note-header .published-authors, .note-header .author-chip { min-width: 0; max-width: 100%; }
+.note-title { margin-top: 2px; font-family: var(--reading-override, var(--display-face)); font-size: 1.125rem; }
+.note-card .prose { font-size: 1rem; }
+.note-body {
+  font-family: var(--reading-override, var(--display-face));
+  line-height: 1.85; overflow-wrap: anywhere;
+}
+.note-body > :first-child { margin-block-start: 0; }
+.note-body > :last-child { margin-block-end: 0; }
+.note-body > * + * { margin-block-start: .85em; }
+.note-body :is(h2,h3,h4,h5,h6) { font-size: 1.1em; }
+.note-body table { display: block; overflow-x: auto; }
+.note-body p { text-align: justify; text-justify: inter-ideograph; text-align-last: start; }
+.short-preview .note-card { padding-block: 0; }
+.short-preview .note-body { font-size: .9375rem; }
+.note-card:target, .note-group:target > .note-card:first-child { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes short-locate {
+    0%,55% {
+      background: color-mix(in srgb, var(--accent) 10%, transparent);
+      box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 10%, transparent);
+    }
+    to { background: transparent; box-shadow: none; }
+  }
+  .note-group:focus > .note-card:first-child { animation: short-locate 1.5s ease-out; border-radius: 12px; }
+  html:has(.note-group:focus) { scroll-behavior: smooth; }
 }
 
-fn note_styles(css: &mut String) {
-    rule(css, ".shorts-calendar-preview", &[("display", "none")]);
-    rule(
-        css,
-        ".calendar-trigger, .calendar-drawer",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        ".timeline-actions",
-        &[
-            ("display", "flex"),
-            ("align-items", "center"),
-            ("gap", "10px"),
-        ],
-    );
-    rule(
-        css,
-        ".timeline-intro",
-        &[
-            ("margin-top", "10px"),
-            ("color", "var(--muted)"),
-            ("font-size", ".8125rem"),
-        ],
-    );
-    rule(
-        css,
-        ".narrow-calendar",
-        &[
-            ("justify-content", "center"),
-            ("inline-size", &format!("{TAP_TARGET_PX}px")),
-            ("flex", "none"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "50%"),
-            ("background", "var(--surface)"),
-            ("color", "var(--accent)"),
-            ("padding", "0"),
-            ("cursor", "pointer"),
-            ("text-decoration", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".narrow-calendar:is(:hover, :focus-visible)",
-        &[("background", "var(--wash)")],
-    );
-    rule(
-        css,
-        ".narrow-calendar:is(:active, [data-press])",
-        &[("background", "var(--selected)")],
-    );
-    rule(
-        css,
-        ".narrow-calendar .ui-icon",
-        &[("width", "20px"), ("height", "20px")],
-    );
-    writeln!(css, "@media (width < {}rem) {{", SHELL.tablet_min_rem).unwrap();
-    rule(
-        css,
-        ".narrow-calendar",
-        &[
-            ("position", "fixed"),
-            (
-                "inset-inline-end",
-                "max(var(--dock-edge), env(safe-area-inset-right))",
-            ),
-            ("inset-block-end", "calc(var(--dock-space) - 6px)"),
-            ("box-shadow", "var(--dock-shadow)"),
-            ("z-index", "4"),
-        ],
-    );
-    rule(
-        css,
-        "html:has(.narrow-calendar)",
-        &[
-            ("--shorts-dock-clearance", "calc(var(--dock-space) + 52px)"),
-            ("scroll-padding-block-end", "var(--shorts-dock-clearance)"),
-        ],
-    );
-    rule(
-        css,
-        "body:has(.narrow-calendar) .masthead::after",
-        &[
-            ("height", "var(--shorts-dock-clearance)"),
-            (
-                "background",
-                "linear-gradient(to bottom, transparent, var(--paper) 12px)",
-            ),
-        ],
-    );
-    rule(
-        css,
-        "main.frame:has(.narrow-calendar)",
-        &[("padding-bottom", "var(--shorts-dock-clearance)")],
-    );
-    css.push_str("}\n");
-
-    writeln!(css, "@media (width < {}rem) {{", SHELL.context_min_rem).unwrap();
-    css.push_str("@supports selector(:popover-open) {\n");
-    rule(
-        css,
-        ".timeline-actions .calendar-fallback",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        ".timeline-actions .calendar-trigger",
-        &[("display", "inline-flex")],
-    );
-    rule(
-        css,
-        ".calendar-drawer",
-        &[
-            ("position", "fixed"),
-            (
-                "inset",
-                "auto 0 calc(var(--dock-edge) + env(safe-area-inset-bottom))",
-            ),
-            ("margin", "0 auto"),
-            (
-                "inline-size",
-                "min(30rem, calc(100% - 2 * var(--dock-edge)))",
-            ),
-            ("max-block-size", "min(80dvh, 36rem)"),
-            ("overflow-y", "auto"),
-            ("overscroll-behavior", "contain"),
-            ("color", "var(--ink)"),
-        ],
-    );
-    rule(
-        css,
-        ".calendar-drawer::backdrop",
-        &[("background", "rgb(0 0 0 / .35)")],
-    );
-    rule(
-        css,
-        ".calendar-drawer:popover-open",
-        &[("display", "block")],
-    );
-    mobile_calendar(css);
-    rule(
-        css,
-        ".calendar-close",
-        &[
-            ("border", "0"),
-            ("border-radius", "999px"),
-            ("padding-inline", "12px"),
-            ("background", "var(--wash)"),
-            ("color", "var(--accent)"),
-            ("font", "inherit"),
-            ("cursor", "pointer"),
-        ],
-    );
-    css.push_str("}\n}\n");
-
-    rule(
-        css,
-        ".note-group:has(> .note-day)",
-        &[("padding-block-start", "18px")],
-    );
-    rule(
-        css,
-        ".note-card + .note-card",
-        &[("border-top", "1px solid var(--line)")],
-    );
-    rule(
-        css,
-        ".note-day",
-        &[
-            ("display", "flex"),
-            ("align-items", "center"),
-            ("gap", "12px"),
-            ("font-size", ".875rem"),
-            ("font-weight", "600"),
-            ("color", "var(--muted)"),
-            ("font-variant-numeric", "tabular-nums"),
-        ],
-    );
-    rule(
-        css,
-        ".note-day::after",
-        &[
-            ("content", "''"),
-            ("flex", "1"),
-            ("border-top", "1px solid var(--line)"),
-        ],
-    );
-    rule(
-        css,
-        ".note-card",
-        &[
-            ("padding-block", "10px 16px"),
-            ("scroll-margin-top", "16px"),
-        ],
-    );
-    rule(
-        css,
-        ".note-card:target",
-        &[
-            ("outline", "2px solid var(--accent)"),
-            ("outline-offset", "5px"),
-            ("border-radius", "8px"),
-        ],
-    );
-    rule(css, ".note-header", &[("margin-bottom", "8px")]);
-    rule(
-        css,
-        ".note-header .author-chip",
-        &[
-            ("border", "0"),
-            ("padding", "0"),
-            ("font-size", ".875rem"),
-            ("font-weight", "600"),
-            ("color", "var(--ink)"),
-        ],
-    );
-    rule(
-        css,
-        ".note-header .author-list",
-        &[("column-gap", "10px"), ("max-inline-size", "100%")],
-    );
-    rule(
-        css,
-        ".note-header .author-initial",
-        &[
-            ("inline-size", "28px"),
-            ("block-size", "28px"),
-            ("border-radius", "9px"),
-            ("font-size", ".8125rem"),
-        ],
-    );
-    rule(
-        css,
-        ".note-title",
-        &[
-            ("margin-top", "2px"),
-            ("font-family", READING_FACE),
-            ("font-size", "1.125rem"),
-        ],
-    );
-    rule(css, ".note-card .prose", &[("font-size", "1rem")]);
-    rule(
-        css,
-        ".note-card .prose p",
-        &[
-            ("text-align", "justify"),
-            ("text-justify", "inter-ideograph"),
-            ("text-align-last", "start"),
-        ],
-    );
-    rule(
-        css,
-        ".note-permalink",
-        &[
-            ("min-inline-size", &format!("{TAP_TARGET_PX}px")),
-            ("justify-content", "center"),
-            ("order", "1"),
-            ("margin-inline-start", "auto"),
-            ("color", "var(--muted)"),
-            ("text-decoration-style", "dotted"),
-        ],
-    );
-    rule(
-        css,
-        ".note-permalink:is(:hover, :focus-visible), .note-card:target .note-permalink",
-        &[
-            ("color", "var(--accent)"),
-            ("text-decoration-style", "solid"),
-        ],
-    );
-    rule(
-        css,
-        ".empty-notes",
-        &[
-            ("padding", "14px"),
-            ("border-radius", "12px"),
-            ("background", "var(--wash)"),
-            ("color", "var(--muted)"),
-        ],
-    );
-
-    rule(
-        css,
-        ".calendar-panel",
-        &[("padding", "20px clamp(12px, 3.2vw, 22px) 22px")],
-    );
-    rule(
-        css,
-        ".calendar-panel .panel-heading",
-        &[("padding", "0"), ("border", "0"), ("align-items", "center")],
-    );
-    rule(
-        css,
-        ".panel-heading .calendar-title",
-        &[
-            ("display", "inline-flex"),
-            ("align-items", "center"),
-            ("gap", "6px"),
-            ("font-size", ".875rem"),
-        ],
-    );
-    rule(
-        css,
-        ".calendar-title .ui-icon",
-        &[("inline-size", "16px"), ("block-size", "16px")],
-    );
-    rule(
-        css,
-        ".calendar-month-link",
-        &[
-            ("font-size", ".75rem"),
-            ("font-variant-numeric", "tabular-nums"),
-        ],
-    );
-    rule(
-        css,
-        ".calendar-nav, .calendar-grid",
-        &[("max-inline-size", "24rem"), ("margin-inline", "auto")],
-    );
-    rule(
-        css,
-        ".calendar-nav",
-        &[
-            ("display", "grid"),
-            ("grid-template-columns", "44px minmax(0, 1fr) 44px"),
-            ("align-items", "center"),
-            ("justify-items", "center"),
-            ("gap", "4px"),
-            ("font-size", ".8125rem"),
-            ("font-variant-numeric", "tabular-nums"),
-        ],
-    );
-    rule(
-        css,
-        ".month-step",
-        &[
-            ("width", "100%"),
-            ("min-block-size", &format!("{TAP_TARGET_PX}px")),
-            ("display", "grid"),
-            ("place-items", "center"),
-            ("border-radius", "12px"),
-            ("text-decoration", "none"),
-            ("font-size", "1.25rem"),
-        ],
-    );
-    rule(
-        css,
-        "a.month-step:is(:hover, :focus-visible)",
-        &[("background", "var(--wash)")],
-    );
-    rule(
-        css,
-        "a.month-step:is(:active, [data-press])",
-        &[("background", "var(--selected)")],
-    );
-    rule(
-        css,
-        ".inactive-month",
-        &[("color", "var(--muted)"), ("opacity", ".55")],
-    );
-    rule(
-        css,
-        ".calendar-grid",
-        &[
-            ("display", "grid"),
-            ("grid-template-columns", "repeat(7, minmax(0, 1fr))"),
-            ("gap", "3px"),
-            ("justify-items", "center"),
-            ("text-align", "center"),
-            ("margin-top", "8px"),
-            ("font-variant-numeric", "tabular-nums"),
-        ],
-    );
-    rule(
-        css,
-        ".weekday",
-        &[("color", "var(--muted)"), ("font-size", ".6875rem")],
-    );
-    rule(
-        css,
-        ".calendar-day",
-        &[
-            ("display", "grid"),
-            ("place-items", "center"),
-            ("width", "100%"),
-            ("aspect-ratio", "1 / 1"),
-            ("min-block-size", &format!("{TAP_TARGET_PX}px")),
-            ("border-radius", "50%"),
-            ("font-size", ".75rem"),
-            ("text-decoration", "none"),
-        ],
-    );
-    rule(css, "span.calendar-day", &[("color", "var(--muted)")]);
-    rule(
-        css,
-        "a.calendar-day",
-        &[
-            (
-                "background",
-                "color-mix(in srgb, var(--accent) 15%, var(--surface))",
-            ),
-            ("font-weight", "700"),
-        ],
-    );
-    rule(
-        css,
-        "a.calendar-day:hover",
-        &[("background", "var(--selected)")],
-    );
-    rule(
-        css,
-        "a.calendar-day:is(:active, [data-press], [aria-current='date'])",
-        &[
-            ("background", "var(--accent)"),
-            ("color", "var(--on-accent)"),
-        ],
-    );
-    rule(
-        css,
-        ".calendar-day[data-calendar-today]",
-        &[("box-shadow", "inset 0 0 0 2px var(--accent)")],
-    );
-    rule(
-        css,
-        "a.calendar-day[data-calendar-today][aria-current='date']",
-        &[("box-shadow", "inset 0 0 0 2px var(--on-accent)")],
+/* One calendar: the desktop sidebar is also the narrow screen's top-layer sheet.
+   Without the Popover API a normal link leads to the inline calendar. */
+.shorts-context { align-self: stretch; }
+.calendar-panel {
+  display: block; position: static; inset: auto; margin: 0; width: auto; height: auto;
+  padding: 18px 16px 20px; color: var(--ink); overflow: visible;
+}
+.calendar-panel .panel-heading { padding: 0; border: 0; align-items: center; gap: 4px; }
+.panel-heading .calendar-title {
+  display: inline-flex; align-items: center; gap: 6px; font-size: .875rem;
+}
+.calendar-title .ui-icon { width: 16px; height: 16px; }
+.calendar-nav {
+  display: inline-flex; align-items: center; margin-inline-start: auto;
+  font-variant-numeric: tabular-nums; font-size: .75rem; color: var(--muted);
+}
+.calendar-month { padding-inline: 8px 2px; white-space: nowrap; }
+.calendar-nav .month-step, .calendar-close {
+  display: grid; place-items: center; border-radius: 50%; width: 28px; min-block-size: 28px;
+  padding: 0; border: 0; font-size: 1.25rem; line-height: 1; color: var(--ink);
+}
+.calendar-nav .month-step[aria-disabled=true] { opacity: .35; cursor: default; }
+.calendar-nav .month-step[href]:is(:hover,:focus-visible), .calendar-close:hover {
+  text-decoration: none; background-color: var(--wash);
+}
+.calendar-grid {
+  display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 4px; align-items: center;
+  justify-items: center; text-align: center; margin-top: 12px; font-variant-numeric: tabular-nums;
+}
+.weekday { color: var(--muted); font-size: .6875rem; }
+.calendar-day {
+  display: grid; place-items: center; width: 100%; aspect-ratio: 1; min-block-size: 0;
+  border-radius: 50%; font-size: .75rem; text-decoration: none; color: var(--muted);
+}
+a.calendar-day {
+  --heat: 15%; background: color-mix(in srgb, var(--accent) var(--heat), var(--surface));
+  font-weight: 600; color: var(--ink);
+}
+a.calendar-day[data-level="2"] { --heat: 32%; }
+a.calendar-day[data-level="3"] { --heat: 50%; }
+a.calendar-day[data-level="4"] { --heat: 92%; color: var(--on-accent); }
+a.calendar-day:is(:hover,:focus-visible) { filter: brightness(.93); }
+a.calendar-day:is(:active,[data-press]) { background: var(--accent); color: var(--on-accent); }
+.calendar-day[aria-current=date] { box-shadow: inset 0 0 0 1.5px var(--accent); }
+a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0 3px var(--accent); }
+.calendar-close, .narrow-calendar { display: none; }
+@media (min-width: 64rem) {
+  .calendar-panel { position: sticky; inset-block-start: 24px; }
+}
+@media (min-width: 80rem) {
+  .calendar-panel { padding: 20px 22px 22px; }
+  .calendar-grid { gap: 5px; }
+}
+@media (width < 64rem) {
+  .narrow-calendar {
+    position: fixed; right: max(24px,env(safe-area-inset-right)); bottom: calc(80px + env(safe-area-inset-bottom));
+    justify-content: center; width: 44px; height: 44px; border: 1px solid var(--line);
+    border-radius: 50%; background: var(--surface); color: var(--accent); padding: 0;
+    box-shadow: var(--dock-shadow); cursor: pointer; text-decoration: none; z-index: 4;
+  }
+  .narrow-calendar .ui-icon { width: 20px; height: 20px; }
+  .calendar-fallback { display: inline-flex; }
+  .calendar-panel { order: -1; }
+  .short-filters .author-chip { min-block-size: 44px; }
+  @supports selector(:popover-open) {
+    .calendar-fallback, .calendar-panel:not(:popover-open) { display: none; }
+    .calendar-trigger { display: inline-flex; }
+    .calendar-close { display: grid; background: var(--wash); cursor: pointer; }
+    .calendar-drawer:popover-open {
+      position: fixed; inset: auto 0 calc(18px + env(safe-area-inset-bottom)); margin: 0 auto;
+      inline-size: min(26rem, calc(100% - 2 * max(18px,env(safe-area-inset-left),env(safe-area-inset-right))));
+      max-block-size: 78dvh; padding: 20px; overflow-y: auto; overscroll-behavior: contain;
+      border-radius: 28px;
+    }
+    .calendar-grid { gap: 6px; }
+    .calendar-day { font-size: .8125rem; }
+    .calendar-nav .month-step, .calendar-close { width: 34px; min-block-size: 36px; }
+    html:has(.calendar-drawer:popover-open) { overflow: hidden; }
+    .glass-app .shorts-context .calendar-drawer::backdrop { pointer-events: auto; mask-image: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      @keyframes calendar-open { from { opacity: 0; transform: translateY(16px); } }
+      .calendar-drawer:popover-open { animation: calendar-open 220ms ease-out; }
+    }
+  }
+}
+@media (width < 48rem) {
+  .narrow-calendar {
+    right: max(18px,env(safe-area-inset-right));
+    bottom: calc(152px + env(safe-area-inset-bottom));
+  }
+  html:has(.shorts-layout) { scroll-padding-block-end: calc(206px + env(safe-area-inset-bottom)); }
+  main.frame:has(.shorts-layout) { padding-bottom: calc(206px + env(safe-area-inset-bottom)); }
+}
+@media (width < 23rem) {
+  .calendar-drawer:popover-open { padding-inline: 12px; }
+  .calendar-title .ui-icon { display: none; }
+  .calendar-month { font-size: .6875rem; padding-inline: 6px 0; }
+  .calendar-nav .month-step { width: 32px; }
+}
+"#,
     );
 }
 
