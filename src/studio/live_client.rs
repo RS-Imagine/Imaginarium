@@ -148,6 +148,12 @@ fn start() -> Result<()> {
     listen(&shell.doc, "click", move |event| s.click(event))?;
     let s = shell.clone();
     listen(&shell.doc, "submit", move |event| s.submit(event))?;
+    let s = shell.clone();
+    listen(&shell.doc, "change", move |event| {
+        if node(&event).is_some_and(|el| el.id() == "draft-authors") {
+            let _ = s.sync_byline(true);
+        }
+    })?;
     for name in ["input", "compositionstart", "compositionend"] {
         let s = shell.clone();
         listen(&shell.doc, name, move |event| s.input(event))?;
@@ -324,9 +330,11 @@ impl Shell {
             });
             return;
         }
-        if let Ok(Some(button)) = element.closest("[data-author-add], [data-author-remove]") {
+        if let Ok(Some(button)) =
+            element.closest("#studio-byline-options button[data-byline-choice]")
+        {
             event.prevent_default();
-            let _ = self.edit_byline(&button);
+            let _ = self.toggle_byline(&button);
             return;
         }
         if element.id() == "studio-download-draft" {
@@ -651,7 +659,7 @@ impl Shell {
         if element.id() == "draft-markdown" {
             self.repaint();
         } else if element.id() == "draft-authors" {
-            let _ = self.byline_chips();
+            let _ = self.sync_byline(false);
         }
         self.hints();
         if element
@@ -1083,7 +1091,7 @@ impl Shell {
                 }
             }
         }
-        let _ = self.byline_chips();
+        let _ = self.sync_byline(true);
         self.hints();
         self.repaint();
         Ok(())
@@ -1393,11 +1401,11 @@ impl Shell {
         }
         if self.doc.get_element_by_id("studio-edit-form").is_some() {
             self.editor_mode(false);
-            let _ = self.byline_chips();
+            let _ = self.sync_byline(true);
             for id in [
                 "studio-live-page",
                 "studio-live-switch",
-                "studio-byline-tools",
+                "studio-byline-options",
                 "studio-download-draft",
             ] {
                 if let Some(e) = self
@@ -1439,53 +1447,76 @@ impl Shell {
         self.repaint();
     }
 
-    // A single textarea remains the ordered byline and the no-Wasm fallback.
-    // Chips never supply a second form value or require an author database.
-    fn byline_chips(&self) -> Result<()> {
-        let Some(row) = self.doc.get_element_by_id("studio-byline-chips") else {
-            return Ok(());
-        };
+    // The original form field remains the only source of ordered names, including
+    // unsaved edits made while autosave was in flight and pre-roster bylines.
+    fn byline(&self) -> Result<(HtmlTextAreaElement, Vec<String>)> {
         let authors = self
             .doc
             .get_element_by_id("draft-authors")
             .ok_or("byline")?
             .dyn_into::<HtmlTextAreaElement>()?;
-        row.set_text_content(None);
-        let mut seen = std::collections::BTreeSet::new();
-        let names = authors.value();
-        for name in names
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && seen.insert(*s))
-        {
-            let chip = self.doc.create_element("button")?;
-            chip.set_class_name("studio-button");
-            chip.set_attribute("type", "button")?;
-            chip.set_attribute("aria-label", &format!("移除作者 {name}"))?;
-            chip.set_attribute("data-author-remove", name)?;
-            chip.set_text_content(Some(&format!("{name} ×")));
-            row.append_child(&chip)?;
+        let mut names = Vec::new();
+        for name in authors.value().lines().map(str::trim) {
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+        }
+        Ok((authors, names))
+    }
+
+    fn sync_byline(&self, include_custom: bool) -> Result<()> {
+        let Some(row) = self
+            .doc
+            .query_selector("#studio-byline-options .studio-byline-row")?
+        else {
+            return Ok(());
+        };
+        let (_, names) = self.byline()?;
+        let label = if names.is_empty() {
+            "选择作者".to_owned()
+        } else {
+            names.join("、")
+        };
+        let current = self
+            .doc
+            .get_element_by_id("studio-byline-current")
+            .ok_or("byline")?;
+        current.set_text_content(Some(&label));
+        current.set_attribute("title", &label)?;
+        // Never rebuild the button under the pointer or keyboard focus.
+        let buttons = row.query_selector_all("button[data-byline-choice]")?;
+        let mut missing = names.iter().map(String::as_str).collect::<Vec<_>>();
+        for index in 0..buttons.length() {
+            let button = buttons.item(index).ok_or("choice")?.dyn_into::<Element>()?;
+            let name = button.get_attribute("data-byline-choice").ok_or("author")?;
+            let selected = missing.contains(&name.as_str());
+            button.set_attribute("aria-pressed", if selected { "true" } else { "false" })?;
+            if selected {
+                missing.retain(|s| *s != name);
+            }
+        }
+        // Only add one-off names on mount, save or a committed manual edit,
+        // never one chip for each keystroke. They stay local to this editor.
+        if include_custom {
+            for name in missing {
+                let chip = self.doc.create_element("button")?;
+                chip.set_class_name("studio-button");
+                chip.set_attribute("type", "button")?;
+                chip.set_attribute("data-byline-choice", name)?;
+                chip.set_attribute("aria-pressed", "true")?;
+                chip.set_text_content(Some(name));
+                row.append_child(&chip)?;
+            }
         }
         Ok(())
     }
 
-    fn edit_byline(&self, button: &Element) -> Result<()> {
-        let authors = self
-            .doc
-            .get_element_by_id("draft-authors")
-            .ok_or("byline")?
-            .dyn_into::<HtmlTextAreaElement>()?;
-        let current = authors.value();
-        let remove = button.get_attribute("data-author-remove");
-        let mut names: Vec<_> = current
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && Some(*s) != remove.as_deref())
-            .collect();
-        let add = button.get_attribute("data-author-add");
-        if let Some(name) = add.as_deref()
-            && !names.contains(&name)
-        {
+    fn toggle_byline(&self, button: &Element) -> Result<()> {
+        let name = button.get_attribute("data-byline-choice").ok_or("author")?;
+        let (authors, mut names) = self.byline()?;
+        if let Some(index) = names.iter().position(|s| s == &name) {
+            names.remove(index);
+        } else {
             names.push(name);
         }
         authors.set_value(&names.join("\n"));

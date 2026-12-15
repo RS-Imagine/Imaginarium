@@ -84,30 +84,39 @@ pub(super) async fn published_icon(studio: &Studio) -> Option<String> {
     published(studio).await.ok()?.icon_id
 }
 
-// Saved drafts can preview a different font, never a different site identity.
-pub(super) async fn preview_style(studio: &Studio) -> Result<(ReadingFont, Option<String>)> {
-    if studio.swap {
-        return Ok((draft_settings(studio).await?.reading_font, None));
-    }
-    let (draft, public) = futures_util::join!(version(studio, PRIVATE), published(studio));
-    match draft? {
-        Some((_, draft)) => Ok((
-            draft.settings.reading_font,
-            public.ok().and_then(|s| s.icon_id),
-        )),
-        None => {
-            let public = public?;
-            Ok((public.reading_font, public.icon_id))
+// The editor can preview the draft font and offer its default author. Only the
+// public site supplies the shell icon; selecting no byline still posts no names.
+pub(super) async fn preview_style(
+    studio: &Studio,
+) -> Result<(ReadingFont, Option<String>, String)> {
+    let (settings, icon) = if studio.swap {
+        (draft_settings(studio).await?, None)
+    } else {
+        let (draft, public) = futures_util::join!(version(studio, PRIVATE), published(studio));
+        match draft? {
+            Some((_, draft)) => (draft.settings, public.ok().and_then(|s| s.icon_id)),
+            None => {
+                let mut public = public?;
+                let icon = public.icon_id.take();
+                (public, icon)
+            }
         }
-    }
+    };
+    Ok((settings.reading_font, icon, settings.default_author))
 }
 
 pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Response> {
     let (open, notice) = if url.path() == authors::PAGE {
-        let saved = url
-            .query_pairs()
-            .any(|(key, value)| key == "saved" && value == "1");
-        ("byline", saved.then_some("头像设置已保存。"))
+        let saved = url.query_pairs().find(|(key, _)| key == "saved");
+        (
+            "byline",
+            match saved.as_ref().map(|(_, value)| value.as_ref()) {
+                Some("added") => Some("作者已添加。"),
+                Some("exists") => Some("作者已在名单中，原头像未改变。"),
+                Some("1") => Some("头像设置已保存。"),
+                _ => None,
+            },
+        )
     } else {
         let flag = url.query_pairs().find(|(k, _)| k == "status");
         match flag.as_ref().map(|(_, value)| value.as_ref()) {
@@ -149,6 +158,10 @@ async fn show(
     let public_icon = published
         .as_ref()
         .and_then(|row| row.settings.icon_id.clone());
+    let public_author = published
+        .as_ref()
+        .map(|v| v.settings.default_author.clone())
+        .unwrap_or_default();
     let current = draft.or(published).unwrap_or_default();
     let revision = current.revision;
     // Never put the latest revision token on stale inputs after a validation error.
@@ -161,6 +174,7 @@ async fn show(
         Some(row) => (status, notice, row.settings),
         None => (status, notice, current.settings),
     };
+    let manager = authors::manager(studio, grant, &site.default_author, &public_author).await;
     let backup_mib = MAX_BACKUP_BYTES / (1024 * 1024);
     screen_at(
         status,
@@ -248,20 +262,20 @@ async fn show(
                         }
                     }
                     details { id: "site-byline", open: open == "byline",
-                        {heading(Glyph::About, "作者与署名", "默认作者、作者头像")}
+                        {heading(Glyph::About, "作者与署名", "默认作者、作者名单与头像")}
                         div { class: "studio-setting-fields",
                             div { class: "studio-field",
                                 label { r#for: "site-default-author", "默认作者" }
                                 input { id: "site-default-author", form: "site-form", name: "default_author", maxlength: "80", value: "{site.default_author}" }
                                 small { class: "studio-muted", "没有单独署名的公开稿件使用此名称。它不是登录账号。" }
                             }
-                            {authors::avatar_form(grant)}
+                            {manager}
                         }
                     }
                     details { id: "site-backup",
                         {heading(Glyph::Article, "备份与安全", "下载私有备份 ZIP")}
                         div { class: "studio-setting-fields",
-                            p { "包含稿件、公开版本、网站设置和图片，不包含账号、密码或登录会话。备份含未发布内容，请私下保管。" }
+                            p { "包含稿件、公开版本、作者名单、网站设置和图片，不包含账号、密码或登录会话。备份含未发布内容，请私下保管。" }
                             p { class: "studio-muted", "每次上限为 {backup_mib} MiB 或 {MAX_RECORDS} 条记录，超出限制不会生成不完整的备份。" }
                             form { method: "post", action: backup::EXPORT,
                                 input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }

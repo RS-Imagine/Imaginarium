@@ -1,18 +1,26 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
-use worker::{Request, Response, Result};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use worker::{Include, Request, Response, Result};
 
 use super::{
     Studio, accepts_csrf, invalid_form, media, missing, problem, read_form, redirect,
-    repository::{Grant, absent, encode, matching},
+    repository::{Grant, absent, invalid_object, matching},
     unauthorized,
 };
-use crate::studio::{model::Kind, private_image_id, routes};
+use crate::studio::{
+    model::{Kind, valid_id},
+    private_image_id, routes,
+};
 
 pub(super) const PAGE: &str = "/studio/authors";
 
+const PREFIX: &str = "studio/v1/author-avatar/";
+
 #[derive(Serialize, Deserialize)]
 struct Avatar {
+    #[serde(default)]
+    name: String,
     image: Option<String>,
 }
 
@@ -20,7 +28,9 @@ struct Avatar {
 struct AvatarForm {
     csrf: String,
     name: String,
-    image_url: String,
+    action: String,
+    version: Option<String>,
+    image_url: Option<String>,
 }
 
 pub(super) fn id(name: &str) -> String {
@@ -28,7 +38,7 @@ pub(super) fn id(name: &str) -> String {
 }
 
 fn key(id: &str) -> String {
-    format!("studio/v1/author-avatar/{id}.json")
+    format!("{PREFIX}{id}.json")
 }
 
 pub(super) fn list_url(kind: Kind, id: &str, page: usize) -> String {
@@ -72,25 +82,202 @@ pub(super) fn links<'a>(
     }
 }
 
-pub(super) fn avatar_form(grant: &Grant) -> Element {
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.encode_utf16().count() <= 80
+        && !name.chars().any(char::is_control)
+}
+
+#[derive(Default)]
+struct Row {
+    version: String,
+    image: Option<String>,
+    registered: bool,
+}
+
+// A profile and its private listing index are one conditional R2 write.
+// Older avatar-only records have no name. Resolve them only when a known
+// byline hashes to that key; never guess an identity or rewrite it on read.
+async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<BTreeMap<String, Row>> {
+    let by_id: BTreeMap<_, _> = known.iter().map(|name| (id(name), name)).collect();
+    let mut rows = BTreeMap::new();
+    let mut cursor = None;
+    loop {
+        let mut query = studio
+            .data
+            .0
+            .list()
+            .prefix(PREFIX)
+            .include(vec![Include::CustomMetadata]);
+        if let Some(next) = cursor {
+            query = query.cursor(next);
+        }
+        let page = query.execute().await?;
+        for object in page.objects() {
+            let path = object.key();
+            let Some(hash) = path
+                .strip_prefix(PREFIX)
+                .and_then(|s| s.strip_suffix(".json"))
+                .filter(|s| valid_id(s))
+            else {
+                continue;
+            };
+            let indexed = object.custom_metadata()?.remove("profile");
+            let (version, profile) = if let Some(json) = indexed {
+                (
+                    object.etag(),
+                    serde_json::from_str::<Avatar>(&json).map_err(|_| invalid_object())?,
+                )
+            } else if by_id.contains_key(hash) {
+                let Some(record) = studio.data.record::<Avatar>(&path).await? else {
+                    continue;
+                };
+                record
+            } else {
+                continue;
+            };
+            let registered = !profile.name.is_empty();
+            let name = if registered {
+                profile.name
+            } else if let Some(name) = by_id.get(hash) {
+                (*name).clone()
+            } else {
+                continue;
+            };
+            if valid_name(&name) && id(&name) == hash {
+                rows.insert(
+                    name,
+                    Row {
+                        version,
+                        image: profile.image.filter(|s| valid_id(s)),
+                        registered,
+                    },
+                );
+            }
+        }
+        if !page.truncated() {
+            break;
+        }
+        cursor = Some(
+            page.cursor()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid_object)?,
+        );
+    }
+    for name in known {
+        rows.entry(name).or_default();
+    }
+    Ok(rows)
+}
+
+pub(super) async fn choices(studio: &Studio) -> Result<Vec<String>> {
+    Ok(roster(studio, BTreeSet::new()).await?.into_keys().collect())
+}
+
+// Settings only: a bounded sample of indexed bylines. Older or unlisted
+// authors can be registered by typing their exact name, preserving the PNG.
+async fn bylines(studio: &Studio, prefix: &str) -> Result<BTreeSet<String>> {
+    let page = studio
+        .data
+        .0
+        .list()
+        .prefix(prefix)
+        .include(vec![Include::CustomMetadata])
+        .limit(100)
+        .execute()
+        .await?;
+    let mut names = BTreeSet::new();
+    for object in page.objects() {
+        let meta = object.custom_metadata()?;
+        if meta.get("visible").is_none_or(|v| v == "1")
+            && let Some(raw) = meta.get("authors")
+            && let Ok(list) = serde_json::from_str::<Vec<String>>(raw)
+        {
+            names.extend(list.into_iter().filter(|s| valid_name(s)));
+            if names.len() >= 64 {
+                break;
+            }
+        }
+    }
+    Ok(names)
+}
+
+pub(super) async fn manager(
+    studio: &Studio,
+    grant: &Grant,
+    default: &str,
+    published: &str,
+) -> Element {
+    let (drafts, live) = futures_util::join!(
+        bylines(studio, "studio/v1/drafts/"),
+        bylines(studio, "studio/v1/publication/state/")
+    );
+    let mut known = drafts.unwrap_or_default();
+    known.extend(live.unwrap_or_default());
+    known.extend(
+        [default, published]
+            .into_iter()
+            .filter(|s| valid_name(s))
+            .map(str::to_owned),
+    );
+    let rows = roster(studio, known).await;
     rsx! {
-        form { class: "studio-setting-fields", action: PAGE, method: "post", aria_label: "作者头像",
+        h3 { "作者名单" }
+        form { class: "studio-author-add", action: PAGE, method: "post",
             input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-            h3 { "作者头像" }
-            div { class: "studio-field",
-                label { r#for: "author-name", "署名姓名" }
-                input { id: "author-name", name: "name", required: true, maxlength: "80" }
+            input { r#type: "hidden", name: "action", value: "add" }
+            input { id: "author-name", name: "name", aria_label: "作者姓名", placeholder: "输入作者姓名", required: true, maxlength: "80" }
+            button { class: "studio-button is-primary", r#type: "submit", "添加作者" }
+        }
+        small { class: "studio-muted",
+            "添加后可在文章和短记里选择，不会修改已有署名。未列出的旧署名可按原名添加。"
+        }
+        if let Ok(rows) = rows {
+            if !rows.is_empty() {
+                div { class: "studio-author-list",
+                    for (name, row) in rows {
+                        {author_row(grant, &name, row)}
+                    }
+                }
+                small { class: "studio-muted", "头像单独保存，保存后该作者已发布的稿件会同步更新。" }
+                a { class: "studio-button studio-author-manual", href: media::PAGE, "上传私有 PNG 图片" }
             }
-            div { class: "studio-field",
-                label { r#for: "author-image", "私有 PNG 图片地址（可留空恢复首字）" }
-                input { id: "author-image", name: "image_url", maxlength: "80", placeholder: "/studio/media/….png" }
+        } else {
+            p { role: "alert", "暂时无法读取作者名单，请重新打开设置。" }
+        }
+    }
+}
+
+fn author_row(grant: &Grant, name: &str, row: Row) -> Element {
+    let target = format!("author-image-{}", id(name));
+    let path = row
+        .image
+        .map(|image| format!("{}/{image}.png", media::PAGE));
+    let initial = name.chars().next().unwrap_or('·');
+    rsx! {
+        form { class: "studio-author-row", action: PAGE, method: "post", aria_label: "{name} 的头像",
+            input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+            input { r#type: "hidden", name: "action", value: "save" }
+            input { r#type: "hidden", name: "name", value: "{name}" }
+            input { r#type: "hidden", name: "version", value: "{row.version}" }
+            button { class: "studio-author-avatar", r#type: "button", "data-avatar-target": "{target}",
+                aria_label: "为 {name} 上传或选择头像", aria_controls: "studio-media-picker",
+                aria_haspopup: "dialog", title: "上传或选择 PNG 头像",
+                img { src: path.as_deref(), alt: "", loading: "lazy", width: "48", height: "48" }
+                span { aria_hidden: "true", "{initial}" }
             }
-            p { class: "studio-muted", "姓名须与稿件署名一致。单独保存头像后，已发布稿件中的该作者头像会立即更新。" }
+            strong { "{name}" }
+            label { class: "studio-author-manual", r#for: "{target}",
+                "私有 PNG 图片地址（留空恢复首字）"
+                input { id: "{target}", name: "image_url", value: path.as_deref().unwrap_or_default(), maxlength: "80" }
+            }
             div { class: "studio-setting-actions",
-                button { id: "studio-choose-image", class: "studio-button", r#type: "button", hidden: true,
-                    aria_controls: "studio-media-picker", "从图库选择" }
-                a { class: "studio-button", href: media::PAGE, "上传私有图片" }
-                button { class: "studio-button is-primary", r#type: "submit", "保存头像设置" }
+                button { class: "studio-button studio-author-reset", r#type: "button", "data-avatar-reset": "{target}",
+                    aria_label: "恢复 {name} 的首字头像", "恢复首字" }
+                button { class: "studio-button is-primary", r#type: "submit", "data-registered": "{row.registered}",
+                    if row.registered { "保存头像" } else { "加入名单" }
+                }
             }
         }
     }
@@ -110,43 +297,76 @@ pub(super) async fn save(
         return invalid_form();
     }
     let name = form.name.trim();
-    if name.is_empty() || name.encode_utf16().count() > 80 || name.chars().any(char::is_control) {
+    if !valid_name(name) {
         return problem(422, "请输入一位作者，姓名最多 80 个字符。");
     }
-    let image = form.image_url.trim();
-    let image = if image.is_empty() {
-        None
-    } else {
-        let Some(id) = private_image_id(image) else {
-            return problem(422, "头像必须使用本 Studio 已上传的 PNG 图片路径。");
-        };
-        if studio.data.image(id).await?.is_none() {
-            return problem(422, "未找到该私有图片，请先上传。");
-        }
-        Some(id.to_owned())
-    };
     let path = key(&id(name));
-    let condition = studio
-        .data
-        .0
-        .head(&path)
-        .await?
-        .map_or_else(absent, |head| matching(head.etag()));
+    let previous = studio.data.record::<Avatar>(&path).await?;
+    if previous
+        .as_ref()
+        .is_some_and(|(_, old)| !old.name.is_empty() && old.name != name)
+    {
+        return problem(409, "作者记录不匹配，请重新查看名单。");
+    }
+    let (image, notice) = match form.action.as_str() {
+        "add" => {
+            if previous
+                .as_ref()
+                .is_some_and(|(_, old)| !old.name.is_empty())
+            {
+                return redirect(&format!("{PAGE}?saved=exists"));
+            }
+            (
+                previous.as_ref().and_then(|(_, old)| old.image.clone()),
+                "added",
+            )
+        }
+        "save" => {
+            if form.version.as_deref()
+                != Some(previous.as_ref().map_or("", |(tag, _)| tag.as_str()))
+            {
+                return problem(409, "头像设置已变化，请重新打开作者名单。");
+            }
+            let Some(image) = form.image_url.as_deref().map(str::trim) else {
+                return invalid_form();
+            };
+            let image = if image.is_empty() {
+                None
+            } else {
+                let Some(id) = private_image_id(image) else {
+                    return problem(422, "头像必须使用本 Studio 已上传的 PNG 图片路径。");
+                };
+                if studio.data.image(id).await?.is_none() {
+                    return problem(422, "未找到该私有图片，请先上传。");
+                }
+                Some(id.to_owned())
+            };
+            (image, "1")
+        }
+        _ => return invalid_form(),
+    };
+    let condition = previous.map_or_else(absent, |(tag, _)| matching(tag));
+    let profile = serde_json::to_string(&Avatar {
+        name: name.to_owned(),
+        image,
+    })
+    .map_err(|_| invalid_object())?;
     if studio.data.session(token_hash).await?.is_none() {
         return unauthorized(false);
     }
     if studio
         .data
         .0
-        .put(&path, encode(&Avatar { image })?)
+        .put(&path, profile.clone())
+        .custom_metadata(HashMap::from([("profile".into(), profile)]))
         .only_if(condition)
         .execute()
         .await?
         .is_none()
     {
-        return problem(409, "头像设置已变化，请重新提交。");
+        return problem(409, "头像设置已变化，请重新打开作者名单。");
     }
-    redirect(&format!("{PAGE}?saved=1"))
+    redirect(&format!("{PAGE}?saved={notice}"))
 }
 
 pub(super) async fn avatar(
@@ -166,8 +386,12 @@ pub(super) async fn avatar(
     let Some(name) = names.into_iter().find(|name| id(name) == author) else {
         return missing();
     };
-    if let Some((_, Avatar { image: Some(image) })) =
-        studio.data.record::<Avatar>(&key(author)).await?
+    if let Some((
+        _,
+        Avatar {
+            image: Some(image), ..
+        },
+    )) = studio.data.record::<Avatar>(&key(author)).await?
         && crate::studio::model::valid_id(&image)
     {
         let response = media::download(studio, &image, false).await?;

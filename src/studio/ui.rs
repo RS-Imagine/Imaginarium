@@ -601,8 +601,58 @@ pub(super) fn DraftHeading(
     }
 }
 
+fn byline_picker(
+    fields: &Fields,
+    choices: Option<Vec<String>>,
+    drafts: Option<&[Draft]>,
+) -> Element {
+    // A deliberately empty roster is different from an unavailable one.
+    let choices = choices.unwrap_or_else(|| {
+        drafts
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|draft| draft.fields.byline())
+            .filter(|name| !name.chars().any(char::is_control) && name.encode_utf16().count() <= 80)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    });
+    let current = fields.byline().join("、");
+    rsx! {
+        details { id: "studio-byline-tools", class: "studio-field",
+            summary {
+                strong { "作者" }
+                span { id: "studio-byline-current", role: "status",
+                    if current.is_empty() { "选择作者" } else { "{current}" }
+                }
+            }
+            if live_assets::AVAILABLE {
+                div { id: "studio-byline-options", hidden: true,
+                    div { class: "studio-byline-row", role: "group", aria_label: "选择作者，可多选",
+                        for name in choices {
+                            button { class: "studio-button", r#type: "button", "data-byline-choice": "{name}", aria_pressed: "false", "{name}" }
+                        }
+                    }
+                    small { class: "studio-muted", "在「设置 → 作者与署名」添加常用作者，也可把旧署名加入名单。" }
+                }
+            }
+            details { id: "studio-byline-manual", open: !live_assets::AVAILABLE,
+                summary { "手动填写" }
+                textarea {
+                    id: "draft-authors", name: "author_names", rows: "2", maxlength: "600",
+                    aria_label: "作者（每行一位）", placeholder: "每行一位",
+                    "{fields.author_input()}"
+                }
+            }
+            small { class: "studio-muted", "按选择顺序署名，留空使用站点作者。" }
+        }
+    }
+}
+
 pub(super) struct EditorResources<'a> {
     pub(super) drafts: Option<&'a [Draft]>,
+    pub(super) byline_choices: Option<Vec<String>>,
     pub(super) canonical: Option<&'a str>,
     pub(super) generation: Option<u64>,
     pub(super) live_revision: Option<u64>,
@@ -620,6 +670,7 @@ pub(super) fn editor(
 ) -> Element {
     let EditorResources {
         drafts,
+        byline_choices,
         canonical,
         generation,
         live_revision,
@@ -643,12 +694,6 @@ pub(super) fn editor(
     let choices_unavailable = drafts.is_none();
     let address = fields.slug.as_deref().or(canonical).unwrap_or_default();
     let public_path = super::routes::detail_path(kind, canonical.unwrap_or(id));
-    let recent = drafts
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|draft| draft.fields.byline())
-        .filter(|name| !name.chars().any(char::is_control) && name.encode_utf16().count() <= 80)
-        .collect::<std::collections::BTreeSet<_>>();
     let saved_message = match kind {
         Kind::Article if revision.is_some() && revision == live_revision => "文章已发布。",
         Kind::Article if live_revision.is_some() && live_revision != revision => {
@@ -662,35 +707,7 @@ pub(super) fn editor(
     };
 
     let details = rsx! {
-        div { class: "studio-field",
-            label { r#for: "draft-authors",
-                if short { "作者（每行一位）" } else { "作者（可选）" }
-            }
-            textarea {
-                id: "draft-authors", name: "author_names", rows: if short { "2" } else { "3" }, maxlength: "600",
-                placeholder: "留空使用站点作者",
-                aria_describedby: (!short).then_some("draft-authors-hint"),
-                "{fields.author_input()}"
-            }
-            if !short {
-                small { id: "draft-authors-hint", class: "studio-muted", "每行一位，按填写顺序署名。" }
-                if live_assets::AVAILABLE {
-                    div { id: "studio-byline-tools", hidden: true,
-                        div { id: "studio-byline-chips", class: "studio-byline-row", aria_label: "当前署名" }
-                        if !recent.is_empty() {
-                            details {
-                                summary { class: "studio-back", "选择已有作者" }
-                                div { class: "studio-byline-row",
-                                    for name in recent {
-                                        button { class: "studio-button", r#type: "button", "data-author-add": "{name}", "{name}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        {byline_picker(fields, byline_choices, drafts)}
         div { class: "studio-field",
             label { r#for: "draft-date", "{date_label}" }
             input {

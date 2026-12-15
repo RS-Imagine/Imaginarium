@@ -28,7 +28,9 @@ use super::{
         PublicationStatus, matches_article_keyword, valid_id,
     },
     owner_login::{OwnerLogin, hex, session_hash},
-    routes, styles,
+    routes,
+    site::ReadingFont,
+    styles,
     ui::{self, SaveState},
 };
 use repository::{DRAFT_PAGE_SIZE, Grant, Repository, SESSION_SECONDS, Save, now_millis};
@@ -321,7 +323,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
             .await
         }
         (Some(id), Some("preview"), None, true) => {
-            let (draft, (font, icon)) =
+            let (draft, (font, icon, _)) =
                 futures_util::try_join!(studio.data.get(kind, id), site::preview_style(studio))?;
             let Some(draft) = draft else {
                 return missing();
@@ -478,7 +480,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
         // /new and /edit stay standalone so opening a note never scans R2 again.
         let (id, fields) = fresh_draft(kind)?;
         let list_url = context.list_url();
-        let (reading_font, icon) = site::preview_style(studio).await.unwrap_or_default();
+        let (reading_font, icon, byline_choices) = editor_options(studio).await;
         let composer = ui::editor(
             context,
             &id,
@@ -488,6 +490,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
             &grant.csrf,
             ui::EditorResources {
                 drafts: None,
+                byline_choices,
                 canonical: None,
                 generation: Some(0),
                 live_revision: None,
@@ -1205,6 +1208,22 @@ fn screen_at(
     Ok(response)
 }
 
+async fn editor_options(studio: &Studio) -> (ReadingFont, Option<String>, Option<Vec<String>>) {
+    if !live_assets::AVAILABLE {
+        return (Default::default(), site::published_icon(studio).await, None);
+    }
+    let (style, names) = futures_util::join!(site::preview_style(studio), authors::choices(studio));
+    let (font, icon, default_author) = style.unwrap_or_default();
+    let choices = names.ok().map(|mut names| {
+        if !default_author.is_empty() {
+            names.retain(|name| name != &default_author);
+            names.insert(0, default_author);
+        }
+        names
+    });
+    (font, icon, choices)
+}
+
 async fn editor(
     studio: &Studio,
     grant: &Grant,
@@ -1221,7 +1240,7 @@ async fn editor(
     };
     // Optional reads are independent. Failed lookups must neither lose the
     // submitted text nor unlock an already published date.
-    let (drafts, publication, (reading_font, icon)) = futures_util::join!(
+    let (drafts, publication, (reading_font, icon, byline_choices)) = futures_util::join!(
         async {
             if kind != Kind::Article {
                 return None;
@@ -1239,13 +1258,7 @@ async fn editor(
                 None => Some(publications::Publication::default()),
             }
         },
-        async {
-            if live_assets::AVAILABLE {
-                site::preview_style(studio).await.unwrap_or_default()
-            } else {
-                (Default::default(), site::published_icon(studio).await)
-            }
-        }
+        editor_options(studio)
     );
     let page = ui::editor(
         context,
@@ -1256,6 +1269,7 @@ async fn editor(
         &grant.csrf,
         ui::EditorResources {
             drafts: drafts.as_deref(),
+            byline_choices,
             canonical: publication.as_ref().and_then(|s| s.slug.as_deref()),
             generation: publication.as_ref().map(|s| s.generation),
             live_revision: publication

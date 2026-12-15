@@ -119,6 +119,8 @@ fn backup_metadata(
             "authors",
             "slug",
         ]
+    } else if key.starts_with("studio/v1/author-avatar/") {
+        &["profile"]
     } else if key.starts_with("studio/v1/media/") {
         &["filename", "width", "height"]
     } else {

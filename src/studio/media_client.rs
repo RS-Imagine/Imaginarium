@@ -23,7 +23,7 @@ impl Shell {
 
     fn gallery_url(&self) -> Option<Url> {
         let url = self.target(PAGE)?;
-        let avatar = self.doc.get_element_by_id("author-image").is_some();
+        let avatar = self.doc.get_element_by_id("site-byline").is_some();
         url.search_params()
             .set("pick", if avatar { "avatar" } else { "editor" });
         Some(url)
@@ -60,12 +60,19 @@ impl Shell {
         let Some(picker) = self.picker() else {
             return false;
         };
-        if element
-            .closest("#studio-choose-image")
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if let Some(target) = element.get_attribute("data-avatar-reset") {
+            if !self.posting.get() {
+                let _ = self.stage_avatar(&target, "");
+            }
+            return true;
+        }
+        if let Ok(Some(button)) = element.closest("#studio-choose-image, [data-avatar-target]") {
+            if let Some(target) = button.get_attribute("data-avatar-target") {
+                if self.posting.get() {
+                    return true;
+                }
+                let _ = picker.set_attribute("data-avatar-input", &target);
+            }
             if let Some(url) = self.gallery_url() {
                 if !self.posting.get() {
                     self.invalidate();
@@ -182,6 +189,32 @@ impl Shell {
         });
     }
 
+    // Only stage the private preview. Updating a published avatar requires
+    // the owner to submit the specific row, even after a successful upload.
+    fn stage_avatar(&self, target: &str, path: &str) -> Result<()> {
+        let input: HtmlInputElement = self
+            .doc
+            .get_element_by_id(target)
+            .ok_or("avatar")?
+            .dyn_into()?;
+        let row = input.closest(".studio-author-row")?.ok_or("author")?;
+        let image = row.query_selector("img")?.ok_or("preview")?;
+        if path.is_empty() {
+            image.remove_attribute("src")?;
+        } else {
+            image.set_attribute("src", path)?;
+        }
+        input.set_value(path);
+        let changed = input.default_value() != path;
+        row.toggle_attribute_with_force("data-im-changed", changed)?;
+        let submit = row.query_selector("button[type=submit]")?.ok_or("save")?;
+        if changed {
+            self.invalidate();
+            let _ = submit.dyn_into::<HtmlElement>()?.focus();
+        }
+        Ok(())
+    }
+
     fn insert_pictures(&self, pictures: &[(String, String)]) {
         if pictures.is_empty()
             || pictures
@@ -199,11 +232,7 @@ impl Shell {
         let Ok(input) = Event::new_with_event_init_dict("input", &init) else {
             return;
         };
-        if let Some(avatar) = self
-            .doc
-            .get_element_by_id("author-image")
-            .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
-        {
+        if let Some(target) = dialog.get_attribute("data-avatar-input") {
             let path = &pictures[0].0;
             if pictures.len() != 1
                 || private_media(path)
@@ -212,10 +241,10 @@ impl Shell {
                 self.picker_status("头像只支持 PNG 图片。");
                 return;
             }
-            avatar.set_value(path);
             dialog.close();
-            let _ = avatar.dispatch_event(&input);
-            let _ = avatar.focus();
+            if self.stage_avatar(&target, path).is_err() {
+                self.error("无法预览头像，请重新选择。");
+            }
             return;
         }
         let Some(source) = self

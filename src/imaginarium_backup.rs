@@ -71,6 +71,7 @@ enum RecordKind {
     Draft,
     Gate,
     Media,
+    Author,
     Other,
 }
 
@@ -128,7 +129,7 @@ fn classify(path: &str) -> Option<RecordKind> {
         {
             Some(RecordKind::Media)
         }
-        ["author-avatar", key] if encoded_id(key, ".json") => Some(RecordKind::Other),
+        ["author-avatar", key] if encoded_id(key, ".json") => Some(RecordKind::Author),
         ["site", "draft.json" | "current.json"] => Some(RecordKind::Other),
         [
             "site",
@@ -173,6 +174,7 @@ fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
                 | "updated"
         ),
         RecordKind::Media => matches!(key.as_str(), "filename" | "width" | "height"),
+        RecordKind::Author => key == "profile",
         RecordKind::Other => false,
     }) && fields.iter().fold(0usize, |size, (key, text)| {
         size.saturating_add(key.len()).saturating_add(text.len())
