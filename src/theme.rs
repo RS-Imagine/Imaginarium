@@ -1066,7 +1066,7 @@ fn page_styles(css: &mut String) {
         &[
             ("justify-content", "center"),
             ("gap", "6px"),
-            ("padding-inline", "8px"),
+            ("padding-inline", ".25rem"),
         ],
     );
     css.push_str("@container (12rem <= width < 20rem) {\n");
