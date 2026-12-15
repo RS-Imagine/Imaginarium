@@ -428,7 +428,7 @@ fn system(css: &mut String) {
     margin-block-end: 7px;
   }
   /* Resolve the animated glint on each surface, not on the ancestor body. */
-  .glass-app :is(.glass-surface,.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.return-link,
+  .glass-app :is(.glass-surface,.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.reader-button,
                  .reader-search button,.studio-button,.studio-live-switch button) {
     --im-glint: radial-gradient(ellipse at var(--im-local-glint-x,var(--im-glint-x)) -16%,
       color-mix(in srgb,var(--im-gleam) calc(var(--im-glint-strength) * 100%),transparent),transparent 63%);
@@ -485,12 +485,12 @@ fn system(css: &mut String) {
     box-shadow: inset 0 1px 0 var(--im-rim),inset 0 0 0 1px var(--im-edge);
     border-radius: 16px;
   }
-  .glass-app :is(.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.return-link,
+  .glass-app :is(.calendar-nav a,.calendar-cell a,.narrow-calendar,.feature-read,.reader-button,
       .reader-search button,.studio-button,.studio-live-switch button) {
     --im-glint-strength: .28;
     background-image: var(--im-glint),linear-gradient(145deg,var(--im-light),transparent 78%);
   }
-  .glass-app :is(.feature-read,.return-link,.narrow-calendar,.reader-search button,
+  .glass-app :is(.feature-read,.reader-button,.narrow-calendar,.reader-search button,
       .studio-button:not(.is-primary):not(.is-danger)) {
     border-color: var(--im-edge);
     box-shadow: inset 0 1px 0 var(--im-rim),0 2px 10px var(--im-shadow);
@@ -507,18 +507,18 @@ fn system(css: &mut String) {
     border-color: var(--im-edge);
     box-shadow: inset 0 1px 4px var(--im-shadow), 0 1px 0 var(--im-rim);
   }
-  .glass-app :is(.studio-button,.reader-search button,.narrow-calendar,.feature-read,.return-link):not(:disabled):active {
+  .glass-app :is(.studio-button,.reader-search button,.narrow-calendar,.feature-read,.reader-button):not(:disabled):active {
     --im-glint-x: 70%;
     --im-glint-strength: .87;
   }
   @media (hover: hover) and (pointer: fine) {
     .glass-app :is(.glass-glint-track,.glass-lifted,
-       .studio-button,.calendar-nav a,.feature-read,.return-link,.reader-search button):hover {
+       .studio-button,.calendar-nav a,.feature-read,.reader-button,.reader-search button):hover {
       --im-glint-x: 77%;
       --im-glint-strength: .84;
     }
   }
-  .glass-app :is(.studio-button,.reader-search button,.feature-read,.return-link):focus-visible,
+  .glass-app :is(.studio-button,.reader-search button,.feature-read,.reader-button):focus-visible,
   .glass-app :is(.glass-glint-track,.glass-lifted):has(:focus-visible) {
     --im-glint-x: 64%;
     --im-glint-strength: .76;
@@ -527,12 +527,12 @@ fn system(css: &mut String) {
     .glass-app :is(.glass-glint-track,.glass-lifted) {
       transition: --im-glint-x 520ms var(--im-ease),--im-glint-strength 260ms var(--im-ease);
     }
-    .glass-app :is(.studio-button,.calendar-nav a,.narrow-calendar,.feature-read,.return-link,
+    .glass-app :is(.studio-button,.calendar-nav a,.narrow-calendar,.feature-read,.reader-button,
         .reader-search button,.studio-live-switch button) {
       transition: scale 280ms var(--im-release),--im-glint-x 360ms var(--im-ease),
         --im-glint-strength 220ms var(--im-ease),background-color 180ms var(--im-ease);
     }
-    .glass-app :is(.studio-button,.narrow-calendar,.feature-read,.return-link,
+    .glass-app :is(.studio-button,.narrow-calendar,.feature-read,.reader-button,
         .reader-search button,.studio-live-switch button):not(:disabled):active {
       scale: .968; transition-duration: 95ms;
     }

@@ -414,7 +414,7 @@ pub fn stylesheet() -> String {
     css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
     rule(
         &mut css,
-        ".return-link, .feature-read, .primary-nav a",
+        ".reader-button, .feature-read, .primary-nav a",
         &[("transition", "background-color 140ms ease")],
     );
     css.push_str("}\n");
@@ -1040,7 +1040,7 @@ fn page_styles(css: &mut String) {
     );
     rule(
         css,
-        ".about-entry:hover",
+        ".site-context .about-entry:hover",
         &[("text-decoration", "underline")],
     );
     rule(
@@ -1048,6 +1048,45 @@ fn page_styles(css: &mut String) {
         ".about-entry .ui-icon",
         &[("width", "16px"), ("height", "16px")],
     );
+    // The desktop side card is narrower than most phone cards.
+    rule(css, ".home-intro", &[("container-type", "inline-size")]);
+    rule(
+        css,
+        ".home-actions",
+        &[
+            ("display", "grid"),
+            ("gap", "8px"),
+            ("margin-block-start", ".875rem"),
+            ("max-inline-size", "24rem"),
+        ],
+    );
+    rule(
+        css,
+        ".home-actions .reader-button",
+        &[
+            ("justify-content", "center"),
+            ("gap", "6px"),
+            ("padding-inline", "8px"),
+        ],
+    );
+    css.push_str("@container (12rem <= width < 20rem) {\n");
+    rule(
+        css,
+        ".home-actions",
+        &[("grid-template-columns", "1fr 1fr")],
+    );
+    rule(
+        css,
+        ".home-actions > :first-child",
+        &[("grid-column", "1 / -1")],
+    );
+    css.push_str("}\n@container (width >= 20rem) {\n");
+    rule(
+        css,
+        ".home-actions",
+        &[("grid-template-columns", "1.3fr 1fr 1fr")],
+    );
+    css.push_str("}\n");
     rule(
         css,
         ".section-label",
@@ -1295,7 +1334,7 @@ fn page_styles(css: &mut String) {
     );
     rule(
         css,
-        ".return-link",
+        ".reader-button",
         &[
             ("gap", ".5rem"),
             ("border-radius", "14px"),
@@ -1306,7 +1345,7 @@ fn page_styles(css: &mut String) {
     );
     rule(
         css,
-        ".return-link:hover",
+        ".reader-button:hover",
         &[("background", "var(--selected)")],
     );
 }

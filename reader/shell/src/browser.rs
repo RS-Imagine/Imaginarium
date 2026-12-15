@@ -19,7 +19,7 @@ use web_sys::{
 
 type Result<T> = std::result::Result<T, JsValue>;
 
-const TABS: [&str; 4] = ["/", "/articles/", "/shorts/", "/about/"];
+const TABS: [&str; 5] = ["/", "/articles/", "/shorts/", "/about/", "/archive/"];
 
 struct Shell {
     window: Window,
@@ -81,9 +81,6 @@ pub fn start() -> Result<()> {
             path,
             required(nav.query_selector(&format!("a[href='{path}']"))?)?,
         ));
-    }
-    if let Some(archive) = nav.query_selector("a[href='/archive/']")? {
-        links.push(("/archive/", archive));
     }
     // Before installing any interception, check for the browser primitives we use.
     DomParser::new()?;
@@ -192,13 +189,31 @@ fn address(window: &Window) -> Result<String> {
 // other origins retain native link behavior, including modifier clicks.
 fn reader_path(path: &str) -> bool {
     TABS.contains(&path)
-        || matches!(path, "/search/" | "/archive/")
+        || path == "/search/"
         || ((path.starts_with("/articles/")
             || path.starts_with("/shorts/")
             || path.starts_with("/post/author/"))
             && path.ends_with('/')
             && !path.contains("/media/")
             && !path.contains("/author-avatar/"))
+}
+
+// Lists and their filters live in the home shell. A lone "page" or "author"
+// after the section can be a real detail slug, not a list route.
+fn shell_view(route: &str) -> bool {
+    let path = route.split_once('?').map_or(route, |(path, _)| path);
+    let mut parts = path.trim_matches('/').split('/');
+    TABS.contains(&path)
+        || matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some("shorts"), Some("calendar"), _)
+                | (
+                    Some("articles" | "shorts"),
+                    Some("page" | "author"),
+                    Some(_)
+                )
+                | (Some("post"), Some("author"), Some(_))
+        )
 }
 
 impl Shell {
@@ -243,9 +258,11 @@ impl Shell {
             }
             return;
         }
-        let Ok(base) = self.window.location().href() else {
+        let Ok(origin) = self.window.location().origin() else {
             return;
         };
+        // A relative link belongs to the rendered view, not the visible "/".
+        let base = format!("{origin}{}", self.current.borrow());
         let Ok(url) = Url::new_with_base(&raw, &base) else {
             return;
         };
@@ -254,7 +271,7 @@ impl Shell {
         if !path.ends_with('/') && !path.contains('.') {
             path.push('/');
         }
-        if self.window.location().origin().ok().as_deref() != Some(&url.origin())
+        if origin != url.origin()
             || !url.username().is_empty()
             || !url.password().is_empty()
             || !reader_path(&path)
@@ -289,11 +306,11 @@ impl Shell {
         Ok(())
     }
 
-    // A tab switch from the home shell does not touch History. Shareable
-    // routes replace the current entry only after the response is validated.
+    // Only the destination determines the address, including a return from
+    // a direct link. Keep explicit anchors and detail URLs shareable.
     fn replace_address(&self, next: &str, hash: &str) -> Result<()> {
         let current = address(&self.window)?;
-        let path = if current == "/" && TABS.contains(&next) && hash.is_empty() {
+        let path = if hash.is_empty() && shell_view(next) {
             "/"
         } else {
             next

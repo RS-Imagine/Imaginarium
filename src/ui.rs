@@ -273,6 +273,7 @@ pub enum Glyph {
     Notes,
     About,
     Calendar,
+    Rss,
     Image,
     Settings,
     Read,
@@ -317,6 +318,10 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
                     rect { x: "3.5", y: "5.5", width: "17", height: "15", rx: "2" }
                     path { d: "M8 3.5v4m8-4v4m-12.5 3h17m-13 5h2m4 0h2" }
                 },
+                Glyph::Rss => rsx! {
+                    circle { cx: "5.5", cy: "18.5", r: "1.5", fill: "currentColor", stroke: "none" }
+                    path { d: "M4.5 11A8.5 8.5 0 0 1 13 19.5M4.5 4.5a15 15 0 0 1 15 15" }
+                },
                 Glyph::Settings => rsx! {
                     path { d: "M3 7h3m5 0h10M3 17h10m5 0h3" }
                     circle { cx: "8.5", cy: "7", r: "2.5" }
@@ -339,11 +344,26 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
 }
 
 #[component]
-pub(crate) fn AboutEntry() -> Element {
+pub(crate) fn AboutEntry(#[props(default)] shortcuts: bool) -> Element {
+    let class = if shortcuts {
+        "tap-link about-entry reader-button"
+    } else {
+        "tap-link about-entry"
+    };
+    let link = |href: &str, icon: Glyph, label: &str| {
+        rsx! {
+            a { class, href: "{href}", OutlineIcon { icon } "{label}" }
+        }
+    };
+    let about = link(ABOUT_URL, Glyph::About, "更多关于本站");
+    if !shortcuts {
+        return about;
+    }
     rsx! {
-        a { class: "tap-link about-entry", href: ABOUT_URL,
-            OutlineIcon { icon: Glyph::About }
-            "更多关于本站"
+        div { class: "home-actions",
+            {about}
+            {link("/feed.xml", Glyph::Rss, "订阅 RSS")}
+            {link("/archive/", Glyph::Calendar, "文章归档")}
         }
     }
 }
@@ -452,7 +472,7 @@ pub(crate) fn article_reading(
                     div { class: "prose markdown-body article-prose", dangerous_inner_html: markdown.html.as_str() }
                 }
                 footer { class: "article-footer",
-                    a { class: "tap-link return-link", href: "{list_url}",
+                    a { class: "tap-link reader-button", href: "{list_url}",
                         span { aria_hidden: "true", "←" }
                         "返回文章列表"
                     }

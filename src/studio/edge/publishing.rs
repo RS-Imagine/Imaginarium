@@ -631,11 +631,7 @@ fn home(
                 aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
                     h2 { "{ABOUT_TITLE}" }
                     p { class: "page-summary", "{site.description}" }
-                    AboutEntry {}
-                    span { aria_hidden: "true", " · " }
-                    a { class: "tap-link about-entry", href: "/feed.xml", "订阅 RSS" }
-                    span { aria_hidden: "true", " · " }
-                    a { class: "tap-link about-entry", href: "/archive/", "文章归档" }
+                    AboutEntry { shortcuts: true }
                 }
                 div { class: "reader-stack home-writing",
                     section { class: "panel glass-surface feature-panel glass-lifted glass-glint-track", aria_labelledby: "writing-title",
@@ -1278,7 +1274,7 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
                 div { class: "prose markdown-body article-prose", dangerous_inner_html: rendered.html }
             }
             footer { class: "article-footer",
-                a { class: "tap-link return-link", href: list_path(kind),
+                a { class: "tap-link reader-button", href: list_path(kind),
                     span { aria_hidden: "true", "←" }
                     "返回{kind.label()}列表"
                 }
@@ -1322,7 +1318,7 @@ fn reading_problem(code: u16, message: &str) -> Result<Response> {
             section { class: "panel glass-surface article-reading glass-reading",
                 h1 { "{title}" }
                 p { "{message}" }
-                a { class: "tap-link return-link", href: ROOT, "返回公开阅读" }
+                a { class: "tap-link reader-button", href: ROOT, "返回公开阅读" }
             }
         },
         &SiteSettings::default(),
