@@ -104,13 +104,21 @@ fn is_local_https(url: &Url) -> bool {
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response> {
+    use routes::Reader;
     let content_policy = if matches!(
         routes::reader(&request.path()),
-        routes::Reader::List(Kind::Short) | routes::Reader::Numbered(Kind::Short, _)
+        Reader::Home
+            | Reader::List(_)
+            | Reader::Numbered(..)
+            | Reader::Author(..)
+            | Reader::Detail(..)
+            | Reader::Calendar(_)
+            | Reader::Archive
+            | Reader::About
+            | Reader::Search
     ) {
-        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
-    } else if matches!(routes::reader(&request.path()), routes::Reader::Search) {
-        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        // Every reader document can display the same-origin GET search form.
+        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
     } else if !routes::studio(&request.path()) {
         "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     } else {

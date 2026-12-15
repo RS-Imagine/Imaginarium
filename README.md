@@ -2,7 +2,7 @@
 
 用 Rust 和 Dioxus 搭建个人写作站。读者从 `/` 进入，站长在同一个域名的 `/studio/` 写作。一个 Cloudflare Worker 负责渲染和发布，一个私有 R2 桶保存内容。发布文章或短记不需要重新部署。
 
-前台与 Studio 共用暖色明暗主题、Dioxus 导航和玻璃材质。手机上，常用栏目放在底部悬浮栏；宽屏改用侧栏。支持同页切换的入口在请求较慢时显示骨架，禁用浏览器脚本时仍可用普通链接。
+前台与 Studio 共用暖色明暗主题、Dioxus 导航和玻璃材质。手机上，常用栏目放在底部悬浮栏；宽屏改用侧栏。站内同页切换保留导航骨架；较慢的请求会显示轻量加载占位，当前内容仍可见。外链、下载等保持浏览器原生行为；禁用浏览器脚本时仍可用普通链接。
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/RS-Imagine/Imaginarium/tree/main)
 

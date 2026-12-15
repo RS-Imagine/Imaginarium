@@ -1,5 +1,6 @@
 //! Shared by the two browser Wasm entry points, never the server.
 //! Fast loads never paint a placeholder. Superseding a read drops its timer.
+use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     AbortController, Document, Element, Event, EventTarget, HtmlElement, PointerEvent, Window,
@@ -22,15 +23,19 @@ pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
     let Some(dock) = nav.dyn_ref::<HtmlElement>() else {
         return Ok(());
     };
+    // Coalesce fast pointer streams to a single geometry read and paint
+    // per frame. There is no frame scheduled unless the pointer moves.
+    let position = Rc::new(Cell::new(None::<(i32, i32)>));
+    let scheduled = Rc::new(Cell::new(None::<i32>));
     let element = dock.clone();
+    let pointer_at = position.clone();
+    let queued = scheduled.clone();
     let mut last = None;
-    listen(nav, "pointermove", move |event| {
-        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+    let draw = Closure::<dyn FnMut()>::new(move || {
+        queued.set(None);
+        let Some((client_x, client_y)) = pointer_at.take() else {
             return;
         };
-        if pointer.pointer_type() == "touch" || !pointer.is_primary() {
-            return;
-        }
         let rect = element.get_bounding_client_rect();
         if rect.width() <= 0. || rect.height() <= 0. {
             return;
@@ -38,8 +43,8 @@ pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
         let quantize = |position: i32, start: f64, size: f64| {
             (50. * ((f64::from(position) - start) / size).clamp(0., 1.)).round() as u8 * 2
         };
-        let x = quantize(pointer.client_x(), rect.left(), rect.width());
-        let y = quantize(pointer.client_y(), rect.top(), rect.height());
+        let x = quantize(client_x, rect.left(), rect.width());
+        let y = quantize(client_y, rect.top(), rect.height());
         let style = element.style();
         if last == Some((x, y))
             && !style
@@ -52,9 +57,31 @@ pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
         let _ = style.set_property("--glass-pointer-x", &format!("{x}%"));
         let _ = style.set_property("--glass-pointer-y", &format!("{y}%"));
         last = Some((x, y));
+    });
+    let pointer_at = position.clone();
+    let queued = scheduled.clone();
+    let scheduler = window.clone();
+    listen(nav, "pointermove", move |event| {
+        let Some(pointer) = event.dyn_ref::<PointerEvent>() else {
+            return;
+        };
+        if pointer.pointer_type() == "touch" || !pointer.is_primary() {
+            return;
+        }
+        pointer_at.set(Some((pointer.client_x(), pointer.client_y())));
+        if queued.get().is_none()
+            && let Ok(id) = scheduler.request_animation_frame(draw.as_ref().unchecked_ref())
+        {
+            queued.set(Some(id));
+        }
     })?;
     let element = dock.clone();
+    let scheduler = window.clone();
     listen(nav, "pointerleave", move |_| {
+        position.set(None);
+        if let Some(id) = scheduled.take() {
+            let _ = scheduler.cancel_animation_frame(id);
+        }
         let _ = element.style().remove_property("--glass-pointer-x");
         let _ = element.style().remove_property("--glass-pointer-y");
     })?;

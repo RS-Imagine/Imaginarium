@@ -23,6 +23,7 @@ struct Load {
     search: bool,
     draft: bool,
     auto: bool,
+    logout: bool,
 }
 
 const EDITOR_FIELDS: &[&str] = &[
@@ -42,6 +43,8 @@ struct Shell {
     generation: Cell<u64>,
     feedback: RefCell<Option<ReadFeedback>>,
     posting: Cell<bool>,
+    edited_while_posting: Cell<bool>,
+    composing: Cell<bool>,
     search_timer: Cell<Option<i32>>,
     search_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     search_form: RefCell<Option<HtmlFormElement>>,
@@ -72,6 +75,8 @@ fn start() -> Result<()> {
         generation: Cell::new(0),
         feedback: RefCell::new(None),
         posting: Cell::new(false),
+        edited_while_posting: Cell::new(false),
+        composing: Cell::new(false),
         search_timer: Cell::new(None),
         search_callback: RefCell::new(None),
         search_form: RefCell::new(None),
@@ -113,6 +118,7 @@ fn start() -> Result<()> {
         if key.key().eq_ignore_ascii_case("s")
             && (key.ctrl_key() || key.meta_key())
             && !key.alt_key()
+            && !key.is_composing()
             && s.doc.get_element_by_id("studio-edit-form").is_some()
         {
             event.prevent_default();
@@ -189,13 +195,23 @@ impl Shell {
             .is_some()
     }
 
-    fn may_navigate(&self) -> bool {
-        self.may_leave()
-            && (!self.changed_form()
-                || self
-                    .win
-                    .confirm_with_message("当前表单有未保存的修改。确定放弃并切换吗？")
-                    .unwrap_or(false))
+    fn may_navigate(&self, submitting: Option<&HtmlFormElement>) -> bool {
+        if submitting.is_none_or(|form| form.id() != "studio-edit-form") && !self.may_leave() {
+            return false;
+        }
+        let other_changes = self
+            .doc
+            .query_selector_all("#main form[data-im-changed]")
+            .is_ok_and(|forms| {
+                (0..forms.length()).any(|i| {
+                    submitting.is_none_or(|form| !form.is_same_node(forms.item(i).as_ref()))
+                })
+            });
+        !other_changes
+            || self
+                .win
+                .confirm_with_message("当前表单有未保存的修改。确定放弃并切换吗？")
+                .unwrap_or(false)
     }
 
     fn may_leave(&self) -> bool {
@@ -209,42 +225,21 @@ impl Shell {
     }
 
     fn editor_values(&self) -> Vec<(&'static str, String)> {
-        [
-            "draft-title",
-            "draft-date",
-            "draft-updated",
-            "draft-markdown",
-            "draft-summary",
-            "draft-authors",
-        ]
-        .into_iter()
-        .filter_map(|id| {
-            let el = self.doc.get_element_by_id(id)?;
-            let value = el
-                .dyn_ref::<HtmlInputElement>()
-                .map(HtmlInputElement::value)
-                .or_else(|| {
-                    el.dyn_ref::<HtmlTextAreaElement>()
-                        .map(HtmlTextAreaElement::value)
-                })?;
-            Some((id, value))
-        })
-        .collect()
-    }
-
-    fn restore_edit_values(&self, values: &[(&str, String)]) {
-        for (id, value) in values {
-            if let Some(el) = self.doc.get_element_by_id(id) {
-                if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
-                    input.set_value(value);
-                }
-                if let Some(area) = el.dyn_ref::<HtmlTextAreaElement>() {
-                    area.set_value(value);
-                }
-            }
-        }
-        self.hints();
-        self.repaint();
+        EDITOR_FIELDS
+            .iter()
+            .copied()
+            .filter_map(|id| {
+                let el = self.doc.get_element_by_id(id)?;
+                let value = el
+                    .dyn_ref::<HtmlInputElement>()
+                    .map(HtmlInputElement::value)
+                    .or_else(|| {
+                        el.dyn_ref::<HtmlTextAreaElement>()
+                            .map(HtmlTextAreaElement::value)
+                    })?;
+                Some((id, value))
+            })
+            .collect()
     }
 
     fn target(&self, href: &str) -> Option<Url> {
@@ -328,7 +323,7 @@ impl Shell {
                 }
                 return;
             }
-            if self.may_navigate() {
+            if self.may_navigate(None) {
                 self.load(
                     url,
                     None,
@@ -338,7 +333,7 @@ impl Shell {
                     },
                 );
             }
-        } else if self.posting.get() || !self.may_navigate() {
+        } else if self.posting.get() || !self.may_navigate(None) {
             event.prevent_default();
         } else {
             self.leaving.set(true);
@@ -365,7 +360,7 @@ impl Shell {
             return;
         }
         event.prevent_default();
-        if form.id() != "studio-edit-form" && !self.may_leave() {
+        if self.composing.get() || !self.may_navigate(Some(&form)) {
             return;
         }
         let submitter = event
@@ -417,6 +412,7 @@ impl Shell {
                 None
             }
         };
+        let logout = posting && url.pathname() == "/studio/logout";
         self.load(
             url,
             body,
@@ -425,6 +421,7 @@ impl Shell {
                 search,
                 draft: form.id() == "studio-edit-form",
                 auto,
+                logout,
             },
         );
         Ok(())
@@ -437,16 +434,32 @@ impl Shell {
         if !self.posting.get() && self.request.borrow().is_some() {
             self.invalidate();
         }
-        if event.type_() == "compositionstart"
-            || event
-                .dyn_ref::<InputEvent>()
-                .is_some_and(InputEvent::is_composing)
-        {
+        if self.posting.get() {
+            self.edited_while_posting.set(true);
+        }
+        self.composing.set(
+            event.type_() == "compositionstart"
+                || event
+                    .dyn_ref::<InputEvent>()
+                    .is_some_and(InputEvent::is_composing),
+        );
+        if self.composing.get() {
             self.cancel_search_timer();
             self.cancel_autosave();
             return;
         }
-        if let Ok(Some(form)) = element.closest("#main form[method=post]:not(#studio-edit-form)") {
+        // Publication slugs are associated with the header form by its ID,
+        // not by ancestry. Treat them like fields inside the form.
+        let form = element
+            .dyn_ref::<HtmlInputElement>()
+            .and_then(HtmlInputElement::form)
+            .map(Element::from)
+            .or_else(|| element.closest("form").ok().flatten());
+        if let Some(form) = form
+            && form
+                .matches("#main form[method=post]:not(#studio-edit-form)")
+                .unwrap_or(false)
+        {
             let _ = form.set_attribute("data-im-changed", "");
         }
         if element.id() == "draft-markdown" {
@@ -495,8 +508,15 @@ impl Shell {
         }
     }
 
-    fn invalidate(&self) {
+    fn finish_feedback(&self) {
         self.feedback.take();
+        if let Some(main) = self.doc.get_element_by_id("main") {
+            let _ = main.remove_attribute("aria-busy");
+        }
+    }
+
+    fn invalidate(&self) {
+        self.finish_feedback();
         self.status("");
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(request) = self.request.borrow_mut().take() {
@@ -531,6 +551,7 @@ impl Shell {
     fn schedule_autosave(&self) {
         self.cancel_autosave();
         if self.posting.get()
+            || self.composing.get()
             || self.autosave_blocked.get()
             || !self.dirty()
             || self.article_form().is_none()
@@ -551,7 +572,7 @@ impl Shell {
     }
 
     fn save_editor(self: &Rc<Self>, auto: bool) -> bool {
-        if self.posting.get() {
+        if self.posting.get() || self.composing.get() {
             return false;
         }
         let Some(form) = self
@@ -596,31 +617,22 @@ impl Shell {
             "正在加载。"
         });
         self.posting.set(mode.posting);
+        self.edited_while_posting.set(false);
         self.active_draft_save.set(mode.draft);
         if mode.draft {
             self.autosave_status("正在保存。");
         }
         let s = self.clone();
         let version = self.generation.get();
-        // Only a clean, explicit section GET can fall back to a regular link.
-        // Never replay submissions, replace a search field, or mask an editor.
-        let section = !mode.posting
-            && !mode.search
-            && self.doc.get_element_by_id("studio-edit-form").is_none()
-            && !self.changed_form()
-            && matches!(
-                url.pathname().as_str(),
-                "/studio/"
-                    | "/studio/articles"
-                    | "/studio/shorts"
-                    | "/studio/authors"
-                    | "/studio/media"
-                    | "/studio/settings"
-            );
-        let fallback = section.then(|| url.href());
-        if section {
+        // Use delayed feedback for all clean reads, including editor, preview
+        // and pagination. Never obscure an active search box or unsaved input.
+        if !mode.posting && !mode.search && !self.dirty() && !self.changed_form() {
             self.feedback
                 .replace(ReadFeedback::begin(&self.win, &self.doc));
+        } else if !mode.auto
+            && let Some(main) = self.doc.get_element_by_id("main")
+        {
+            let _ = main.set_attribute("aria-busy", "true");
         }
         let before = self.editor_values();
         spawn_local(async move {
@@ -629,7 +641,7 @@ impl Shell {
                 return;
             }
             s.request.borrow_mut().take();
-            s.feedback.take();
+            s.finish_feedback();
             s.posting.set(false);
             s.active_draft_save.set(false);
             let newer: Vec<_> = s
@@ -647,24 +659,18 @@ impl Shell {
                 s.schedule_autosave();
                 return;
             }
-            let reply_code = result.as_ref().map(|(_, _, status)| *status).unwrap_or(0);
+            // A slow settings / upload response must not erase subsequent edits.
+            if mode.posting && !mode.draft && !mode.logout && s.edited_while_posting.get() {
+                s.status("");
+                s.error("提交期间有新输入，已保留在当前页面。请核对保存结果。");
+                return;
+            }
             let outcome = match result {
-                Ok(response) if mode.auto => s.apply_auto_response(response, &newer),
-                Ok(response) => s
-                    .mount_response(response, mode.search, !mode.posting && !mode.search)
-                    .map(|()| {
-                        if !newer.is_empty() {
-                            s.restore_edit_values(&newer);
-                        }
-                    }),
+                Ok(response) => s.mount_response(response, &mode, &newer),
                 Err(_) => Err("网络请求未完成，当前输入已保留。请核对最近版本后重试。".into()),
             };
+            s.status("");
             match outcome {
-                Ok(()) if mode.draft && reply_code >= 400 => {
-                    s.autosave_blocked.set(true);
-                    s.queued_navigation.borrow_mut().take();
-                    s.autosave_status("没有保存，请检查提示。");
-                }
                 Ok(()) => {
                     s.status("工作台已更新。");
                     if mode.draft {
@@ -699,155 +705,143 @@ impl Shell {
                     }
                 }
                 Err(message) if mode.draft => s.auto_error(&message),
-                Err(message) => {
-                    s.error(&message);
-                    if let Some(href) = fallback.filter(|_| !s.changed_form() && !s.dirty()) {
-                        let _ = s.win.location().assign(&href);
-                    }
-                }
+                Err(message) => s.error(&message),
             }
         });
     }
 
-    fn apply_auto_response(
-        &self,
-        response: (String, String, u16),
-        newer: &[(&str, String)],
-    ) -> std::result::Result<(), String> {
-        let (href, html, status) = &response;
-        let unavailable = || "保存响应不能确认，当前输入已保留。".to_owned();
-        if *status == 401
-            || self
-                .target(href)
-                .is_some_and(|u| u.pathname() == "/studio/login")
-        {
-            return Err("登录已失效；未保存输入仍在编辑器。请先复制稿件再登录。".into());
-        }
-        let incoming = DomParser::new()
-            .map_err(|_| unavailable())?
-            .parse_from_string(html, SupportedType::TextHtml)
-            .map_err(|_| unavailable())?;
-        if *status >= 400 {
-            return Err(incoming
-                .query_selector(".studio-edit-error")
-                .ok()
-                .flatten()
-                .and_then(|el| el.text_content())
-                .unwrap_or_else(|| {
-                    if *status == 409 {
-                        "这篇稿件已在其他标签页更新，未覆盖新版本；你的输入仍保留。".into()
-                    } else {
-                        unavailable()
-                    }
-                }));
-        }
-        let rev = incoming
-            .query_selector("#studio-edit-form input[name=revision]")
-            .map_err(|_| unavailable())?
-            .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
-            .ok_or_else(unavailable)?;
-        let current_form = self
+    // Preserve the actual writing controls on first save, manual save and
+    // autosave. Replacing even a focused-then-restored textarea loses IME state,
+    // the native undo stack and the soft keyboard on some mobile browsers.
+    fn update_editor(&self, incoming: &Element, newer: &[(&str, String)]) -> Result<()> {
+        let old = self
             .doc
             .get_element_by_id("studio-edit-form")
-            .ok_or_else(unavailable)?;
-        let old_revision = current_form
-            .query_selector("input[name=revision]")
-            .map_err(|_| unavailable())?
-            .and_then(|el| el.dyn_into::<HtmlInputElement>().ok());
-        let focus = self.editor_focus();
-        if let Some(current) = old_revision {
-            // Advance the CAS token and baselines without replacing the active editor.
-            current.set_value(&rev.value());
-            let _ = current_form.remove_attribute("data-uncommitted");
-            for &id in EDITOR_FIELDS {
-                let Some(original) = incoming.get_element_by_id(id) else {
-                    continue;
-                };
-                let Some(field) = self.doc.get_element_by_id(id) else {
-                    continue;
-                };
-                let more = newer
-                    .iter()
-                    .find_map(|(key, value)| (*key == id).then_some(value.as_str()));
-                if let (Some(field), Some(original)) = (
-                    field.dyn_ref::<HtmlInputElement>(),
-                    original.dyn_ref::<HtmlInputElement>(),
-                ) {
-                    let baseline = original.default_value();
-                    field.set_default_value(&baseline);
-                    let desired = more.unwrap_or(&baseline);
-                    if field.value() != desired {
-                        field.set_value(desired);
-                    }
-                }
-                if let (Some(field), Some(original)) = (
-                    field.dyn_ref::<HtmlTextAreaElement>(),
-                    original.dyn_ref::<HtmlTextAreaElement>(),
-                ) && let Ok(baseline) = original.default_value()
-                {
-                    let _ = field.set_default_value(&baseline);
-                    let desired = more.unwrap_or(&baseline);
-                    if field.value() != desired {
-                        field.set_value(desired);
-                    }
-                }
-            }
-            if let (Ok(Some(current)), Ok(Some(fresh))) = (
-                self.doc.query_selector(".studio-save-state"),
-                incoming.query_selector(".studio-save-state"),
-            ) {
-                if let Some(parent) = current.parent_node() {
-                    let _ = parent.replace_child(&fresh, &current);
-                }
-            }
-        } else {
-            // First save must swap the create form for one with the stable article ID.
-            self.mount_response(response, false, false)?;
-            self.restore_edit_values(newer);
+            .ok_or("editor")?;
+        let form = incoming
+            .query_selector("#studio-edit-form")?
+            .ok_or("editor")?;
+        let action = form.get_attribute("action").ok_or("action")?;
+        let token = old
+            .query_selector("input[name=revision], input[name=draft_id]")?
+            .ok_or("token")?;
+        let revision = form
+            .query_selector("input[name=revision]")?
+            .ok_or("revision")?;
+        let path = self
+            .target(&old.get_attribute("action").ok_or("action")?)
+            .ok_or("path")?
+            .pathname();
+        let expected = match path.strip_suffix("/new") {
+            Some(base) => format!("{base}/{}/edit", token.get_attribute("value").ok_or("id")?),
+            None => path,
+        };
+        if self
+            .target(&action)
+            .is_none_or(|url| url.pathname() != expected)
+        {
+            return Err("wrong draft".into());
         }
-        if let Some((id, start, end)) = focus {
-            self.restore_focus(&id, start, end);
+        old.set_attribute("action", &action)?;
+        old.replace_child(&revision, &token)?;
+        old.remove_attribute("data-uncommitted")?;
+        if let Some(error) = old.query_selector(".studio-edit-error")? {
+            error.remove();
+        }
+        for selector in [
+            ".studio-editor-heading",
+            ".studio-save-state",
+            ".studio-picker-sheet",
+            ".studio-picker-desktop",
+        ] {
+            if let (Some(current), Some(fresh)) = (
+                old.query_selector(selector)?,
+                form.query_selector(selector)?,
+            ) {
+                current.replace_with_with_node_1(&fresh)?;
+            }
+        }
+        for &id in EDITOR_FIELDS {
+            let Some(original) = incoming.query_selector(&format!("#{id}"))? else {
+                continue;
+            };
+            let Some(field) = self.doc.get_element_by_id(id) else {
+                continue;
+            };
+            let more = newer
+                .iter()
+                .find_map(|(key, value)| (*key == id).then_some(value.as_str()));
+            if let (Some(field), Some(original)) = (
+                field.dyn_ref::<HtmlInputElement>(),
+                original.dyn_ref::<HtmlInputElement>(),
+            ) {
+                let baseline = original.default_value();
+                field.set_default_value(&baseline);
+                let desired = more.unwrap_or(&baseline);
+                if field.value() != desired {
+                    field.set_value(desired);
+                }
+            }
+            if let (Some(field), Some(original)) = (
+                field.dyn_ref::<HtmlTextAreaElement>(),
+                original.dyn_ref::<HtmlTextAreaElement>(),
+            ) && let Ok(baseline) = original.default_value()
+            {
+                let _ = field.set_default_value(&baseline);
+                let desired = more.unwrap_or(&baseline);
+                if field.value() != desired {
+                    field.set_value(desired);
+                }
+            }
         }
         self.hints();
         self.repaint();
         Ok(())
     }
 
-    fn editor_focus(&self) -> Option<(String, Option<u32>, Option<u32>)> {
-        let el = self.doc.active_element()?;
-        if !EDITOR_FIELDS.contains(&el.id().as_str()) {
-            return None;
-        }
-        if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
-            return Some((
-                el.id(),
-                input.selection_start().ok().flatten(),
-                input.selection_end().ok().flatten(),
-            ));
-        }
-        let textarea = el.dyn_ref::<HtmlTextAreaElement>()?;
-        Some((
-            el.id(),
-            textarea.selection_start().ok().flatten(),
-            textarea.selection_end().ok().flatten(),
-        ))
-    }
-
-    fn restore_focus(&self, id: &str, start: Option<u32>, end: Option<u32>) {
-        let Some(el) = self.doc.get_element_by_id(id) else {
-            return;
+    // Keep the search control and its ancestors connected. Update their
+    // siblings (including empty state, status, context and pagination) from
+    // one validated server response, without a focus / blur cycle.
+    fn update_filter(&self, incoming: &Element) -> Result<bool> {
+        let Some(input) = self.doc.get_element_by_id("studio-article-query") else {
+            return Ok(false);
         };
-        if let Some(html) = el.dyn_ref::<HtmlElement>() {
-            let _ = html.focus();
+        let Some(fresh) = incoming.query_selector("#studio-article-query")? else {
+            return Ok(false);
+        };
+        let value = fresh.dyn_ref::<HtmlInputElement>().ok_or("input")?.value();
+        let control = input.dyn_ref::<HtmlInputElement>().ok_or("input")?;
+        if control.value().trim() != value {
+            control.set_value(&value);
         }
-        if let (Some(start), Some(end)) = (start, end) {
-            if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
-                let _ = input.set_selection_range(start, end);
+        control.set_default_value(&value);
+        let (mut current, mut next) = (input, fresh);
+        while current.id() != "main" {
+            if let Some(filter) = next.get_attribute("data-current-filter") {
+                current.set_attribute("data-current-filter", &filter)?;
             }
-            if let Some(area) = el.dyn_ref::<HtmlTextAreaElement>() {
-                let _ = area.set_selection_range(start, end);
+            while let Some(sibling) = current.previous_element_sibling() {
+                sibling.remove();
             }
+            while let Some(sibling) = current.next_element_sibling() {
+                sibling.remove();
+            }
+            while let Some(sibling) = next.next_element_sibling() {
+                current
+                    .parent_element()
+                    .ok_or("parent")?
+                    .append_child(&sibling)?;
+            }
+            while let Some(sibling) = next.previous_element_sibling() {
+                current
+                    .parent_element()
+                    .ok_or("parent")?
+                    .prepend_with_node_1(&sibling)?;
+            }
+            current = current.parent_element().ok_or("parent")?;
+            next = next.parent_element().ok_or("parent")?;
         }
+        Ok(true)
     }
 
     async fn receive(
@@ -891,31 +885,24 @@ impl Shell {
     fn mount_response(
         &self,
         (href, html, status): (String, String, u16),
-        search: bool,
-        navigate: bool,
+        mode: &Load,
+        newer: &[(&str, String)],
     ) -> std::result::Result<(), String> {
-        let old_editor = self.doc.get_element_by_id("studio-edit-form").is_some();
-        if (status == 401
-            || self
-                .target(&href)
-                .is_some_and(|u| u.pathname() == "/studio/login"))
-            && old_editor
+        let error = || "无法加载工作台，当前内容已保留。".to_owned();
+        let url = self.target(&href).ok_or_else(error)?;
+        let login = url.pathname() == "/studio/login";
+        if (status == 401 || login)
+            && (!mode.logout || self.edited_while_posting.get())
+            && (self.doc.get_element_by_id("studio-edit-form").is_some() || self.changed_form())
         {
             return Err(
                 "登录已失效。为保护输入，本页没有跳转；请先复制未保存内容，再重新登录。".into(),
             );
         }
-        if self
-            .target(&href)
-            .is_some_and(|u| u.pathname() == "/studio/login")
-        {
+        if login {
             self.leaving.set(true);
-            let _ = self.win.location().assign("/studio/login");
+            let _ = self.win.location().replace("/studio/login");
             return Ok(());
-        }
-        let error = || "无法加载工作台，当前内容已保留。".to_owned();
-        if self.target(&href).is_none() {
-            return Err(error());
         }
         let parsed = DomParser::new()
             .map_err(|_| error())?
@@ -924,15 +911,17 @@ impl Shell {
         let incoming = parsed
             .query_selector(".studio-shell main.studio-main#main")
             .map_err(|_| error())?;
-        let Some(incoming) = incoming else {
+        if status >= 400 || incoming.is_none() {
             return Err(parsed
-                .query_selector("h1, [role=alert]")
+                .query_selector("[role=alert]:not([hidden])")
                 .ok()
                 .flatten()
+                .or_else(|| parsed.query_selector("h1").ok().flatten())
                 .and_then(|x| x.text_content())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(error));
-        };
+        }
+        let incoming = incoming.ok_or_else(error)?;
         if incoming
             .query_selector("script,iframe,object,embed")
             .map_err(|_| error())?
@@ -940,6 +929,16 @@ impl Shell {
         {
             return Err(error());
         }
+        if mode.draft {
+            self.update_editor(&incoming, newer)
+                .map_err(|_| "保存响应不能确认，当前输入已保留。".to_owned())?;
+            self.doc.set_title(&parsed.title());
+            return Ok(());
+        }
+        if mode.search && self.update_filter(&incoming).map_err(|_| error())? {
+            return Ok(());
+        }
+        let navigate = !mode.search && !mode.posting;
         if navigate {
             let _ = incoming.set_attribute("data-im-enter", "");
         }
@@ -980,15 +979,7 @@ impl Shell {
         if navigate {
             self.win.scroll_to_with_x_and_y(0., 0.);
         }
-        if search {
-            if let Some(input) = self
-                .doc
-                .get_element_by_id("studio-article-query")
-                .and_then(|x| x.dyn_into::<HtmlInputElement>().ok())
-            {
-                let _ = input.focus();
-            }
-        } else if let Ok(main) = incoming.dyn_into::<HtmlElement>() {
+        if navigate && let Ok(main) = incoming.dyn_into::<HtmlElement>() {
             let _ = main.focus();
         }
         Ok(())

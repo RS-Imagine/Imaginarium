@@ -277,17 +277,7 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
                 (shorts.len() > SHORT_PAGE_SIZE).then(|| numbered_path(Kind::Short, 2)),
                 &site,
             );
-            if url.path() != ROOT || url.query().is_some() {
-                return reading("首页", ROOT, page, &site);
-            }
-            let mut response =
-                Response::from_html(ui::reading("首页", ROOT, page, None, false, true, &site))?;
-            // Only this document loads the optional public Wasm. Preserve all other policies.
-            response.headers_mut().set("content-security-policy", concat!(
-                "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'none'; ",
-                "base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
-            ))?;
-            Ok(response)
+            reading("首页", ROOT, page, &site)
         }
         Reader::About => {
             let site = site::published(studio).await?;
@@ -355,38 +345,45 @@ async fn publication_window(
     studio: &Studio,
     articles_only: bool,
 ) -> Result<(Vec<feed::Item>, bool)> {
-    let mut items = Vec::new();
-    let mut partial = false;
-    // Publication gate keys use creation order, not the editorial date. Scan
-    // a bounded historical window before selecting the latest articles.
-    let kinds: &[Kind] = if articles_only {
-        &[Kind::Article]
-    } else {
-        &[Kind::Article, Kind::Short]
-    };
-    let (pages, size) = if articles_only { (8, 128) } else { (2, 20) };
-    for &kind in kinds {
-        let mut cursor = None;
-        for _ in 0..pages {
-            let (rows, next) = studio
-                .data
-                .published_page(kind, cursor.take(), size)
-                .await?;
-            items.extend(rows.into_iter().map(|row| feed::Item {
-                kind,
-                key: row.key,
-                title: row.title,
-                summary: row.summary,
-                dates: row.dates,
-            }));
-            cursor = next;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        partial |= cursor.is_some();
+    if articles_only {
+        return publication_window_kind(studio, Kind::Article, 8, 128).await;
     }
-    Ok((items, partial))
+    let ((mut articles, articles_partial), (shorts, shorts_partial)) = try_join!(
+        publication_window_kind(studio, Kind::Article, 2, 20),
+        publication_window_kind(studio, Kind::Short, 2, 20)
+    )?;
+    articles.extend(shorts);
+    Ok((articles, articles_partial || shorts_partial))
+}
+
+async fn publication_window_kind(
+    studio: &Studio,
+    kind: Kind,
+    pages: usize,
+    size: u32,
+) -> Result<(Vec<feed::Item>, bool)> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    // The next R2 cursor depends on the previous page; independent content
+    // kinds are polled together by the caller, without raising scan limits.
+    for _ in 0..pages {
+        let (rows, next) = studio
+            .data
+            .published_page(kind, cursor.take(), size)
+            .await?;
+        items.extend(rows.into_iter().map(|row| feed::Item {
+            kind,
+            key: row.key,
+            title: row.title,
+            summary: row.summary,
+            dates: row.dates,
+        }));
+        cursor = next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok((items, cursor.is_some()))
 }
 
 async fn archive(studio: &Studio) -> Result<Response> {
@@ -1196,7 +1193,7 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
             page,
             Some(preview),
             false,
-            false,
+            true,
             &site,
         ))
     };
@@ -1272,7 +1269,7 @@ fn list_document(
         page,
         None,
         list_marker,
-        false,
+        !route.is_empty(),
         site,
     ))
 }

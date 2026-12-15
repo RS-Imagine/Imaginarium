@@ -2,17 +2,20 @@
 //! components remain the single rendering and public-data boundary.
 #[path = "../../../src/content_switch.rs"]
 mod content_switch;
-use super::model::{PATHS, Views, destination};
+
 use content_switch::{ReadFeedback, install_dock, listen, read_with_timeout};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, Document, DomParser, Element, Event, HtmlElement, MouseEvent, PointerEvent,
-    RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response, SupportedType, Window,
+    AbortController, Document, DomParser, Element, Event, History, HtmlElement, HtmlInputElement,
+    MouseEvent, PointerEvent, RequestCredentials, RequestInit, RequestMode, RequestRedirect,
+    Response, ScrollRestoration, SupportedType, Url, Window,
 };
 
 type Result<T> = std::result::Result<T, JsValue>;
+
+const TABS: [&str; 4] = ["/", "/articles/", "/shorts/", "/about/"];
 
 struct Shell {
     window: Window,
@@ -20,9 +23,16 @@ struct Shell {
     nav: Element,
     links: Vec<Element>,
     status: Element,
-    views: RefCell<Views>,
-    loading: RefCell<Option<AbortController>>,
-    feedback: RefCell<Option<ReadFeedback>>,
+    history: History,
+    current: RefCell<String>,
+    visible: RefCell<String>,
+    loading: RefCell<Option<Pending>>,
+}
+
+struct Pending {
+    next: String,
+    controller: AbortController,
+    _feedback: Option<ReadFeedback>,
 }
 
 fn required<T>(value: Option<T>) -> Result<T> {
@@ -58,13 +68,13 @@ pub fn start() -> Result<()> {
     listen(&window, "hashchange", move |_| {
         let _ = jump_to_legacy_short(&legacy_window);
     })?;
-    if window.location().pathname()? != "/" {
-        return Ok(());
-    }
+    let current = address(&window)?;
+    let visible = window.location().href()?;
+    let history = window.history()?;
     let status = required(document.get_element_by_id("view-status"))?;
     let nav = required(document.query_selector(".primary-nav")?)?;
     let mut links = Vec::new();
-    for path in PATHS {
+    for path in TABS {
         links.push(required(nav.query_selector(&format!("a[href='{path}']"))?)?);
     }
     // Before installing any interception, check for the browser primitives we use.
@@ -76,18 +86,18 @@ pub fn start() -> Result<()> {
         nav,
         links,
         status,
-        views: RefCell::new(Views::default()),
+        history,
+        current: RefCell::new(current),
+        visible: RefCell::new(visible),
         loading: RefCell::new(None),
-        feedback: RefCell::new(None),
     });
-    if !shell.at_root() {
-        return Ok(());
-    }
+    shell
+        .history
+        .set_scroll_restoration(ScrollRestoration::Manual)?;
     install_dock(&shell.window, &shell.nav)?;
     let s = shell.clone();
     listen(&shell.window, "pagehide", move |_| {
-        let current = s.views.borrow().current;
-        s.cancel(current);
+        s.cancel();
     })?;
     // Opt-in pointer lighting for glass surfaces. One delegated
     // listener also handles sections inserted by the same-address navigation.
@@ -150,24 +160,50 @@ pub fn start() -> Result<()> {
             s.click(mouse);
         }
     })?;
+    let s = shell.clone();
+    listen(&shell.document, "submit", move |event| {
+        let _ = s.search(&event);
+    })?;
+    for event in ["input", "compositionstart"] {
+        let s = shell.clone();
+        listen(&shell.document, event, move |e| {
+            if target(&e, "form.reader-search #query").is_some() {
+                s.cancel();
+            }
+        })?;
+    }
+    let s = shell.clone();
+    listen(&shell.window, "popstate", move |_| {
+        let _ = s.restore();
+    })?;
     shell.nav.set_attribute("data-shell", "ready")
 }
 
-impl Shell {
-    fn at_root(&self) -> bool {
-        let loc = self.window.location();
-        matches!((loc.href(),loc.origin()), (Ok(url),Ok(origin)) if url.strip_prefix(&origin) == Some("/"))
-    }
+fn address(window: &Window) -> Result<String> {
+    let location = window.location();
+    Ok(location.pathname()? + &location.search()?)
+}
 
-    fn cancel(&self, next: usize) -> Option<u64> {
-        let id = self.views.borrow_mut().request(next);
-        if let Some(controller) = self.loading.take() {
-            controller.abort();
+// Enhance only public HTML routes. Downloads, fragments, media, Studio and
+// other origins retain native link behavior, including modifier clicks.
+fn reader_path(path: &str) -> bool {
+    TABS.contains(&path)
+        || matches!(path, "/search/" | "/archive/")
+        || ((path.starts_with("/articles/")
+            || path.starts_with("/shorts/")
+            || path.starts_with("/post/author/"))
+            && path.ends_with('/')
+            && !path.contains("/media/")
+            && !path.contains("/author-avatar/"))
+}
+
+impl Shell {
+    fn cancel(&self) {
+        if let Some(pending) = self.loading.take() {
+            pending.controller.abort();
         }
-        self.feedback.take();
         let _ = self.status.remove_attribute("data-im-reading");
         self.status.set_text_content(None);
-        id
     }
 
     fn click(self: &Rc<Self>, event: &MouseEvent) {
@@ -177,51 +213,146 @@ impl Shell {
             || event.ctrl_key()
             || event.meta_key()
             || event.shift_key()
-            || !self.at_root()
         {
             return;
         }
         let Some(link) = target(event, "a[href]:not([download]):not([target])") else {
             return;
         };
-        let Some(next) = link.get_attribute("href").as_deref().and_then(destination) else {
-            // A normal deep link wins over an in-flight section change.
-            let current = self.views.borrow().current;
-            self.cancel(current);
+        let Some(raw) = link.get_attribute("href") else {
             return;
         };
+        if raw.starts_with('#') {
+            self.cancel();
+            return;
+        }
+        let Ok(base) = self.window.location().href() else {
+            return;
+        };
+        let Ok(url) = Url::new_with_base(&raw, &base) else {
+            return;
+        };
+        let path = url.pathname();
+        if self.window.location().origin().ok().as_deref() != Some(&url.origin())
+            || !url.username().is_empty()
+            || !url.password().is_empty()
+            || !reader_path(&path)
+        {
+            self.cancel();
+            return;
+        }
+        event.prevent_default();
+        self.navigate(path + &url.search(), url.hash(), None);
+    }
+
+    fn search(self: &Rc<Self>, event: &Event) -> Result<()> {
+        if !event.default_prevented()
+            && let Some(form) = target(event, "form.reader-search[method=get][action='/search/']")
+        {
+            let field =
+                required(form.query_selector("input[name=q]")?)?.dyn_into::<HtmlInputElement>()?;
+            let url = Url::new_with_base("/search/", &self.window.location().href()?)?;
+            url.search_params().set("q", &field.value());
+            event.prevent_default();
+            self.navigate(url.pathname() + &url.search(), String::new(), None);
+        }
+        Ok(())
+    }
+
+    // The four tabs share the root address. Details, filters and searches
+    // still have real URLs, and Back restores the originating tab and offset.
+    fn save_current(&self) -> Result<()> {
+        let y = self.window.scroll_y()? as i32;
+        self.history.replace_state_with_url(
+            &format!("{y}\n{}", self.current.borrow()).into(),
+            "",
+            Some(&self.visible.borrow()),
+        )
+    }
+
+    fn restore(self: &Rc<Self>) -> Result<()> {
+        let mut next = address(&self.window)?;
+        let mut y = 0.;
+        if let Some(state) = self.history.state()?.as_string()
+            && let Some((offset, view)) = state.split_once('\n')
+        {
+            if next == "/" && TABS.contains(&view) {
+                next = view.to_owned();
+            }
+            y = f64::from(offset.parse::<i32>().unwrap_or_default());
+        }
+        let hash = self.window.location().hash()?;
+        // A native fragment change has no reader entry of its own.
+        if !hash.is_empty() && self.history.state()?.is_null() {
+            self.visible.replace(self.window.location().href()?);
+            return Ok(());
+        }
+        self.navigate(next, hash, Some(y));
+        Ok(())
+    }
+
+    fn navigate(self: &Rc<Self>, next: String, hash: String, restore: Option<f64>) {
+        if restore.is_none()
+            && hash.is_empty()
+            && self
+                .loading
+                .borrow()
+                .as_ref()
+                .is_some_and(|job| job.next == next)
+        {
+            return;
+        }
+        self.cancel();
+        if *self.current.borrow() == next && !next.starts_with("/search/") {
+            if restore.is_none() {
+                let _ = self.save_current();
+            }
+            self.position(&hash, restore);
+            return;
+        }
         let Ok(controller) = AbortController::new() else {
             return;
         };
-        event.prevent_default();
-        let Some(id) = self.cancel(next) else {
-            self.window.scroll_to_with_x_and_y(0., 0.);
-            return;
-        };
-        self.feedback
-            .replace(ReadFeedback::begin(&self.window, &self.document));
+
         let _ = self.status.set_attribute("data-im-reading", "");
         self.status.set_text_content(Some("正在读取…"));
-        self.loading.replace(Some(controller.clone()));
+        self.loading.replace(Some(Pending {
+            next: next.clone(),
+            controller: controller.clone(),
+            _feedback: ReadFeedback::begin(&self.window, &self.document),
+        }));
         let shell = self.clone();
         spawn_local(async move {
-            let result = shell.load(next, controller).await;
-            let Some(current) = shell.views.borrow_mut().take(id) else {
+            let result = shell.load(&next, controller.clone()).await;
+            if shell
+                .loading
+                .borrow()
+                .as_ref()
+                .is_none_or(|job| job.controller != controller)
+            {
                 return;
-            };
+            }
             shell.loading.take();
-            shell.feedback.take();
             let _ = shell.status.remove_attribute("data-im-reading");
             shell.status.set_text_content(None);
-            if shell.at_root() && result.and_then(|page| shell.commit(current, page)).is_err() {
-                // A malformed response or a failed fetch must not strand a tab.
-                shell.status.set_text_content(Some("正在重新打开…"));
-                let _ = shell.window.location().assign(PATHS[current]);
+            if result
+                .and_then(|page| shell.commit(&next, &hash, restore, page))
+                .is_err()
+            {
+                if restore.is_some() {
+                    let _ = shell.save_current();
+                }
+                shell.status.set_text_content(Some("暂时无法读取，"));
+                if let Ok(link) = shell.document.create_element("a") {
+                    link.set_text_content(Some("重试"));
+                    let _ = link.set_attribute("href", &(next + &hash));
+                    let _ = shell.status.append_child(&link);
+                }
             }
         });
     }
 
-    async fn load(&self, next: usize, controller: AbortController) -> Result<Document> {
+    async fn load(&self, next: &str, controller: AbortController) -> Result<Document> {
         let options = RequestInit::new();
         options.set_credentials(RequestCredentials::Omit);
         options.set_mode(RequestMode::SameOrigin);
@@ -229,10 +360,15 @@ impl Shell {
         options.set_signal(Some(&controller.signal()));
         read_with_timeout(&self.window, controller, async {
             let response: Response =
-                JsFuture::from(self.window.fetch_with_str_and_init(PATHS[next], &options))
+                JsFuture::from(self.window.fetch_with_str_and_init(next, &options))
                     .await?
                     .dyn_into()?;
-            if !response.ok() {
+            if !response.ok()
+                || !response
+                    .headers()
+                    .get("content-type")?
+                    .is_some_and(|s| s.starts_with("text/html"))
+            {
                 return Err(JsValue::UNDEFINED);
             }
             let html = JsFuture::from(response.text()?).await?;
@@ -242,14 +378,27 @@ impl Shell {
         .await
     }
 
-    fn commit(&self, next: usize, page: Document) -> Result<()> {
-        // Never adopt a redirect, error document, head or script into the live shell.
-        let path = PATHS[next];
-        required(
-            page.query_selector(&format!(".primary-nav a[aria-current=page][href='{path}']"))?,
-        )?;
-        let main = required(page.query_selector("main#main.frame")?)?;
-        if main.query_selector("script,iframe,object,embed")?.is_some() {
+    fn position(&self, hash: &str, restore: Option<f64>) {
+        if let Some(id) = hash.strip_prefix('#')
+            && let Some(target) = self.document.get_element_by_id(id)
+        {
+            target.scroll_into_view();
+            if id == "query" {
+                let _ = target.unchecked_ref::<HtmlElement>().focus();
+            }
+            return;
+        }
+        self.window
+            .scroll_to_with_x_and_y(0., restore.unwrap_or_default());
+    }
+
+    fn commit(&self, next: &str, hash: &str, restore: Option<f64>, page: Document) -> Result<()> {
+        // Never adopt a redirect, error page, arbitrary head or script.
+        required(page.query_selector("body.reader-site > #view-status")?)?;
+        let canonical = required(page.query_selector("head link[rel=canonical]")?)?;
+        let path = required(canonical.get_attribute("href"))?;
+        let main = required(page.query_selector("body.reader-site > main#main.frame")?)?;
+        if !reader_path(&path) || main.query_selector("script,iframe,object,embed")?.is_some() {
             return Err(JsValue::UNDEFINED);
         }
         let old = required(self.document.get_element_by_id("main"))?;
@@ -259,8 +408,23 @@ impl Shell {
             .is_some_and(|a| old.contains(Some(&a)));
         let intro = page.query_selector(".masthead .sidebar-intro")?;
         let masthead = required(self.nav.parent_element())?;
+        let head = required(self.document.query_selector("head")?)?;
+        const META: &str = "head meta[name=description],head meta[property^='og:'],head meta[name^='twitter:'],head link[rel=canonical]";
+        let metadata = page.query_selector_all(META)?;
         main.set_attribute("data-im-enter", "")?;
+        if restore.is_none() && *self.current.borrow() != next {
+            self.save_current()?;
+            let href = if address(&self.window)? == "/" && TABS.contains(&next) && hash.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{next}{hash}")
+            };
+            self.history
+                .push_state_with_url(&format!("0\n{next}").into(), "", Some(&href))?;
+        }
         old.replace_with_with_node_1(&main)?;
+        self.current.replace(next.to_owned());
+        self.visible.replace(self.window.location().href()?);
         if let Some(prev) = masthead.query_selector(".sidebar-intro")? {
             prev.remove();
         }
@@ -268,14 +432,38 @@ impl Shell {
             masthead.append_child(&intro)?;
         }
         self.document.set_title(&page.title());
-        let previous = self.views.borrow().current;
-        self.links[previous].remove_attribute("aria-current")?;
-        self.links[next].set_attribute("aria-current", "page")?;
-        self.views.borrow_mut().current = next;
+        let previous = self.document.query_selector_all(META)?;
+        for i in 0..previous.length() {
+            required(previous.item(i))?
+                .unchecked_ref::<Element>()
+                .remove();
+        }
+        for i in 0..metadata.length() {
+            head.append_child(&required(metadata.item(i))?)?;
+        }
+        if let Some(marker) = self.nav.query_selector(".list-marker")? {
+            marker.remove();
+        }
+        let marker = page.query_selector(".primary-nav .list-marker")?;
+        if let Some(sheet) = self.document.get_element_by_id("reader-list-style") {
+            sheet.set_attribute("media", if marker.is_some() { "all" } else { "not all" })?;
+        }
+        for (link, tab) in self.links.iter().zip(TABS) {
+            if path == tab {
+                link.set_attribute("aria-current", "page")?;
+                if let Some(marker) = &marker {
+                    link.append_child(marker)?;
+                }
+            } else if tab != "/" && path.starts_with(tab) {
+                link.set_attribute("aria-current", "location")?;
+            } else {
+                link.remove_attribute("aria-current")?;
+            }
+        }
         if move_focus {
             let _ = main.unchecked_ref::<HtmlElement>().focus();
         }
-        self.window.scroll_to_with_x_and_y(0., 0.);
+        self.position(hash, restore);
         Ok(())
     }
 }

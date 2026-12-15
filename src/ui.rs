@@ -68,7 +68,12 @@ pub(crate) fn Document(
                     link { rel: "manifest", href: "/site-icon/manifest.webmanifest?v={id}" }
                 }
                 link { rel: "stylesheet", href: "/theme.css" }
-                if list_marker { link { rel: "stylesheet", href: crate::theme::LIST_MARKER_PATH } }
+                if reader_shell || list_marker {
+                    link {
+                        id: "reader-list-style", rel: "stylesheet", href: crate::theme::LIST_MARKER_PATH,
+                        media: if list_marker { "all" } else { "not all" }
+                    }
+                }
                 if let Some(path) = canonical.filter(|path| !path.is_empty()) {
                     link { rel: "canonical", href: "{path}" }
                 }
@@ -78,9 +83,8 @@ pub(crate) fn Document(
                     meta { property: "og:type", content: "website" }
                 }
                 if rss { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
-                if reader_shell || route == SHORTS_URL || route.starts_with("/shorts/page/") {
+                if reader_shell {
                     link { rel: "modulepreload", href: "/reader/shell/shell.js" }
-                    link { rel: "preload", href: "/reader/shell/shell_bg.wasm", "as": "fetch", crossorigin: "anonymous" }
                     script { r#type: "module", src: "/reader/shell/start.js" }
                 }
             }
