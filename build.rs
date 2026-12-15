@@ -16,6 +16,7 @@ fn main() -> io::Result<()> {
         "src/markdown.rs",
         "src/studio/editor_tools.rs",
         "src/studio/identifiers.rs",
+        "src/studio/image_format.rs",
         "src/studio/live_assets.rs",
         "src/studio/live_client.rs",
         "src/studio/media_client.rs",

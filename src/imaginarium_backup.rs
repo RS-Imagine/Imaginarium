@@ -1,58 +1,24 @@
-//! Native private backup v1. A Stored ZIP of explicit Studio records.
+//! Native private backup v1: stored entries followed by their manifest.
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
-    fmt,
-    io::{self, Cursor, Write},
+    cell::Cell,
+    collections::{BTreeMap, HashMap},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    rc::Rc,
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-pub const MAX_BACKUP_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_RECORDS: usize = 192;
-pub const MAX_ARCHIVE_BYTES: usize = MAX_BACKUP_BYTES + 1024 * 1024;
-const MAX_MANIFEST_BYTES: usize = MAX_ARCHIVE_BYTES - MAX_BACKUP_BYTES - 128 * 1024;
 const MAX_RECORD_METADATA: usize = 4096;
 const MANIFEST_PATH: &str = "manifest.json";
 const RECORDS_PREFIX: &str = "records/";
 const FORMAT: &str = "imaginarium-private-backup";
 const VERSION: u32 = 1;
 
-#[derive(Debug)]
-pub enum BackupError {
-    Invalid(&'static str),
-    Io(io::Error),
-    Zip(zip::result::ZipError),
-}
-
-impl fmt::Display for BackupError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid(message) => f.write_str(message),
-            Self::Io(err) => write!(f, "读取或组装备份失败：{err}"),
-            Self::Zip(err) => write!(f, "组装 ZIP 失败：{err}"),
-        }
-    }
-}
-
-impl std::error::Error for BackupError {}
-
-impl From<io::Error> for BackupError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<zip::result::ZipError> for BackupError {
-    fn from(error: zip::result::ZipError) -> Self {
-        Self::Zip(error)
-    }
-}
-
 #[derive(Serialize)]
 struct Manifest {
-    format: String,
+    format: &'static str,
     schema_version: u32,
     records: Vec<Record>,
 }
@@ -154,14 +120,14 @@ pub fn record_limit(path: &str) -> usize {
     }
 }
 
-fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
-    fields.iter().all(|(key, _)| match kind {
+fn allowed_field(kind: RecordKind, key: &str) -> bool {
+    match kind {
         RecordKind::Draft => matches!(
-            key.as_str(),
+            key,
             "title" | "summary" | "updated" | "revision" | "date" | "authors"
         ),
         RecordKind::Gate => matches!(
-            key.as_str(),
+            key,
             "visible"
                 | "characters"
                 | "title"
@@ -173,74 +139,146 @@ fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
                 | "date"
                 | "updated"
         ),
-        RecordKind::Media => matches!(key.as_str(), "filename" | "width" | "height"),
+        RecordKind::Media => matches!(key, "filename" | "width" | "height"),
         RecordKind::Author => key == "profile",
         RecordKind::Other => false,
-    }) && fields.iter().fold(0usize, |size, (key, text)| {
-        size.saturating_add(key.len()).saturating_add(text.len())
-    }) <= MAX_RECORD_METADATA
+    }
 }
 
-/// Include the small allowlisted R2 custom metadata used by native list routes.
-/// Do not pass HTTP headers, cookies, authorization tokens, or session records.
-pub fn encode_with_metadata(
-    records: BTreeMap<String, Vec<u8>>,
-    mut metadata: BTreeMap<String, BTreeMap<String, String>>,
-) -> Result<Vec<u8>, BackupError> {
-    if records.len() > MAX_RECORDS || metadata.len() > MAX_RECORDS {
-        return Err(BackupError::Invalid("备份条目超出数量上限。"));
+// ZipWriter backpatches each local header before flushing it. Translate its
+// absolute seeks into offsets within just that entry; released bytes are
+// never seekable again. zip still owns the CRC, ZIP64 and central directory.
+#[derive(Default)]
+struct Window {
+    offset: u64,
+    entry: Cursor<Vec<u8>>,
+    ready: Rc<Cell<Option<Vec<u8>>>>,
+}
+
+impl Read for Window {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.entry.read(bytes)
     }
-    let mut descriptors = Vec::with_capacity(records.len());
-    let mut payload = 0usize;
-    for (path, raw) in &records {
-        let kind = classify(path).ok_or(BackupError::Invalid("备份含有未允许的路径。"))?;
-        let custom_metadata = metadata.remove(path).unwrap_or_default();
-        if !valid_metadata(kind, &custom_metadata) {
-            return Err(BackupError::Invalid("备份含有未允许的对象元数据。"));
+}
+
+impl Seek for Window {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let relative = match from {
+            SeekFrom::Start(pos) => SeekFrom::Start(
+                pos.checked_sub(self.offset)
+                    .ok_or(io::ErrorKind::InvalidInput)?,
+            ),
+            other => other,
+        };
+        let position = self.entry.seek(relative)?;
+        if position > self.entry.get_ref().len() as u64 {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        payload = payload.saturating_add(raw.len());
-        if raw.len() > record_limit(path) || payload > MAX_BACKUP_BYTES {
-            return Err(BackupError::Invalid("备份超出文件或总载荷上限。"));
+        Ok(self.offset + position)
+    }
+}
+
+impl Write for Window {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.entry.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.entry.position() != self.entry.get_ref().len() as u64 {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        descriptors.push(Record {
-            path: path.clone(),
-            size: raw.len(),
-            sha256: format!("{:x}", Sha256::digest(raw)),
+        self.offset += self.entry.position();
+        let bytes = std::mem::take(&mut self.entry).into_inner();
+        if self.ready.replace(Some(bytes)).is_some() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+}
+
+pub struct Archive {
+    zip: ZipWriter<Window>,
+    ready: Rc<Cell<Option<Vec<u8>>>>,
+    current: Option<String>,
+    manifest: Manifest,
+}
+
+impl Archive {
+    pub fn new(first: Option<String>) -> io::Result<Self> {
+        let window = Window::default();
+        let mut archive = Self {
+            ready: window.ready.clone(),
+            zip: ZipWriter::new(window),
+            current: None,
+            manifest: Manifest {
+                format: FORMAT,
+                schema_version: VERSION,
+                records: Vec::new(),
+            },
+        };
+        archive.zip.set_flush_on_finish_file(true);
+        archive.start(first)?;
+        Ok(archive)
+    }
+
+    fn start(&mut self, path: Option<String>) -> io::Result<()> {
+        let name = match &path {
+            Some(key) if is_record_path(key) => format!("{RECORDS_PREFIX}{key}"),
+            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
+            None => MANIFEST_PATH.to_owned(),
+        };
+        self.zip.start_file(
+            name,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )?;
+        self.current = path;
+        Ok(())
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    /// Starting the next entry seals and releases exactly one previous entry.
+    pub fn append(
+        &mut self,
+        data: &[u8],
+        metadata: HashMap<String, String>,
+        next: Option<String>,
+    ) -> io::Result<Vec<u8>> {
+        let path = self.current.take().ok_or(io::ErrorKind::InvalidData)?;
+        let kind = classify(&path).ok_or(io::ErrorKind::InvalidData)?;
+        let custom_metadata: BTreeMap<_, _> = metadata
+            .into_iter()
+            .filter(|(name, _)| allowed_field(kind, name))
+            .collect();
+        let metadata_size = custom_metadata
+            .iter()
+            .map(|(k, v)| k.len() + v.len())
+            .sum::<usize>();
+        if metadata_size > MAX_RECORD_METADATA || data.len() > record_limit(&path) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.manifest.records.push(Record {
+            path,
+            size: data.len(),
+            sha256: format!("{:x}", Sha256::digest(data)),
             custom_metadata,
         });
+        self.zip.write_all(data)?;
+        self.start(next)?;
+        self.ready
+            .take()
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
-    if !metadata.is_empty() {
-        return Err(BackupError::Invalid("元数据指向了未备份的对象。"));
+
+    /// Only called after the caller verifies all source versions and the session.
+    pub fn finish(mut self) -> io::Result<Vec<u8>> {
+        if self.current.is_some() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.zip.set_flush_on_finish_file(false);
+        serde_json::to_writer(&mut self.zip, &self.manifest)?;
+        Ok(self.zip.finish()?.entry.into_inner())
     }
-    let manifest = Manifest {
-        format: FORMAT.to_owned(),
-        schema_version: VERSION,
-        records: descriptors,
-    };
-    let manifest =
-        serde_json::to_vec(&manifest).map_err(|_| BackupError::Invalid("无法组装备份清单。"))?;
-    if manifest.len() > MAX_MANIFEST_BYTES {
-        return Err(BackupError::Invalid("备份清单超出大小上限。"));
-    }
-    let names_and_headers = records
-        .keys()
-        .map(|key| 76 + 2 * (RECORDS_PREFIX.len() + key.len()))
-        .sum::<usize>();
-    let capacity = payload + manifest.len() + names_and_headers + 120;
-    if capacity > MAX_ARCHIVE_BYTES {
-        return Err(BackupError::Invalid("ZIP 超出归档大小上限。"));
-    }
-    let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    zip.start_file(MANIFEST_PATH, options)?;
-    zip.write_all(&manifest)?;
-    for (path, raw) in records {
-        zip.start_file(format!("{RECORDS_PREFIX}{path}"), options)?;
-        zip.write_all(&raw)?;
-    }
-    let bytes = zip.finish()?.into_inner();
-    if bytes.len() > MAX_ARCHIVE_BYTES {
-        return Err(BackupError::Invalid("ZIP 超出归档大小上限。"));
-    }
-    Ok(bytes)
 }

@@ -3,7 +3,11 @@ use worker::{
     FormEntry, Headers, Method, Request, RequestInit, Response, Result, js_sys::Uint8Array,
 };
 
-use crate::site_icon::{MAX_ASSET, MAX_UPLOAD, SIZES, variants};
+use crate::{
+    image_format::MAX_ICON,
+    site_icon::{MAX_ASSET, SIZES, variants},
+    studio_identifiers::private_media,
+};
 
 use super::{
     FormRejection, Studio, accepts_csrf, asset, invalid_form, missing, problem, random_hex,
@@ -58,9 +62,12 @@ pub(super) async fn upload(
     else {
         return problem(415, "请通过 Studio 的图标表单提交。");
     };
-    let bytes = match read_body(request, MAX_UPLOAD + 4096).await {
+    let Some(_transfer) = super::media::Transfer::begin() else {
+        return problem(429, "另一张图片或备份正在处理，请稍后重试。");
+    };
+    let bytes = match read_body(request, MAX_ICON + 4096).await {
         Ok(bytes) => bytes,
-        Err(FormRejection::TooLarge) => return problem(413, "网站图标不能超过 256 KiB。"),
+        Err(FormRejection::TooLarge) => return too_large(),
         Err(other) => return other.response(),
     };
     let headers = Headers::new();
@@ -87,19 +94,45 @@ pub(super) async fn upload(
     if !site::icon_revision_matches(studio, revision).await? {
         return problem(409, "网站设置已变化，请回到网站设置核对后重试。");
     }
+    // Choose exactly one original. A gallery reference is a private media
+    // key, never a URL to fetch. Revalidate bytes, not only R2 list metadata.
     let files = form.get_all("icon").unwrap_or_default();
-    let [FormEntry::File(file)] = files.as_slice() else {
-        return problem(400, "请选择一张 PNG 图片。");
+    let paths = form.get_all("source").unwrap_or_default();
+    let source = match paths.as_slice() {
+        [] => "",
+        [FormEntry::Field(path)] => path.as_str(),
+        _ => return invalid_form(),
     };
-    if file.size() > MAX_UPLOAD {
-        return problem(413, "网站图标不能超过 256 KiB。");
+    let (original, declared) = match (files.as_slice(), source) {
+        ([FormEntry::File(file)], "") if file.size() > 0 => {
+            if file.size() > MAX_ICON {
+                return too_large();
+            }
+            (file.bytes().await?, file.type_())
+        }
+        ([], path) if !path.is_empty() => {
+            let Some(image) = private_media(path) else {
+                return invalid_form();
+            };
+            let Some(object) = studio.data.media(image, false).await? else {
+                return problem(404, "图库图片已不存在，请重新选择。");
+            };
+            if object.size() > MAX_ICON as u64 {
+                return too_large();
+            }
+            (
+                object.body().ok_or_else(invalid_object)?.bytes().await?,
+                image.format.mime().to_owned(),
+            )
+        }
+        _ => return problem(400, "请上传一张图片，或从图库选择一张图片。"),
+    };
+    if original.len() > MAX_ICON {
+        return too_large();
     }
-    let original = file.bytes().await?;
-    let Some(icons) = variants(&original) else {
-        return problem(
-            415,
-            "请选择有效的静态 PNG：宽高各不超过 1024 像素，总像素不超过 262144。",
-        );
+    let icons = match variants(&original, &declared) {
+        Ok(icons) => icons,
+        Err(message) => return problem(415, message),
     };
     if studio.data.session(token).await?.is_none() {
         return unauthorized(false);
@@ -111,10 +144,10 @@ pub(super) async fn upload(
     studio
         .data
         .0
-        .put(key(&id, "original.png"), original)
+        .put(key(&id, "original.png"), icons.original)
         .execute()
         .await?;
-    for (size, png) in icons {
+    for (size, png) in icons.resized {
         studio
             .data
             .0
@@ -123,6 +156,10 @@ pub(super) async fn upload(
             .await?;
     }
     site::change_icon(studio, grant, token, revision, Some(id)).await
+}
+
+fn too_large() -> Result<Response> {
+    problem(413, "网站图标不能超过 50 KiB。")
 }
 
 pub(super) async fn preview(studio: &Studio, head: bool) -> Result<Response> {

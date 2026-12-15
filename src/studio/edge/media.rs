@@ -14,7 +14,7 @@ use super::{
 };
 use crate::markdown::{self, Markdown};
 use crate::{
-    image_format::{ACCEPT, ImageFormat, MAX_FILE, RULES, inspect},
+    image_format::{ACCEPT, ImageFormat, MAX_FILE, MAX_ICON, RULES, icon_size, inspect},
     studio_identifiers::{MediaRef, filename, media_markdown, private_media},
     ui::{Glyph, OutlineIcon},
 };
@@ -56,6 +56,19 @@ fn image_details(format: ImageFormat, size: u64) -> String {
     )
 }
 
+pub(super) fn file_choice(id: &str, name: &str, accept: &str, label: &str, help: &str) -> Element {
+    rsx! {
+        label { class: "studio-file-choice studio-button",
+            span {
+                OutlineIcon { icon: Glyph::Image }
+                "{label}"
+            }
+            input { id, name, r#type: "file", accept, required: true,
+                aria_label: "{label}", aria_describedby: "{help}" }
+        }
+    }
+}
+
 pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Response> {
     let param = |key: &str| {
         url.query_pairs()
@@ -67,7 +80,8 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     let text = query.trim().to_lowercase();
     let pick = param("pick").unwrap_or_default();
     let avatar = pick == "avatar";
-    let picking = avatar || pick == "editor";
+    let icon = pick == "icon";
+    let picking = avatar || icon || pick == "editor";
     if query.chars().count() > 100
         || query.chars().any(char::is_control)
         || cursor.as_ref().is_some_and(|value| {
@@ -101,6 +115,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 continue;
             };
             if (avatar && image.format != ImageFormat::Png)
+                || (icon && (image.format == ImageFormat::Avif || object.size() > MAX_ICON as u64))
                 || !(1..=MAX_FILE as u64).contains(&object.size())
             {
                 continue;
@@ -122,6 +137,9 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             if let (Some(w), Some(h)) = (metadata.get("width"), metadata.get("height"))
                 && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
             {
+                if icon && !icon_size((w, h)) {
+                    continue;
+                }
                 details.push_str(&format!(" · {w}×{h}"));
             }
             let at = object.uploaded().as_millis() as i64;
@@ -168,28 +186,25 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     };
     let content = rsx! {
         div { id: "studio-media-library",
-            form { id: "studio-media-upload", method: "post", action: PAGE, enctype: "multipart/form-data",
-                input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                input { r#type: "hidden", name: "pick", value: "{pick}" }
-                div { class: "studio-media-row",
-                    label { class: "studio-file-choice studio-button",
-                        span {
-                            OutlineIcon { icon: Glyph::Image }
-                            if avatar { "选择头像" } else { "选择图片" }
+            if icon {
+                p { class: "studio-muted", "原图最多 50 KiB，选择后请保存图标草稿。" }
+            } else {
+                form { id: "studio-media-upload", method: "post", action: PAGE, enctype: "multipart/form-data",
+                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+                    input { r#type: "hidden", name: "pick", value: "{pick}" }
+                    div { class: "studio-media-row",
+                        {file_choice("studio-image", "image", accept, if avatar { "选择头像" } else { "选择图片" }, "studio-image-rules studio-upload-status")}
+                        button { class: "studio-button is-primary", r#type: "submit",
+                            if avatar { "上传并选用" } else if picking { "上传并插入" } else { "上传图片" }
                         }
-                        input { id: "studio-image", name: "image", r#type: "file", accept, required: true,
-                            aria_label: if avatar { "选择头像" } else { "选择图片" }, aria_describedby: "studio-image-rules studio-upload-status" }
+                        if picking && !avatar {
+                            button { id: "studio-insert-ready", hidden: true, class: "studio-button", r#type: "button" }
+                        }
                     }
-                    button { class: "studio-button is-primary", r#type: "submit",
-                        if avatar { "上传并选用" } else if picking { "上传并插入" } else { "上传图片" }
-                    }
-                    if picking && !avatar {
-                        button { id: "studio-insert-ready", hidden: true, class: "studio-button", r#type: "button" }
-                    }
+                    small { id: "studio-upload-status", class: "studio-muted", role: "status" }
+                    ol { id: "studio-upload-files", role: "list", aria_label: "本次选择的图片" }
+                    small { id: "studio-image-rules", class: "studio-muted", "{rules}" }
                 }
-                small { id: "studio-upload-status", class: "studio-muted", role: "status" }
-                ol { id: "studio-upload-files", role: "list", aria_label: "本次选择的图片" }
-                small { id: "studio-image-rules", class: "studio-muted", "{rules}" }
             }
             if let Some((reference, path)) = added {
                 div { class: "studio-media-reference",
@@ -207,12 +222,13 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             if pictures.is_empty() {
                 p { id: "studio-media-empty", class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
                     else if avatar { "没有匹配的 PNG 头像。" }
+                    else if icon { "没有匹配的图标，请返回设置直接选择本地图片。" }
                     else { "没有匹配的图片。" }
                 }
             }
             ul { class: "studio-media-grid", role: "list",
                 for (at, path, name, details) in &pictures {
-                    {media_card(*at, path, name, details, picking, avatar, &grant.csrf)}
+                    {media_card(*at, path, name, details, &pick, &grant.csrf)}
                 }
             }
             nav { class: "studio-actions", aria_label: "图库分页",
@@ -241,16 +257,14 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     )
 }
 
-fn media_card(
-    at: i64,
-    path: &str,
-    name: &str,
-    details: &str,
-    picking: bool,
-    avatar: bool,
-    csrf: &str,
-) -> Element {
+fn media_card(at: i64, path: &str, name: &str, details: &str, pick: &str, csrf: &str) -> Element {
     let reference = media_markdown(path, name);
+    let action = match pick {
+        "avatar" => Some("用作头像"),
+        "icon" => Some("用作图标"),
+        "editor" => Some("插入正文"),
+        _ => None,
+    };
     rsx! {
         li { class: "glass-surface glass-reading studio-media-card", key: "{path}",
             a { href: "{path}", aria_label: "查看原图：{name}",
@@ -259,9 +273,9 @@ fn media_card(
             strong { title: "{name}", "{name}" }
             small { class: "studio-muted", "{details}" }
             small { class: "studio-muted", SavedTime { at } }
-            if picking {
+            if let Some(label) = action {
                 button { class: "studio-button", r#type: "button", "data-insert-media": "{path}", "data-image-name": "{name}",
-                    if avatar { "用作头像" } else { "插入正文" }
+                    "{label}"
                 }
             } else {
                 input { r#type: "text", readonly: true, value: "{reference}", aria_label: "{name} 的 Markdown 引用" }
@@ -407,13 +421,13 @@ pub(super) async fn upload(
         return too_large();
     }
     let bytes = file.bytes().await?;
-    let Some((format, size)) = inspect(&bytes).filter(|(format, _)| format.accepts(&file.type_()))
-    else {
+    let Some(info) = inspect(&bytes).filter(|image| image.format.accepts(&file.type_())) else {
         return problem(
             415,
-            "无法识别图片、类型与内容不符或尺寸超限。请选择 PNG、JPEG、GIF、WebP 或静态 AVIF，不支持 SVG、HEIC 和动态 AVIF。",
+            "无法识别图片、类型与内容不符或尺寸超限。请选择 PNG、JPEG、GIF、WebP、常见 ICO、无压缩 BMP 或静态 AVIF。",
         );
     };
+    let (format, size) = (info.format, info.size);
     let pick = match form.get("pick") {
         Some(FormEntry::Field(value)) => value,
         _ => String::new(),
@@ -445,8 +459,7 @@ pub(super) async fn upload(
             &path,
             &name,
             &details,
-            false,
-            false,
+            &pick,
             &grant.csrf,
         )));
     }

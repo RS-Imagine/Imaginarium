@@ -1212,15 +1212,12 @@ async fn editor_options(studio: &Studio) -> (ReadingFont, Option<String>, Option
     if !live_assets::AVAILABLE {
         return (Default::default(), site::published_icon(studio).await, None);
     }
-    let (style, names) = futures_util::join!(site::preview_style(studio), authors::choices(studio));
+    let (style, names) = futures_util::join!(
+        site::preview_style(studio),
+        authors::roster(studio, Default::default())
+    );
     let (font, icon, default_author) = style.unwrap_or_default();
-    let choices = names.ok().map(|mut names| {
-        if !default_author.is_empty() {
-            names.retain(|name| name != &default_author);
-            names.insert(0, default_author);
-        }
-        names
-    });
+    let choices = names.ok().map(|list| list.choices(default_author));
     (font, icon, choices)
 }
 

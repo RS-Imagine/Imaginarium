@@ -22,6 +22,11 @@ struct Avatar {
     #[serde(default)]
     name: String,
     image: Option<String>,
+    #[serde(default)]
+    removed: bool,
+    // A remove/re-add cycle must not restore an old conditional-write ETag.
+    #[serde(default)]
+    revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -96,12 +101,32 @@ struct Row {
     registered: bool,
 }
 
+#[derive(Default)]
+pub(super) struct Roster {
+    rows: BTreeMap<String, Row>,
+    removed: BTreeSet<String>,
+}
+
+impl Roster {
+    pub(super) fn choices(mut self, default: String) -> Vec<String> {
+        let mut names = Vec::new();
+        // Suppress even an explicitly removed default in the picker. Blank
+        // bylines still use the site's default independently of this list.
+        if !default.is_empty() && !self.removed.contains(&default) {
+            self.rows.remove(&default);
+            names.push(default);
+        }
+        names.extend(self.rows.into_keys());
+        names
+    }
+}
+
 // A profile and its private listing index are one conditional R2 write.
 // Older avatar-only records have no name. Resolve them only when a known
 // byline hashes to that key; never guess an identity or rewrite it on read.
-async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<BTreeMap<String, Row>> {
+pub(super) async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<Roster> {
     let by_id: BTreeMap<_, _> = known.iter().map(|name| (id(name), name)).collect();
-    let mut rows = BTreeMap::new();
+    let mut roster = Roster::default();
     let mut cursor = None;
     loop {
         let mut query = studio
@@ -146,7 +171,11 @@ async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<BTreeMap<Str
                 continue;
             };
             if valid_name(&name) && id(&name) == hash {
-                rows.insert(
+                if profile.removed {
+                    roster.removed.insert(name);
+                    continue;
+                }
+                roster.rows.insert(
                     name,
                     Row {
                         version,
@@ -166,13 +195,11 @@ async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<BTreeMap<Str
         );
     }
     for name in known {
-        rows.entry(name).or_default();
+        if !roster.removed.contains(&name) {
+            roster.rows.entry(name).or_default();
+        }
     }
-    Ok(rows)
-}
-
-pub(super) async fn choices(studio: &Studio) -> Result<Vec<String>> {
-    Ok(roster(studio, BTreeSet::new()).await?.into_keys().collect())
+    Ok(roster)
 }
 
 // Settings only: a bounded sample of indexed bylines. Older or unlisted
@@ -221,7 +248,7 @@ pub(super) async fn manager(
             .filter(|s| valid_name(s))
             .map(str::to_owned),
     );
-    let rows = roster(studio, known).await;
+    let rows = roster(studio, known).await.map(|list| list.rows);
     rsx! {
         h3 { "作者名单" }
         form { class: "studio-author-add", action: PAGE, method: "post",
@@ -231,7 +258,7 @@ pub(super) async fn manager(
             button { class: "studio-button is-primary", r#type: "submit", "添加作者" }
         }
         small { class: "studio-muted",
-            "添加后可在文章和短记里选择，不会修改已有署名。未列出的旧署名可按原名添加。"
+            "移出名单只会隐藏文章和短记中的候选作者。已有署名、头像和默认作者不变，按原名添加即可恢复。"
         }
         if let Ok(rows) = rows {
             if !rows.is_empty() {
@@ -256,9 +283,8 @@ fn author_row(grant: &Grant, name: &str, row: Row) -> Element {
         .map(|image| format!("{}/{image}.png", media::PAGE));
     let initial = name.chars().next().unwrap_or('·');
     rsx! {
-        form { class: "studio-author-row", action: PAGE, method: "post", aria_label: "{name} 的头像",
+        form { class: "studio-author-row", action: PAGE, method: "post", aria_label: "{name} 的作者设置",
             input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-            input { r#type: "hidden", name: "action", value: "save" }
             input { r#type: "hidden", name: "name", value: "{name}" }
             input { r#type: "hidden", name: "version", value: "{row.version}" }
             button { class: "studio-author-avatar", r#type: "button", "data-avatar-target": "{target}",
@@ -275,8 +301,14 @@ fn author_row(grant: &Grant, name: &str, row: Row) -> Element {
             div { class: "studio-setting-actions",
                 button { class: "studio-button studio-author-reset", r#type: "button", "data-avatar-reset": "{target}",
                     aria_label: "恢复 {name} 的首字头像", "恢复首字" }
-                button { class: "studio-button is-primary", r#type: "submit", "data-registered": "{row.registered}",
+                button { class: "studio-button is-primary", r#type: "submit", name: "action", value: "save",
+                    "data-registered": "{row.registered}",
                     if row.registered { "保存头像" } else { "加入名单" }
+                }
+                if row.registered {
+                    button { class: "studio-button studio-author-remove", r#type: "submit", name: "action", value: "remove",
+                        aria_label: "将 {name} 移出名单", title: "保留已有署名和头像", "移出名单"
+                    }
                 }
             }
         }
@@ -308,25 +340,19 @@ pub(super) async fn save(
     {
         return problem(409, "作者记录不匹配，请重新查看名单。");
     }
+    let old = previous.as_ref().map(|(_, profile)| profile);
+    let registered = old.is_some_and(|p| !p.removed && !p.name.is_empty());
+    if form.action != "add"
+        && (form.version.as_deref() != Some(previous.as_ref().map_or("", |(tag, _)| tag.as_str()))
+            || old.is_some_and(|p| p.removed))
+    {
+        return problem(409, "作者信息已变化，请重新打开作者名单。");
+    }
     let (image, notice) = match form.action.as_str() {
-        "add" => {
-            if previous
-                .as_ref()
-                .is_some_and(|(_, old)| !old.name.is_empty())
-            {
-                return redirect(&format!("{PAGE}?saved=exists"));
-            }
-            (
-                previous.as_ref().and_then(|(_, old)| old.image.clone()),
-                "added",
-            )
-        }
+        "add" if registered => return redirect(&format!("{PAGE}?saved=exists")),
+        "add" => (old.and_then(|p| p.image.clone()), "added"),
+        "remove" if registered => (old.and_then(|p| p.image.clone()), "removed"),
         "save" => {
-            if form.version.as_deref()
-                != Some(previous.as_ref().map_or("", |(tag, _)| tag.as_str()))
-            {
-                return problem(409, "头像设置已变化，请重新打开作者名单。");
-            }
             let Some(image) = form.image_url.as_deref().map(str::trim) else {
                 return invalid_form();
             };
@@ -345,12 +371,17 @@ pub(super) async fn save(
         }
         _ => return invalid_form(),
     };
-    let condition = previous.map_or_else(absent, |(tag, _)| matching(tag));
     let profile = serde_json::to_string(&Avatar {
         name: name.to_owned(),
         image,
+        removed: form.action == "remove",
+        revision: old
+            .map_or(0, |p| p.revision)
+            .checked_add(1)
+            .ok_or_else(invalid_object)?,
     })
     .map_err(|_| invalid_object())?;
+    let condition = previous.map_or_else(absent, |(tag, _)| matching(tag));
     if studio.data.session(token_hash).await?.is_none() {
         return unauthorized(false);
     }
@@ -364,7 +395,7 @@ pub(super) async fn save(
         .await?
         .is_none()
     {
-        return problem(409, "头像设置已变化，请重新打开作者名单。");
+        return problem(409, "作者信息已变化，请重新打开作者名单。");
     }
     redirect(&format!("{PAGE}?saved={notice}"))
 }

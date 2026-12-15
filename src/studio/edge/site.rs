@@ -9,11 +9,10 @@ use super::{
     screen_at, site_icons, unauthorized,
 };
 use crate::{
-    imaginarium_backup::{MAX_BACKUP_BYTES, MAX_RECORDS},
     markdown,
     studio::{
         site::{ReadingFont, SiteSettings},
-        ui::media_picker,
+        ui::{PublishAction, media_picker},
     },
     ui::{Glyph, OutlineIcon},
 };
@@ -112,6 +111,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             "byline",
             match saved.as_ref().map(|(_, value)| value.as_ref()) {
                 Some("added") => Some("作者已添加。"),
+                Some("removed") => Some("作者已移出名单。已有署名和头像已保留。"),
                 Some("exists") => Some("作者已在名单中，原头像未改变。"),
                 Some("1") => Some("头像设置已保存。"),
                 _ => None,
@@ -121,7 +121,6 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
         let flag = url.query_pairs().find(|(k, _)| k == "status");
         match flag.as_ref().map(|(_, value)| value.as_ref()) {
             Some("saved") => ("", Some("网站信息已保存为草稿，公开站点未改变。")),
-            Some("published") => ("", Some("网站信息已发布。")),
             Some("icon") => ("appearance", Some("图标已保存到草稿，发布后读者可见。")),
             Some("icon-reset") => (
                 "appearance",
@@ -133,11 +132,11 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     show(studio, grant, 200, notice, None, open).await
 }
 
-fn heading(icon: Glyph, label: &str, hint: &str) -> Element {
+fn heading(icon: Glyph, label: &str) -> Element {
     rsx! {
         summary {
             OutlineIcon { icon }
-            span { strong { "{label}" } small { class: "studio-muted", "{hint}" } }
+            strong { "{label}" }
         }
     }
 }
@@ -175,7 +174,7 @@ async fn show(
         None => (status, notice, current.settings),
     };
     let manager = authors::manager(studio, grant, &site.default_author, &public_author).await;
-    let backup_mib = MAX_BACKUP_BYTES / (1024 * 1024);
+    let can_publish = revision > public_revision && status == 200;
     screen_at(
         status,
         grant,
@@ -183,10 +182,7 @@ async fn show(
         "网站设置",
         rsx! {
             section { class: "studio-settings", aria_labelledby: "site-identity",
-                header {
-                    h1 { id: "site-identity", "网站设置" }
-                    p { class: "studio-muted", "保存只更新草稿，发布后读者才能看到改动。" }
-                }
+                h1 { id: "site-identity", "网站设置" }
                 if let Some(notice) = notice {
                     p { class: "studio-setting-notice", role: if status == 200 { "status" } else { "alert" }, "{notice}" }
                 }
@@ -194,89 +190,97 @@ async fn show(
                 // Separate forms for icons, avatars and backup never nest inside it.
                 div { class: "panel glass-surface glass-reading studio-setting-list",
                     details { id: "site-basic", open: open == "basic",
-                        {heading(Glyph::Home, "基本信息", "网站标题、首页文案、描述和页脚")}
+                        {heading(Glyph::Home, "基本信息")}
                         div { class: "studio-setting-fields",
-                            div { class: "studio-field",
+                            div { class: "studio-field studio-setting-row",
                                 label { r#for: "site-title", "网站标题" }
                                 input { id: "site-title", form: "site-form", name: "title", required: true, maxlength: "120", value: "{site.title}" }
                             }
-                            div { class: "studio-field",
-                                label { r#for: "site-headline", "首页大标题" }
-                                input { id: "site-headline", form: "site-form", name: "headline", maxlength: "160", value: "{site.headline}" }
+                            div { class: "studio-setting-pair", role: "group", aria_label: "首页文案",
+                                div { class: "studio-field",
+                                    label { r#for: "site-headline", "首页大标题" }
+                                    input { id: "site-headline", form: "site-form", name: "headline", maxlength: "160", value: "{site.headline}" }
+                                }
+                                div { class: "studio-field",
+                                    label { r#for: "site-subtitle", "首页副标题" }
+                                    input { id: "site-subtitle", form: "site-form", name: "subtitle", maxlength: "240", value: "{site.subtitle}" }
+                                }
                             }
-                            div { class: "studio-field",
-                                label { r#for: "site-subtitle", "首页副标题" }
-                                input { id: "site-subtitle", form: "site-form", name: "subtitle", maxlength: "240", value: "{site.subtitle}" }
-                            }
-                            div { class: "studio-field",
-                                label { r#for: "site-description", "网站描述" }
-                                input { id: "site-description", form: "site-form", name: "description", maxlength: "400", value: "{site.description}" }
-                            }
-                            div { class: "studio-field",
-                                label { r#for: "site-footer", "页脚文字" }
-                                input { id: "site-footer", form: "site-form", name: "footer", maxlength: "240", value: "{site.footer}" }
+                            div { class: "studio-setting-pair", role: "group", aria_label: "网站描述与页脚",
+                                div { class: "studio-field",
+                                    label { r#for: "site-description", "网站描述" }
+                                    input { id: "site-description", form: "site-form", name: "description", maxlength: "400", value: "{site.description}" }
+                                }
+                                div { class: "studio-field",
+                                    label { r#for: "site-footer", "页脚文字" }
+                                    input { id: "site-footer", form: "site-form", name: "footer", maxlength: "240", value: "{site.footer}" }
+                                }
                             }
                         }
                     }
                     details { id: "site-appearance", open: open == "appearance",
-                        {heading(Glyph::Image, "外观与图标", "阅读字体、网站图标")}
+                        {heading(Glyph::Image, "外观与图标")}
                         div { class: "studio-setting-fields",
-                            div { class: "studio-field",
+                            div { class: "studio-field studio-setting-row",
                                 label { r#for: "reading-font", "阅读字体" }
                                 select { id: "reading-font", form: "site-form", name: "reading_font", aria_describedby: "reading-font-help",
                                     option { value: ReadingFont::Serif.key(), selected: site.reading_font == ReadingFont::Serif, "经典衬线（默认）" }
                                     option { value: ReadingFont::Sans.key(), selected: site.reading_font == ReadingFont::Sans, "简洁无衬线" }
                                 }
                                 small { id: "reading-font-help", class: "studio-muted",
-                                    "保存后在稿件预览中生效。发布后更新前台标题与正文，导航和后台界面不变。"
+                                    "用于前台标题和正文。"
                                 }
                             }
                             h3 { "网站图标" }
                             if site.icon_id.is_some() {
-                                img { src: site_icons::PREVIEW, alt: "当前网站图标草稿", width: "56", height: "56" }
-                                form { method: "post", action: site_icons::RESET,
+                                form { class: "studio-media-row studio-icon-current", method: "post", action: site_icons::RESET,
+                                    img { src: site_icons::PREVIEW, alt: "当前网站图标草稿", width: "56", height: "56" }
                                     input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                                     input { r#type: "hidden", name: "revision", value: "{revision}" }
                                     button { class: "studio-button", r#type: "submit", "移除图标" }
                                 }
                             }
-                            form { class: "studio-login-form", method: "post", action: site_icons::UPLOAD, enctype: "multipart/form-data",
+                            form { id: "site-icon-form", class: "studio-field", method: "post", action: site_icons::UPLOAD, enctype: "multipart/form-data",
                                 input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                                 input { r#type: "hidden", name: "revision", value: "{revision}" }
-                                div { class: "studio-field",
-                                    label { r#for: "site-icon-upload", "选择网站图标" }
-                                    input { id: "site-icon-upload", name: "icon", r#type: "file", accept: "image/png", required: true, aria_describedby: "site-icon-rules" }
-                                    small { id: "site-icon-rules", class: "studio-muted", "静态 PNG，最大 256 KiB，宽高各不超过 1024 像素，总像素不超过 262144。自动居中裁切，不修改原图。" }
+                                input { id: "site-icon-source", r#type: "hidden", name: "source", value: "" }
+                                div { class: "studio-media-row",
+                                    {super::media::file_choice("site-icon-upload", "icon", crate::image_format::ICON_ACCEPT, "选择本地图片", "site-icon-rules site-icon-status")}
+                                    button { id: "site-icon-gallery", class: "studio-button", r#type: "button", aria_haspopup: "dialog", "从图库选择" }
+                                    button { class: "studio-button is-primary", r#type: "submit", "保存图标草稿" }
                                 }
-                                button { class: "studio-button", r#type: "submit", "保存图标草稿" }
+                                small { id: "site-icon-status", class: "studio-muted", role: "status" }
+                                small { id: "site-icon-rules", class: "studio-muted",
+                                    "原图最多 50 KiB，自动居中裁切。"
+                                }
                             }
                         }
                     }
                     details { id: "site-about-page",
-                        {heading(Glyph::Read, "关于页面", "编辑 Markdown 正文")}
+                        {heading(Glyph::Read, "关于页面")}
                         div { class: "studio-setting-fields",
                             div { class: "studio-field",
-                                label { r#for: "site-about", "关于页面（Markdown）" }
+                                label { r#for: "site-about", "正文（Markdown）" }
                                 textarea { id: "site-about", form: "site-form", name: "about", rows: "8", maxlength: "6144", "{site.about}" }
                             }
                         }
                     }
                     details { id: "site-byline", open: open == "byline",
-                        {heading(Glyph::About, "作者与署名", "默认作者、作者名单与头像")}
+                        {heading(Glyph::About, "作者与署名")}
                         div { class: "studio-setting-fields",
-                            div { class: "studio-field",
+                            div { class: "studio-field studio-setting-row",
                                 label { r#for: "site-default-author", "默认作者" }
-                                input { id: "site-default-author", form: "site-form", name: "default_author", maxlength: "80", value: "{site.default_author}" }
-                                small { class: "studio-muted", "没有单独署名的公开稿件使用此名称。它不是登录账号。" }
+                                input { id: "site-default-author", form: "site-form", name: "default_author", maxlength: "80", aria_describedby: "site-author-help", value: "{site.default_author}" }
+                                small { id: "site-author-help", class: "studio-muted", "文章或短记未署名时使用。" }
                             }
                             {manager}
                         }
                     }
                     details { id: "site-backup",
-                        {heading(Glyph::Article, "备份与安全", "下载私有备份 ZIP")}
+                        {heading(Glyph::Article, "备份与安全")}
                         div { class: "studio-setting-fields",
-                            p { "包含稿件、公开版本、作者名单、网站设置和图片，不包含账号、密码或登录会话。备份含未发布内容，请私下保管。" }
-                            p { class: "studio-muted", "每次上限为 {backup_mib} MiB 或 {MAX_RECORDS} 条记录，超出限制不会生成不完整的备份。" }
+                            p { "备份含未发布内容，请妥善保管。导出时请暂停编辑。" }
+                            small { class: "studio-muted", "如果下载中断或 ZIP 校验失败，请重新导出。" }
                             form { method: "post", action: backup::EXPORT,
                                 input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                                 button { class: "studio-button", r#type: "submit", "下载私有备份 ZIP" }
@@ -284,22 +288,31 @@ async fn show(
                         }
                     }
                 }
-                div { class: "studio-setting-actions",
+                div { class: "studio-setting-actions", role: "group", aria_label: "网站设置操作",
+                    p { class: "studio-setting-state studio-muted",
+                        span {
+                            if status != 200 { "请核对后保存" }
+                            else if can_publish { "草稿待发布" }
+                            else if revision > 0 && revision == public_revision { "已发布" }
+                            else { "未发布" }
+                        }
+                        span { "修改未保存" }
+                    }
                     form { id: "site-form", method: "post", action: PAGE, novalidate: true,
                         input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                         input { r#type: "hidden", name: "revision", value: "{revision}" }
-                        button { class: "studio-button is-primary", r#type: "submit", "保存网站信息" }
+                        button {
+                            class: if can_publish { "studio-button" } else { "studio-button is-primary" },
+                            r#type: "submit", "保存草稿"
+                        }
                     }
-                    if revision > public_revision && status == 200 {
+                    if can_publish {
                         form { method: "post", action: "/studio/settings/publish",
                             input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                             input { r#type: "hidden", name: "revision", value: "{revision}" }
                             input { r#type: "hidden", name: "public_revision", value: "{public_revision}" }
-                            button { class: "studio-button", r#type: "submit", "发布网站信息" }
+                            PublishAction { label: "发布网站信息" }
                         }
-                    }
-                    if revision > 0 && revision == public_revision {
-                        p { class: "studio-muted", "已发布最新保存的版本。" }
                     }
                 }
                 {media_picker()}
@@ -554,5 +567,23 @@ pub(super) async fn publish(
         )
         .await;
     }
-    redirect("/studio/settings?status=published")
+    // Native form submissions retain PRG; the GET describes the actual
+    // public state, never a success message supplied by its query string.
+    if !studio.swap {
+        return redirect(PAGE);
+    }
+    let mut response = show(studio, grant, 200, None, None, "").await?;
+    // Only this successful CAS can issue a receipt, and only while readers
+    // still see the exact revision and settings submitted for publication.
+    if response.status_code() == 200
+        && let Some((_, live)) = version(studio, PUBLIC).await?
+        && live.revision == draft.revision
+        && live.settings == draft.settings
+    {
+        response.headers_mut().set(
+            "X-Imaginarium-Published",
+            &format!("settings:{}:{previous}", draft.revision),
+        )?;
+    }
+    Ok(response)
 }

@@ -601,23 +601,11 @@ pub(super) fn DraftHeading(
     }
 }
 
-fn byline_picker(
-    fields: &Fields,
-    choices: Option<Vec<String>>,
-    drafts: Option<&[Draft]>,
-) -> Element {
-    // A deliberately empty roster is different from an unavailable one.
-    let choices = choices.unwrap_or_else(|| {
-        drafts
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|draft| draft.fields.byline())
-            .filter(|name| !name.chars().any(char::is_control) && name.encode_utf16().count() <= 80)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    });
+fn byline_picker(fields: &Fields, choices: Option<Vec<String>>) -> Element {
+    // Draft bylines may include deliberately removed authors. Never use
+    // historical drafts to reconstruct an unavailable private roster.
+    let unavailable = choices.is_none();
+    let choices = choices.unwrap_or_default();
     let current = fields.byline().join("、");
     rsx! {
         details { id: "studio-byline-tools", class: "studio-field",
@@ -634,7 +622,10 @@ fn byline_picker(
                             button { class: "studio-button", r#type: "button", "data-byline-choice": "{name}", aria_pressed: "false", "{name}" }
                         }
                     }
-                    small { class: "studio-muted", "在「设置 → 作者与署名」添加常用作者，也可把旧署名加入名单。" }
+                    small { class: "studio-muted",
+                        if unavailable { "暂时无法读取作者名单，可手动填写署名。" }
+                        else { "在「设置 → 作者与署名」添加常用作者，也可把旧署名加入名单。" }
+                    }
                 }
             }
             details { id: "studio-byline-manual", open: !live_assets::AVAILABLE,
@@ -707,7 +698,7 @@ pub(super) fn editor(
     };
 
     let details = rsx! {
-        {byline_picker(fields, byline_choices, drafts)}
+        {byline_picker(fields, byline_choices)}
         div { class: "studio-field",
             label { r#for: "draft-date", "{date_label}" }
             input {

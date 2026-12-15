@@ -846,41 +846,64 @@ fn preferences(css: &mut String) {
   outline: 1px solid var(--accent); outline-offset: -5px;
 }
 .studio-settings {
-  display: grid; gap: 1rem; grid-template-columns: minmax(0,1fr);
-  max-width: 44rem; margin-inline: auto; padding-top: clamp(0px,2vw,1rem);
+  display: grid; gap: .75rem; grid-template-columns: minmax(0,1fr);
+  max-width: 42rem; margin-inline: auto; padding-top: clamp(.25rem,1vw,.75rem);
 }
-.studio-settings header p { margin-top: .35rem; }
 .studio-setting-notice { color: var(--accent); font-weight: 600; }
 .studio-settings .studio-setting-list { padding: .25rem .5rem; }
 .studio-setting-list > details + details { border-top: 1px solid var(--line); }
 .studio-setting-list summary {
-  display: grid; grid-template-columns: auto 1fr auto; gap: .875rem; align-items: center;
-  list-style: none; cursor: pointer; padding: .875rem clamp(.5rem,2vw,1rem);
-  border-radius: 1rem; outline-offset: -3px;
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: .625rem; align-items: center;
+  list-style: none; cursor: pointer; padding: .5rem clamp(.5rem,2vw,1rem);
+  min-height: 3rem; border-radius: .875rem; outline-offset: -3px;
 }
 .studio-setting-list summary::-webkit-details-marker { display: none; }
 .studio-setting-list summary > .ui-icon { color: var(--accent); }
-.studio-setting-list summary strong { display: block; font-size: 1rem; font-weight: 640; }
-.studio-setting-list summary small { font-size: .8125rem; }
+.studio-setting-list summary strong { font-size: .9375rem; font-weight: 640; }
 .studio-setting-list summary::after {
   content: ""; width: .46rem; height: .46rem; margin-right: .25rem;
   border: solid var(--muted); border-width: 2px 2px 0 0; rotate: 45deg;
 }
 .studio-setting-list [open] > summary::after { rotate: 135deg; }
-.studio-setting-list [open] > summary { color: var(--accent); }
-.studio-setting-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 1rem; }
-details > .studio-setting-fields { padding: .5rem clamp(.5rem,2vw,1rem) 1.25rem; }
-.studio-setting-fields h3 {
-  border-top: 1px solid var(--line); padding-top: 1rem; font-size: 1rem;
+.studio-setting-list [open] > summary { color: var(--accent); background: var(--wash); }
+.studio-setting-fields, .studio-setting-pair {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: .75rem;
+}
+details > .studio-setting-fields { padding: .75rem clamp(.5rem,2vw,1rem) 1rem; }
+.studio-setting-fields .studio-field { gap: .25rem; }
+.studio-setting-fields :is(small,label) { font-size: .8125rem; }
+.studio-setting-fields h3, .studio-setting-pair {
+  border-top: 1px solid var(--line); padding-top: .75rem;
+}
+.studio-setting-fields h3 { font-size: .9375rem; }
+input[form=site-form]:not(:focus) { text-overflow: ellipsis; }
+#reading-font { padding-block: .25rem; }
+@media (min-width: 40rem) {
+  .studio-setting-pair, .studio-setting-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .studio-setting-pair:has(#site-description) { grid-template-columns: minmax(0,2fr) minmax(0,1fr); }
+  .studio-setting-fields .studio-setting-row { align-items: center; column-gap: .75rem; }
+  .studio-setting-row :is(input,select) { grid-column: 2; grid-row: 1 / -1; }
+  .studio-setting-row:has(small) { grid-template-rows: auto auto; }
+  #reading-font { max-width: 13rem; justify-self: end; }
 }
 .studio-setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .625rem; }
 .studio-setting-actions [hidden] { display: none; }
+.studio-settings > .studio-setting-actions { justify-content: flex-end; }
+.studio-setting-state { margin-inline-end: auto; font-size: .8125rem; }
+.studio-setting-state span + span { display: none; }
+.studio-setting-state:not(:has(~ #site-form[data-im-changed])):has(~ .studio-publish[data-release=done]) { display: none; }
+.studio-setting-state:has(~ #site-form[data-im-changed]) span:first-child { display: none; }
+.studio-setting-state:has(~ #site-form[data-im-changed]) span + span { display: inline; color: var(--accent); }
+@media (width < 24rem) {
+  .studio-setting-state:has(~ form + form) { flex-basis: 100%; }
+}
 .studio-author-add { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .5rem; }
 .studio-author-row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; padding-block: .625rem; }
 .studio-author-row + .studio-author-row { border-top: 1px solid var(--line); }
 .studio-author-row strong { flex: 1 1 6rem; min-width: 0; overflow-wrap: anywhere; }
 .studio-author-row .studio-setting-actions { margin-inline-start: auto; gap: .375rem; }
 .studio-author-row .studio-button { font-size: .875rem; padding-inline: .75rem; }
+.studio-author-row[data-im-changed] .studio-author-remove { display: none; }
 .studio-author-avatar {
   display: grid; place-items: center; position: relative; flex: none;
   width: 48px; height: 48px; padding: 0; border-radius: 50%; border: none;
@@ -1267,7 +1290,7 @@ fn controls(css: &mut String) {
 .studio-shell:not([data-workbench-ready]) .studio-file-choice > span, #studio-media-upload [hidden],
 #studio-upload-status:empty, #studio-upload-files:empty,
 .studio-shell:not([data-workbench-ready]) [data-copy-media] { display: none; }
-#studio-image::file-selector-button {
+.studio-file-choice input::file-selector-button {
   padding: .375rem .75rem; color: var(--accent); background: var(--surface);
   border: 1px solid var(--line); border-radius: 99px; font: inherit; cursor: pointer;
 }
@@ -1280,8 +1303,13 @@ fn controls(css: &mut String) {
   [data-workbench-ready] #studio-media-upload { grid-template-columns: auto minmax(0,1fr); align-items: center; gap: .625rem 1rem; }
   #studio-upload-files, #studio-image-rules { grid-column: 1 / -1; }
 }
-[data-workbench-ready] #studio-image {
-  position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; padding: 0;
+#site-icon-status:empty, .studio-shell:not([data-workbench-ready]) #site-icon-gallery { display: none; }
+#site-icon-status { color: var(--accent); overflow-wrap: anywhere; }
+#site-icon-form .studio-media-row > button { flex: 1 1 auto; }
+#site-icon-form .studio-button { white-space: nowrap; }
+.studio-icon-current img { border-radius: .875rem; }
+[data-workbench-ready] .studio-file-choice input[type=file] {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; padding: 0;
 }
 .studio-file-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
 #studio-media-upload :is(button:disabled, .studio-file-choice:has(input:disabled)) {

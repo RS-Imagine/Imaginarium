@@ -78,7 +78,7 @@ pub(crate) fn media_markdown(path: &str, name: &str) -> String {
         .filter(|(_, ext)| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "ico" | "bmp"
             )
         })
         .map_or(name, |(stem, _)| stem)

@@ -517,6 +517,10 @@ impl Shell {
             return;
         }
         event.prevent_default();
+        if action == publish_client::SITE_PUBLISH && self.changed_form() {
+            self.error("当前有未保存的修改，请先保存后再发布。");
+            return;
+        }
         let filtering = form.has_attribute("data-current-filter") && self.short_list().is_some();
         let quick = form.closest(".studio-short-card").ok().flatten().is_some();
         if quick
@@ -622,6 +626,8 @@ impl Shell {
         }
         if element.id() == "studio-image" {
             self.setup_upload();
+        } else if element.id() == "site-icon-upload" {
+            let _ = self.stage_icon(None);
         }
         if element
             .closest("#studio-media-picker")
@@ -926,17 +932,19 @@ impl Shell {
                 .release
                 .as_ref()
                 .is_some_and(|release| release.focused(&s.doc));
-            let outcome =
-                if mode.posting && !mode.draft && !mode.logout && s.edited_while_posting.get() {
-                    Err("提交期间有新输入，已保留在当前页面。请核对提交结果。".into())
-                } else {
-                    match result {
-                        Ok(response) => s.mount_response(response, &mode, &newer),
-                        Err(_) => {
-                            Err("网络请求未完成，当前输入已保留。请核对最近版本后重试。".into())
-                        }
-                    }
-                };
+            let outcome = if mode.posting
+                && !mode.draft
+                && !mode.logout
+                && s.edited_while_posting.get()
+                && !mode.release.as_ref().is_some_and(Release::site)
+            {
+                Err("提交期间有新输入，已保留在当前页面。请核对提交结果。".into())
+            } else {
+                match result {
+                    Ok(response) => s.mount_response(response, &mode, &newer),
+                    Err(_) => Err("网络请求未完成，当前输入已保留。请核对最近版本后重试。".into()),
+                }
+            };
             if !mode.refresh {
                 s.status("");
             }
@@ -1260,6 +1268,17 @@ impl Shell {
         }
         if let Some(release) = &mode.release {
             release.check(status, receipt.as_deref(), &incoming, self, newer)?;
+            if release.site() {
+                if url.pathname() != publish_client::SITE_PUBLISH {
+                    return Err(error());
+                }
+                let _ = self.sync_site_icon(&parsed);
+                if self.edited_while_posting.get() {
+                    return release
+                        .sync_settings(&self.doc, &incoming)
+                        .map_err(|_| error());
+                }
+            }
             if release.quick {
                 self.update_short_list(&incoming, true)
                     .map_err(|_| error())?;

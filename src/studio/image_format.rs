@@ -1,11 +1,18 @@
 //! Bounded container inspection, not a replacement for the browser's pixel decoder.
+#[cfg(not(feature = "studio-live-client"))]
+#[path = "bitmap.rs"]
+pub(crate) mod bitmap;
+
+pub(crate) const MAX_ICON: usize = 50 * 1024;
 pub(crate) const MAX_FILE: usize = 10 * 1024 * 1024;
 #[cfg(not(feature = "studio-live-client"))]
 const MAX_SIDE: u32 = 12_288;
 #[cfg(not(feature = "studio-live-client"))]
-pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/avif";
+pub(crate) const ICON_ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico";
 #[cfg(not(feature = "studio-live-client"))]
-pub(crate) const RULES: &str = "PNG、JPEG、GIF、WebP 或静态 AVIF。单张 ≤ 10 MiB，长边 ≤ 12,288 像素且 ≤ 5,000 万像素。动图最多 240 帧，画布累计 ≤ 1 亿像素。原图可能包含拍摄位置。";
+pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico,image/avif";
+#[cfg(not(feature = "studio-live-client"))]
+pub(crate) const RULES: &str = "PNG、JPEG、GIF、WebP、ICO、无压缩 BMP 或静态 AVIF。单张 ≤ 10 MiB，长边 ≤ 12,288 像素且 ≤ 5,000 万像素。动图最多 240 帧，画布累计 ≤ 1 亿像素。原图可能包含拍摄位置。";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageFormat {
@@ -14,6 +21,8 @@ pub(crate) enum ImageFormat {
     Webp,
     Gif,
     Avif,
+    Ico,
+    Bmp,
 }
 
 impl ImageFormat {
@@ -25,6 +34,8 @@ impl ImageFormat {
             Self::Webp => "webp",
             Self::Gif => "gif",
             Self::Avif => "avif",
+            Self::Ico => "ico",
+            Self::Bmp => "bmp",
         }
     }
 
@@ -36,6 +47,8 @@ impl ImageFormat {
             Self::Webp => "image/webp",
             Self::Gif => "image/gif",
             Self::Avif => "image/avif",
+            Self::Ico => "image/vnd.microsoft.icon",
+            Self::Bmp => "image/bmp",
         }
     }
 
@@ -46,6 +59,8 @@ impl ImageFormat {
             "webp" => Some(Self::Webp),
             "gif" => Some(Self::Gif),
             "avif" => Some(Self::Avif),
+            "ico" => Some(Self::Ico),
+            "bmp" => Some(Self::Bmp),
             _ => None,
         }
     }
@@ -55,15 +70,44 @@ impl ImageFormat {
         declared == self.mime()
             || matches!(declared, "" | "application/octet-stream")
             || (self == Self::Jpeg && declared == "image/jpg")
+            || (self == Self::Ico
+                && matches!(
+                    declared,
+                    "image/x-icon" | "image/ico" | "image/icon" | "image/x-ico"
+                ))
+            || (self == Self::Bmp && matches!(declared, "image/x-bmp" | "image/x-ms-bmp"))
     }
 }
 
 #[cfg(not(feature = "studio-live-client"))]
-pub(crate) fn inspect(bytes: &[u8]) -> Option<(ImageFormat, (u32, u32))> {
+pub(crate) fn icon_size((w, h): (u32, u32)) -> bool {
+    (1..=1024).contains(&w) && (1..=1024).contains(&h) && w * h <= 512 * 512
+}
+
+#[cfg(not(feature = "studio-live-client"))]
+pub(crate) struct Inspection {
+    pub format: ImageFormat,
+    pub size: (u32, u32),
+    // ICO validates every subimage. Reuse the largest decoded entry for the icon.
+    pub ico_pixels: Option<Vec<u8>>,
+}
+
+#[cfg(not(feature = "studio-live-client"))]
+pub(crate) fn inspect(bytes: &[u8]) -> Option<Inspection> {
     if bytes.len() > MAX_FILE {
         return None;
     }
-    let (format, dimensions) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if bytes.starts_with(b"\0\0\x01\0") {
+        let (size, rgba) = bitmap::ico(bytes)?;
+        return Some(Inspection {
+            format: ImageFormat::Ico,
+            size,
+            ico_pixels: Some(rgba),
+        });
+    }
+    let (format, dimensions) = if bytes.starts_with(b"BM") {
+        (ImageFormat::Bmp, bitmap::bmp(bytes)?.size)
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         (ImageFormat::Png, png(bytes)?)
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         (ImageFormat::Jpeg, jpeg(bytes)?)
@@ -76,7 +120,11 @@ pub(crate) fn inspect(bytes: &[u8]) -> Option<(ImageFormat, (u32, u32))> {
     } else {
         return None;
     };
-    bounded(dimensions).then_some((format, dimensions))
+    bounded(dimensions).then_some(Inspection {
+        format,
+        size: dimensions,
+        ico_pixels: None,
+    })
 }
 
 #[cfg(not(feature = "studio-live-client"))]

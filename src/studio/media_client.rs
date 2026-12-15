@@ -23,9 +23,8 @@ impl Shell {
 
     fn gallery_url(&self) -> Option<Url> {
         let url = self.target(PAGE)?;
-        let avatar = self.doc.get_element_by_id("site-byline").is_some();
-        url.search_params()
-            .set("pick", if avatar { "avatar" } else { "editor" });
+        let pick = self.picker()?.get_attribute("data-pick")?;
+        url.search_params().set("pick", &pick);
         Some(url)
     }
 
@@ -66,13 +65,24 @@ impl Shell {
             }
             return true;
         }
-        if let Ok(Some(button)) = element.closest("#studio-choose-image, [data-avatar-target]") {
-            if let Some(target) = button.get_attribute("data-avatar-target") {
-                if self.posting.get() {
-                    return true;
-                }
-                let _ = picker.set_attribute("data-avatar-input", &target);
+        if let Ok(Some(button)) =
+            element.closest("#studio-choose-image, #site-icon-gallery, [data-avatar-target]")
+        {
+            if self.posting.get() && button.id() != "studio-choose-image" {
+                return true;
             }
+            // Settings shares this dialog. Reset the destination on every open,
+            // including after Escape, before issuing a search or inserting.
+            let _ = picker.remove_attribute("data-avatar-input");
+            let pick = if let Some(target) = button.get_attribute("data-avatar-target") {
+                let _ = picker.set_attribute("data-avatar-input", &target);
+                "avatar"
+            } else if button.id() == "site-icon-gallery" {
+                "icon"
+            } else {
+                "editor"
+            };
+            let _ = picker.set_attribute("data-pick", pick);
             if let Some(url) = self.gallery_url() {
                 if !self.posting.get() {
                     self.invalidate();
@@ -189,6 +199,50 @@ impl Shell {
         });
     }
 
+    // Gallery and local file are mutually exclusive. Keep the native file
+    // chooser operable, but omit its empty File from the gallery submission.
+    pub(super) fn stage_icon(&self, gallery: Option<(&str, &str)>) -> Result<()> {
+        let input: HtmlInputElement = self
+            .doc
+            .get_element_by_id("site-icon-upload")
+            .ok_or("file")?
+            .dyn_into()?;
+        let source: HtmlInputElement = self
+            .doc
+            .get_element_by_id("site-icon-source")
+            .ok_or("source")?
+            .dyn_into()?;
+        let status = self
+            .doc
+            .get_element_by_id("site-icon-status")
+            .ok_or("status")?;
+        input.set_custom_validity("");
+        input.set_required(gallery.is_none());
+        if let Some((path, name)) = gallery {
+            input.set_value("");
+            input.remove_attribute("name")?;
+            source.set_value(path);
+            status.set_text_content(Some(&format!("已选图库图片：{name}")));
+            let form = input.form().ok_or("form")?;
+            form.set_attribute("data-im-changed", "")?;
+            self.invalidate();
+        } else {
+            source.set_value("");
+            input.set_name("icon");
+            let file = input.files().and_then(|files| files.item(0));
+            let label = file.map(|file| {
+                if file.size() > crate::image_format::MAX_ICON as f64 {
+                    input.set_custom_validity("网站图标不能超过 50 KiB。");
+                    format!("{} 超过 50 KiB，请重新选择。", file.name())
+                } else {
+                    format!("已选本地图片：{}", file.name())
+                }
+            });
+            status.set_text_content(label.as_deref());
+        }
+        Ok(())
+    }
+
     // Only stage the private preview. Updating a published avatar requires
     // the owner to submit the specific row, even after a successful upload.
     fn stage_avatar(&self, target: &str, path: &str) -> Result<()> {
@@ -227,6 +281,25 @@ impl Shell {
         let Some(dialog) = self.picker().filter(|dialog| dialog.open()) else {
             return;
         };
+        if dialog.get_attribute("data-pick").as_deref() == Some("icon") {
+            let (path, name) = &pictures[0];
+            if pictures.len() == 1
+                && !self.posting.get()
+                && self.stage_icon(Some((path, name))).is_ok()
+            {
+                dialog.close();
+                if let Ok(Some(button)) = self
+                    .doc
+                    .query_selector("#site-icon-form button[type=submit]")
+                    && let Ok(button) = button.dyn_into::<HtmlElement>()
+                {
+                    let _ = button.focus();
+                }
+            } else {
+                self.picker_status("暂时无法选择网站图标，请重新打开图库。");
+            }
+            return;
+        }
         let init = EventInit::new();
         init.set_bubbles(true);
         let Ok(input) = Event::new_with_event_init_dict("input", &init) else {

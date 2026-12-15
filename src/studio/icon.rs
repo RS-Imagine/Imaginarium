@@ -1,12 +1,66 @@
 //! Render bounded, metadata-free square PNG icons; never serve uploaded bytes as icons.
 use std::io::Cursor;
 
-pub(crate) const MAX_UPLOAD: usize = 256 * 1024;
+use crate::image_format::{self, ImageFormat, bitmap};
 pub(crate) const MAX_ASSET: usize = 2 * 1024 * 1024;
 pub(crate) const SIZES: [u32; 4] = [32, 180, 192, 512];
 
-pub(crate) fn variants(bytes: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
-    let (width, height, rgba) = decode(bytes)?;
+pub(crate) struct Icons {
+    pub original: Vec<u8>,
+    pub resized: Vec<(u32, Vec<u8>)>,
+}
+
+pub(crate) fn variants(bytes: &[u8], declared: &str) -> Result<Icons, &'static str> {
+    const CORRUPT: &str = "图片损坏或无法解码。请重新导出图片再试。";
+    let info = image_format::inspect(bytes)
+        .ok_or("无法识别图片或文件不完整。请选择 PNG、ICO、JPEG、GIF、WebP 或无压缩 BMP。")?;
+    if !info.format.accepts(declared) {
+        return Err("文件类型与实际内容不符，请检查扩展名。");
+    }
+    let (width, height) = info.size;
+    if !image_format::icon_size(info.size) {
+        return Err("图标宽高各不能超过 1024 像素，总像素不能超过 262144。");
+    }
+    let rgba = match info.format {
+        ImageFormat::Ico => info.ico_pixels,
+        ImageFormat::Png => bitmap::decode_png(bytes),
+        ImageFormat::Bmp => bitmap::bmp(bytes).and_then(|dib| dib.rgba()),
+        ImageFormat::Avif => return Err("AVIF 可用于正文，网站图标请先转成 PNG。"),
+        format => decode(bytes, format, info.size),
+    }
+    .filter(|pixels| pixels.len() == (width * height * 4) as usize)
+    .ok_or(CORRUPT)?;
+
+    // The backup schema expects original.png. Keep an uncropped, normalized
+    // PNG for non-PNG sources; never rename another format to .png.
+    let original = if info.format == ImageFormat::Png {
+        bytes.to_vec()
+    } else {
+        encode(width, height, &rgba).ok_or(CORRUPT)?
+    };
+    let resized = resize(width, height, &rgba).ok_or(CORRUPT)?;
+    Ok(Icons { original, resized })
+}
+
+// Decode a single, bounded canvas (the first frame for GIF and WebP).
+fn decode(bytes: &[u8], format: ImageFormat, (width, height): (u32, u32)) -> Option<Vec<u8>> {
+    let codec = match format {
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Gif => image::ImageFormat::Gif,
+        ImageFormat::Webp => image::ImageFormat::WebP,
+        _ => return None,
+    };
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), codec);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(8 << 20);
+    reader.limits(limits);
+    let canvas = reader.decode().ok()?.into_rgba8();
+    (canvas.dimensions() == (width, height)).then(|| canvas.into_raw())
+}
+
+fn resize(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     let side = width.min(height);
     let (left, top) = ((width - side) / 2, (height - side) / 2);
     SIZES
@@ -52,41 +106,6 @@ pub(crate) fn variants(bytes: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
             (png.len() <= MAX_ASSET).then_some((size, png))
         })
         .collect()
-}
-
-fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    if bytes.len() > MAX_UPLOAD {
-        return None;
-    }
-    let mut decoder =
-        png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: 8 << 20 });
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().ok()?;
-    let (width, height) = reader.info().size();
-    if !(1..=1024).contains(&width)
-        || !(1..=1024).contains(&height)
-        || width * height > 512 * 512
-        || reader.info().animation_control.is_some()
-    {
-        return None;
-    }
-    let mut output = vec![0; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut output).ok()?;
-    reader.finish().ok()?;
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    let raw = &output[..frame.buffer_size()];
-    match frame.color_type {
-        png::ColorType::Rgba => rgba.extend_from_slice(raw),
-        png::ColorType::Rgb => raw
-            .chunks_exact(3)
-            .for_each(|p| rgba.extend([p[0], p[1], p[2], 255])),
-        png::ColorType::GrayscaleAlpha => raw
-            .chunks_exact(2)
-            .for_each(|p| rgba.extend([p[0], p[0], p[0], p[1]])),
-        png::ColorType::Grayscale => raw.iter().for_each(|p| rgba.extend([*p, *p, *p, 255])),
-        png::ColorType::Indexed => return None,
-    }
-    (rgba.len() == (width * height * 4) as usize).then_some((width, height, rgba))
 }
 
 fn encode(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
