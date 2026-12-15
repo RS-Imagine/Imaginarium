@@ -75,12 +75,30 @@ pub(super) fn render_about(
     markdown::render_public(source, &|link| super::media::private_link(base, link))
 }
 
-// The Studio preview follows the last saved settings, not an unsubmitted
-// selection in another tab. The public reader never consults PRIVATE.
-pub(super) async fn preview_font(studio: &Studio) -> Result<ReadingFont> {
-    match version(studio, PRIVATE).await? {
-        Some((_, draft)) => Ok(draft.settings.reading_font),
-        None => Ok(published(studio).await?.reading_font),
+// In-place navigation keeps the existing shell. Only full Studio documents
+// need a branding read; the settings screen already has the public revision.
+pub(super) async fn published_icon(studio: &Studio) -> Option<String> {
+    if studio.swap {
+        return None;
+    }
+    published(studio).await.ok()?.icon_id
+}
+
+// Saved drafts can preview a different font, never a different site identity.
+pub(super) async fn preview_style(studio: &Studio) -> Result<(ReadingFont, Option<String>)> {
+    if studio.swap {
+        return Ok((draft_settings(studio).await?.reading_font, None));
+    }
+    let (draft, public) = futures_util::join!(version(studio, PRIVATE), published(studio));
+    match draft? {
+        Some((_, draft)) => Ok((
+            draft.settings.reading_font,
+            public.ok().and_then(|s| s.icon_id),
+        )),
+        None => {
+            let public = public?;
+            Ok((public.reading_font, public.icon_id))
+        }
     }
 }
 
@@ -128,6 +146,9 @@ async fn show(
     let published = published.map(|(_, v)| v);
     let draft = draft.map(|(_, v)| v);
     let public_revision = published.as_ref().map_or(0, |row| row.revision);
+    let public_icon = published
+        .as_ref()
+        .and_then(|row| row.settings.icon_id.clone());
     let current = draft.or(published).unwrap_or_default();
     let revision = current.revision;
     // Never put the latest revision token on stale inputs after a validation error.
@@ -270,6 +291,7 @@ async fn show(
                 {media_picker()}
             }
         },
+        public_icon,
     )
 }
 

@@ -241,6 +241,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 {content}
             }
         },
+        super::site::published_icon(studio).await,
     )
 }
 

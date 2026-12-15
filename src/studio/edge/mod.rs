@@ -46,6 +46,7 @@ struct Studio {
     owner: OwnerLogin,
     session_scope: String,
     data: Repository,
+    swap: bool,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +55,7 @@ struct VersionMetadata {
 }
 
 impl Studio {
-    fn configured(env: &Env, origin: String) -> Option<Self> {
+    fn configured(env: &Env, origin: String, swap: bool) -> Option<Self> {
         let metadata = env.object_var::<VersionMetadata>(VERSION_BINDING).ok()?;
         if !valid_version_id(&metadata.id) {
             return None;
@@ -66,6 +67,7 @@ impl Studio {
             origin,
             owner: OwnerLogin::configured(&username, &password)?,
             data: Repository(env.bucket(BUCKET_BINDING).ok()?),
+            swap,
         })
     }
 }
@@ -131,7 +133,9 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     {
         problem(421, "请使用本站的 HTTPS 地址。")
     } else {
-        match Studio::configured(&env, url.origin().ascii_serialization()) {
+        let swap = routes::studio(url.path())
+            && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main");
+        match Studio::configured(&env, url.origin().ascii_serialization(), swap) {
             Some(studio) => dispatch(&mut request, &studio, &url).await,
             None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
         }
@@ -198,7 +202,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     }
     match (path, read) {
         (STUDIO_THEME, true) => return studio_theme(request),
-        (LOGIN, true) => return login_page(200, None),
+        (LOGIN, true) => return login_page(studio, 200, None).await,
         (LOGIN, false) => return login(request, studio, url).await,
         _ => {}
     }
@@ -287,20 +291,8 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     match (parts.next(), parts.next(), parts.next(), read) {
         (None, None, None, true) => list(studio, &grant, context, url).await,
         (Some("new"), None, None, true) => {
-            let mut fields = Fields::default();
-            if kind == Kind::Short {
-                fields.dates.date = ui::beijing_minute(now_millis() as i64);
-            }
-            editor(
-                studio,
-                &grant,
-                context,
-                &format!("{:016x}{}", u64::MAX - now_millis(), random_hex::<8>()?),
-                None,
-                &fields,
-                SaveState::New,
-            )
-            .await
+            let (id, fields) = fresh_draft(kind)?;
+            editor(studio, &grant, context, &id, None, &fields, SaveState::New).await
         }
         (Some("new"), None, None, false) => {
             save(request, studio, &grant, context, None, &token_hash).await
@@ -329,8 +321,8 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
             .await
         }
         (Some(id), Some("preview"), None, true) => {
-            let (draft, font) =
-                futures_util::try_join!(studio.data.get(kind, id), site::preview_font(studio))?;
+            let (draft, (font, icon)) =
+                futures_util::try_join!(studio.data.get(kind, id), site::preview_style(studio))?;
             let Some(draft) = draft else {
                 return missing();
             };
@@ -340,6 +332,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
                 kind,
                 ui::SAVED_PREVIEW_TITLE,
                 ui::preview(context, &draft, font),
+                icon,
             )
         }
         (Some(id), Some("publication"), None, true) => {
@@ -353,6 +346,18 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
         }
         _ => missing(),
     }
+}
+
+fn fresh_draft(kind: Kind) -> Result<(String, Fields)> {
+    let now = now_millis();
+    let mut fields = Fields::default();
+    if kind == Kind::Short {
+        fields.dates.date = ui::beijing_minute(now as i64);
+    }
+    Ok((
+        format!("{:016x}{}", u64::MAX - now, random_hex::<8>()?),
+        fields,
+    ))
 }
 
 fn query_number<T: std::str::FromStr>(url: &Url, parameter: &str) -> Option<T> {
@@ -433,7 +438,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
     }
     let total = (first && next.is_none()).then_some(inspected);
     let counts = counts.filter(|_| kind == Kind::Article && total.is_some());
-    let listing = ui::draft_list(context, &rows, total, filter, counts, &grant.csrf);
+    let listing = ui::draft_list(context.clone(), &rows, total, filter, counts, &grant.csrf);
     let location = kind.list_url();
     let mut destination = url.clone();
     destination.set_query(None);
@@ -455,25 +460,50 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
         destination.query_pairs_mut().append_pair("cursor", &cursor);
         format!("{location}?{}", destination.query().unwrap_or_default())
     });
-    screen(
-        200,
-        grant,
-        kind,
-        "草稿列表",
-        rsx! {
-            {listing}
-            if !first || next.is_some() {
-                nav { class: "studio-pager", aria_label: "草稿分页",
-                    if !first {
-                        a { class: "studio-button", href: "{first_page}", "第一页" }
-                    }
-                    if let Some(next) = next {
-                        a { class: "studio-button", href: "{next}", "下一页" }
-                    }
+    let listing = rsx! {
+        {listing}
+        if !first || next.is_some() {
+            nav { class: "studio-pager", aria_label: "草稿分页",
+                if !first {
+                    a { class: "studio-button", href: "{first_page}", "第一页" }
+                }
+                if let Some(next) = next {
+                    a { class: "studio-button", href: "{next}", "下一页" }
                 }
             }
-        },
-    )
+        }
+    };
+    let (page, icon) = if kind == Kind::Short {
+        // The first desktop paint is writable even without the browser module.
+        // /new and /edit stay standalone so opening a note never scans R2 again.
+        let (id, fields) = fresh_draft(kind)?;
+        let list_url = context.list_url();
+        let (reading_font, icon) = site::preview_style(studio).await.unwrap_or_default();
+        let composer = ui::editor(
+            context,
+            &id,
+            None,
+            &fields,
+            SaveState::New,
+            &grant.csrf,
+            ui::EditorResources {
+                drafts: None,
+                generation: Some(0),
+                live_revision: None,
+                reading_font,
+            },
+        );
+        let workbench = rsx! {
+            div { id: "studio-short-workbench",
+                div { id: "studio-short-list", "data-list": "{list_url}", {listing} }
+                div { id: "studio-short-composer", {composer} }
+            }
+        };
+        (workbench, icon)
+    } else {
+        (listing, site::published_icon(studio).await)
+    };
+    screen(200, grant, kind, "草稿列表", page, icon)
 }
 
 async fn private_list_row(
@@ -540,6 +570,7 @@ async fn private_list_row(
         let publication = match &state {
             None => PublicationStatus::Unknown,
             Some(s) => match &s.visible {
+                None if s.generation > 0 => PublicationStatus::Withdrawn,
                 None => PublicationStatus::Draft,
                 Some(live) if live.revision == draft.revision => PublicationStatus::Published,
                 Some(live) if live.revision < draft.revision => PublicationStatus::Changed,
@@ -550,7 +581,9 @@ async fn private_list_row(
             .filter(|_| {
                 matches!(
                     publication,
-                    PublicationStatus::Draft | PublicationStatus::Changed
+                    PublicationStatus::Draft
+                        | PublicationStatus::Withdrawn
+                        | PublicationStatus::Changed
                 )
             })
             .map(|s| s.generation);
@@ -647,14 +680,15 @@ async fn login(request: &mut Request, studio: &Studio, url: &Url) -> Result<Resp
         .reserve_login_attempt(login_group(client))
         .await?
     {
-        let mut response = login_page(429, Some("当前来源尝试次数过多，请稍后重试。"))?;
+        let mut response =
+            login_page(studio, 429, Some("当前来源尝试次数过多，请稍后重试。")).await?;
         response
             .headers_mut()
             .set("retry-after", &delay.to_string())?;
         return Ok(response);
     }
     if !studio.owner.accepts(&username, &password) {
-        return login_page(401, Some("账号或密码不正确。"));
+        return login_page(studio, 401, Some("账号或密码不正确。")).await;
     }
     let raw = random_hex::<32>()?;
     let hash = session_hash(&studio.session_scope, &raw).expect("generated token is valid");
@@ -1039,8 +1073,9 @@ fn redirect(location: &str) -> Result<Response> {
     Ok(response)
 }
 
-fn login_page(status: u16, message: Option<&str>) -> Result<Response> {
-    Ok(Response::from_html(ui::login(message, true))?.with_status(status))
+async fn login_page(studio: &Studio, status: u16, message: Option<&str>) -> Result<Response> {
+    let icon = site::published_icon(studio).await;
+    Ok(Response::from_html(ui::login(message, true, icon.as_deref()))?.with_status(status))
 }
 
 fn problem(status: u16, message: &str) -> Result<Response> {
@@ -1063,8 +1098,15 @@ fn unauthorized(read: bool) -> Result<Response> {
     }
 }
 
-fn screen(status: u16, grant: &Grant, kind: Kind, title: &str, page: Element) -> Result<Response> {
-    screen_at(status, grant, Some(kind), title, page)
+fn screen(
+    status: u16,
+    grant: &Grant,
+    kind: Kind,
+    title: &str,
+    page: Element,
+    icon: Option<String>,
+) -> Result<Response> {
+    screen_at(status, grant, Some(kind), title, page, icon)
 }
 
 fn screen_at(
@@ -1073,10 +1115,17 @@ fn screen_at(
     kind: Option<Kind>,
     title: &str,
     page: Element,
+    icon: Option<String>,
 ) -> Result<Response> {
-    let mut response =
-        Response::from_html(ui::workspace(title, kind, &grant.csrf, page, false, false))?
-            .with_status(status);
+    let mut response = Response::from_html(ui::workspace(
+        title,
+        kind,
+        &grant.csrf,
+        page,
+        false,
+        icon.as_deref(),
+    ))?
+    .with_status(status);
     if live_assets::AVAILABLE {
         response
             .headers_mut()
@@ -1101,7 +1150,7 @@ async fn editor(
     };
     // Optional reads are independent. Failed lookups must neither lose the
     // submitted text nor unlock an already published date.
-    let (drafts, publication, reading_font) = futures_util::join!(
+    let (drafts, publication, (reading_font, icon)) = futures_util::join!(
         async {
             if kind != Kind::Article {
                 return None;
@@ -1121,9 +1170,9 @@ async fn editor(
         },
         async {
             if live_assets::AVAILABLE {
-                site::preview_font(studio).await.unwrap_or_default()
+                site::preview_style(studio).await.unwrap_or_default()
             } else {
-                Default::default()
+                (Default::default(), site::published_icon(studio).await)
             }
         }
     );
@@ -1141,19 +1190,12 @@ async fn editor(
             reading_font,
         },
     );
-    let mut response = Response::from_html(ui::workspace(
+    screen(
+        status,
+        grant,
+        kind,
         &ui::editor_title(kind, revision.is_some()),
-        Some(kind),
-        &grant.csrf,
         page,
-        false,
-        true,
-    ))?
-    .with_status(status);
-    if live_assets::AVAILABLE {
-        response
-            .headers_mut()
-            .set("content-security-policy", live_assets::EDITOR_CSP)?;
-    }
-    Ok(response)
+        icon,
+    )
 }

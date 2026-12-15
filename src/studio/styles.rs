@@ -54,88 +54,88 @@ pub(super) fn stylesheet() -> String {
 }
 
 fn short_notes(css: &mut String) {
-    rule(
-        css,
-        ".studio-short-list, .studio-short-editor",
-        &[
-            ("max-width", "64rem"),
-            ("margin-inline", "auto"),
-            ("min-width", "0"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-short-card",
-        &[
-            ("display", "grid"),
-            ("gap", ".65rem"),
-            ("padding", "1rem .625rem"),
-            ("overflow-wrap", "anywhere"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-short-card + .studio-short-card",
-        &[("border-top", "1px solid var(--line)")],
-    );
-    rule(
-        css,
-        ".studio-short-meta, .studio-short-card .studio-actions",
-        &[
-            ("display", "flex"),
-            ("flex-wrap", "wrap"),
-            ("align-items", "center"),
-            ("gap", ".45rem .7rem"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-short-meta .studio-publication-badge",
-        &[("max-width", "100%"), ("white-space", "nowrap")],
-    );
-    rule(
-        css,
-        ".studio-short-card .studio-button",
-        &[("font-size", ".875rem"), ("padding-inline", ".65rem")],
-    );
-    rule(
-        css,
-        ".studio-short-body",
-        &[
-            ("display", "block"),
-            ("line-height", "1.75"),
-            ("color", "var(--ink)"),
-            ("text-decoration", "none"),
-            ("min-height", "2.75rem"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-short-body:hover",
-        &[("color", "var(--accent)")],
-    );
-    rule(
-        css,
-        ".studio-short-fields",
-        &[
-            ("display", "grid"),
-            ("gap", "1rem"),
-            ("align-items", "start"),
-            (
-                "grid-template-columns",
-                "repeat(auto-fit,minmax(min(100%,15rem),1fr))",
-            ),
-        ],
-    );
-    rule(
-        css,
-        ".studio-short-editor .studio-markdown-field textarea",
-        &[("min-height", "14rem"), ("font-family", "inherit")],
-    );
-    rule(
-        css,
-        ".studio-short-editor .studio-field small, .studio-short-editor #studio-preview-length",
-        &[("color", "var(--muted)"), ("font-size", ".8125rem")],
+    css.push_str(
+        r#"
+#studio-short-workbench {
+  display: grid; gap: clamp(.875rem,1.5vw,1.5rem); align-items: start;
+  grid-template-columns: minmax(0,1.35fr) minmax(21rem,1fr);
+}
+#studio-short-list, #studio-short-composer, .studio-short-editor { min-width: 0; }
+#studio-short-list .studio-list-masthead { margin-bottom: .65rem; }
+#studio-short-list .studio-list-heading {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; margin-bottom: .5rem;
+  font-size: .875rem;
+}
+#studio-short-list .studio-list-heading h2 { font-size: .95rem; }
+#studio-short-list .studio-list-surface { display: contents; }
+#studio-short-list .studio-title-filter { grid-template-columns: minmax(0,1fr); padding: 0; margin-bottom: .875rem; }
+#studio-short-list .studio-title-filter-controls { min-width: 0; }
+#studio-short-list .studio-title-filter input { min-width: 0; }
+#studio-short-list .studio-title-filter > label { font-size: .875rem; color: var(--muted); }
+#studio-short-list .studio-draft-list {
+  display: grid; gap: .875rem; max-height: max(17rem,calc(100dvh - 17.75rem)); overflow: auto;
+  scrollbar-width: thin; padding: .25rem; margin: -.25rem; scroll-padding: .25rem;
+}
+.studio-short-card {
+  display: grid; gap: .625rem; padding: .875rem 1rem; overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-radius: var(--panel-radius); background: var(--surface);
+  scroll-margin-block: .75rem;
+}
+.studio-short-card:has(.studio-short-body[aria-current]) {
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--selected);
+}
+.studio-short-meta, .studio-short-card .studio-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem;
+  font-size: .8125rem;
+}
+.studio-short-meta strong { color: var(--muted); font-weight: 550; }
+.studio-short-meta .studio-publication-badge { max-width: 100%; white-space: nowrap; }
+.studio-short-card .studio-button { font-size: .875rem; padding-inline: .75rem; }
+.studio-short-body {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  line-height: 1.7; color: var(--ink); text-decoration: none; white-space: pre-line;
+}
+.studio-short-body:hover { color: var(--accent); }
+#studio-short-composer { scroll-margin-top: .75rem; }
+.studio-short-editor { width: min(100%,42rem); margin-inline: auto; gap: .625rem; }
+.studio-short-editor .studio-editor { padding: clamp(.875rem,1.45vw,1.4rem); gap: .875rem; }
+.studio-short-editor .studio-editor-heading {
+  margin: 0; border: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: flex-start;
+}
+.studio-short-fields { display: grid; gap: .75rem; }
+.studio-short-fields .studio-field:has(#draft-date) { order: -1; }
+.studio-short-fields #draft-date { font-variant-numeric: tabular-nums; }
+.studio-short-editor .studio-markdown-field textarea {
+  min-height: 10rem; height: clamp(11rem,24dvh,19rem); font-family: inherit;
+}
+.studio-short-editor .studio-field small, .studio-short-editor #studio-preview-length { color: var(--muted); font-size: .8125rem; }
+.studio-short-editor .studio-save-state { min-height: 2.75rem; }
+@media (min-width:48rem) {
+  #studio-short-composer { position: sticky; top: .875rem; }
+  #studio-short-workbench:has(.studio-pager) .studio-draft-list { max-height: max(17rem,calc(100dvh - 21.5rem)); }
+}
+@media (width < 48rem) {
+  /* Flatten only the list boxes. The one real editor follows the selected
+     card. For a new note all cards follow the editor, below the toolbar. */
+  #studio-short-workbench { grid-template-columns: minmax(0,1fr); gap: .875rem; }
+  #studio-short-list, #studio-short-list :is(.studio-short-list,.studio-list-panel,.studio-draft-list) { display: contents; }
+  #studio-short-list :is(.studio-list-masthead,.studio-list-heading,.studio-title-filter) { margin-bottom: 0; }
+  #studio-short-composer { order: 1; }
+  #studio-short-composer:not([data-open]) { display: none; }
+  #studio-short-list .studio-draft-list:not(:has(.studio-short-body[aria-current])) .studio-short-card,
+  .studio-short-card:has(.studio-short-body[aria-current]) ~ .studio-short-card,
+  #studio-short-list :is(.studio-pager,.studio-empty) { order: 2; }
+  #studio-short-list .studio-short-card { padding: .75rem; }
+  .studio-short-editor .studio-save-state { min-height: 0; }
+  @media (prefers-reduced-motion:no-preference) {
+    html:has(#studio-short-composer[data-open]) { scroll-behavior: smooth; }
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  #studio-short-composer[data-open] > :not(dialog) { animation: im-read-arrive 150ms ease-out; }
+  .studio-short-card { transition: border-color 150ms, box-shadow 150ms; }
+}
+"#,
     );
 }
 
@@ -713,7 +713,16 @@ fn layout(css: &mut String) {
     rule(
         css,
         ".studio-mobile-bar .workspace-brand",
-        &[("font-size", "1.125rem")],
+        &[("font-size", "1.125rem"), ("gap", ".5rem")],
+    );
+    rule(
+        css,
+        ".studio :is(.studio-brand-mark,.brand-mark) > img",
+        &[
+            ("width", "100%"),
+            ("height", "100%"),
+            ("border-radius", "inherit"),
+        ],
     );
     rule(
         css,

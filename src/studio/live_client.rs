@@ -3,6 +3,8 @@
 mod content_switch;
 #[path = "media_client.rs"]
 mod media_client;
+#[path = "short_client.rs"]
+mod short_client;
 use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
 use std::{
     cell::{Cell, RefCell},
@@ -23,6 +25,8 @@ type Result<T> = std::result::Result<T, JsValue>;
 struct Load {
     posting: bool,
     search: bool,
+    refresh: bool,
+    close_short: bool,
     draft: bool,
     auto: bool,
     logout: bool,
@@ -48,6 +52,7 @@ struct Shell {
     posting: Cell<bool>,
     edited_while_posting: Cell<bool>,
     composing: Cell<bool>,
+    short_list_read: Cell<bool>,
     search_timer: Cell<Option<i32>>,
     search_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     search_form: RefCell<Option<HtmlFormElement>>,
@@ -81,6 +86,7 @@ fn start() -> Result<()> {
         posting: Cell::new(false),
         edited_while_posting: Cell::new(false),
         composing: Cell::new(false),
+        short_list_read: Cell::new(false),
         search_timer: Cell::new(None),
         search_callback: RefCell::new(None),
         search_form: RefCell::new(None),
@@ -123,7 +129,9 @@ fn start() -> Result<()> {
             && (key.ctrl_key() || key.meta_key())
             && !key.alt_key()
             && !key.is_composing()
-            && s.doc.get_element_by_id("studio-edit-form").is_some()
+            && s.doc
+                .get_element_by_id("studio-edit-form")
+                .is_some_and(|form| form.client_width() > 0)
         {
             event.prevent_default();
             let _ = s.save_editor(false);
@@ -351,7 +359,11 @@ impl Shell {
             let search = matches!(
                 url.hash().as_str(),
                 "#studio-article-query" | "#studio-short-query"
-            );
+            ) || link
+                .closest("#studio-short-list .studio-pager")
+                .ok()
+                .flatten()
+                .is_some();
             if self.posting.get() {
                 if self.active_draft_save.get() && self.article_form().is_some() {
                     *self.queued_navigation.borrow_mut() = Some((url, search));
@@ -372,12 +384,21 @@ impl Shell {
                 }
                 return;
             }
-            if self.may_navigate(None) {
+            if (search && self.short_list().is_some()) || self.may_navigate(None) {
+                let close_short = link
+                    .closest("#studio-short-composer :is(.studio-short-cancel, .studio-back-icon)")
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if close_short {
+                    url.set_pathname("/studio/shorts/new");
+                }
                 self.load(
                     url,
                     None,
                     Load {
                         search,
+                        close_short,
                         ..Load::default()
                     },
                 );
@@ -448,7 +469,8 @@ impl Shell {
             return;
         }
         event.prevent_default();
-        if self.composing.get() || !self.may_navigate(Some(&form)) {
+        let filtering = form.has_attribute("data-current-filter") && self.short_list().is_some();
+        if self.composing.get() || (!filtering && !self.may_navigate(Some(&form))) {
             return;
         }
         let submitter = event
@@ -510,6 +532,7 @@ impl Shell {
                 draft: form.id() == "studio-edit-form",
                 auto,
                 logout,
+                ..Load::default()
             },
         );
         Ok(())
@@ -527,7 +550,14 @@ impl Shell {
         }
         // Cancel stale reads even before IME text is committed. Never replace
         // the control or run search/autosave partway through composition.
-        if !self.posting.get() && self.request.borrow().is_some() {
+        let in_composer = element.closest("#studio-short-composer").ok().flatten();
+        if let Some(pane) = &in_composer {
+            let _ = pane.set_attribute("data-open", "");
+        }
+        if !self.posting.get()
+            && self.request.borrow().is_some()
+            && !(in_composer.is_some() && self.short_list_read.get())
+        {
             self.invalidate();
         }
         if self.posting.get() {
@@ -728,9 +758,12 @@ impl Shell {
         }
         let s = self.clone();
         let version = self.generation.get();
+        let list_only = mode.search && self.short_list().is_some();
+        self.short_list_read.set(list_only);
         // Use delayed feedback for all clean reads, including editor, preview
         // and pagination. Never obscure an active search box or unsaved input.
-        if !mode.posting && !self.dirty() && !self.changed_form() {
+        if !mode.posting && !mode.refresh && (list_only || (!self.dirty() && !self.changed_form()))
+        {
             let results = if mode.search {
                 self.doc
                     .query_selector(
@@ -738,6 +771,18 @@ impl Shell {
                     )
                     .ok()
                     .flatten()
+            } else if url.pathname().starts_with("/studio/shorts/") {
+                self.short_composer().map(|pane| {
+                    if pane.client_width() == 0
+                        && let Some(card) = self
+                            .doc
+                            .active_element()
+                            .and_then(|el| el.closest(".studio-short-card").ok().flatten())
+                    {
+                        return card;
+                    }
+                    pane
+                })
             } else {
                 None
             };
@@ -754,6 +799,7 @@ impl Shell {
         }
         let before = self.editor_values();
         spawn_local(async move {
+            let url_path = url.pathname();
             let result = s.receive(url, body, mode.posting, false).await;
             if version != s.generation.get() {
                 return;
@@ -772,7 +818,7 @@ impl Shell {
                         .is_some_and(|(_, old)| value != old)
                 })
                 .collect();
-            if !mode.posting && !newer.is_empty() {
+            if !mode.posting && !list_only && !newer.is_empty() {
                 s.error("加载期间稿件有新输入，已保留在当前编辑器。");
                 s.schedule_autosave();
                 return;
@@ -791,6 +837,9 @@ impl Shell {
             match outcome {
                 Ok(()) => {
                     s.status("工作台已更新。");
+                    if mode.posting && (mode.draft || url_path.ends_with("/publication")) {
+                        s.refresh_short_list();
+                    }
                     if mode.draft {
                         s.autosave_blocked.set(false);
                         s.autosave_status(if mode.auto {
@@ -943,7 +992,7 @@ impl Shell {
         }
         control.set_default_value(&value);
         let (mut current, mut next) = (input, fresh);
-        while current.id() != "main" {
+        while !matches!(current.id().as_str(), "main" | "studio-short-list") {
             if let Some(filter) = next.get_attribute("data-current-filter") {
                 current.set_attribute("data-current-filter", &filter)?;
             }
@@ -990,6 +1039,7 @@ impl Shell {
         }
         url.set_hash("");
         let request = Request::new_with_str_and_init(&url.href(), &options)?;
+        request.headers().set("X-Imaginarium-View", "main")?;
         // A picker must not abort or take over an in-flight draft save.
         if !picker {
             *self.request.borrow_mut() = Some(controller.clone());
@@ -1063,8 +1113,31 @@ impl Shell {
         if mode.draft {
             self.update_editor(&incoming, newer)
                 .map_err(|_| "保存响应不能确认，当前输入已保留。".to_owned())?;
-            self.doc.set_title(&parsed.title());
+            if let Some(pane) = self.short_composer() {
+                if let Some(id) = self
+                    .doc
+                    .get_element_by_id("studio-edit-form")
+                    .and_then(|form| form.get_attribute("data-short"))
+                {
+                    let _ = pane.set_attribute("data-current", &id);
+                    let _ = self.mark_short(&pane);
+                }
+            } else {
+                self.doc.set_title(&parsed.title());
+            }
             return Ok(());
+        }
+        if let Some(pane) = self.short_composer() {
+            if mode.search {
+                return self
+                    .update_short_list(&incoming, mode.refresh)
+                    .map_err(|_| error());
+            }
+            if url.pathname().starts_with("/studio/shorts/") {
+                return self
+                    .switch_short(&incoming, pane, &url.pathname(), mode.close_short)
+                    .map_err(|_| error());
+            }
         }
         if mode.search && self.update_filter(&incoming).map_err(|_| error())? {
             return Ok(());
@@ -1090,6 +1163,12 @@ impl Shell {
             .ok_or_else(error)?
             .replace_child(&incoming, &current)
             .map_err(|_| error())?;
+        if matches!(
+            url.pathname().as_str(),
+            "/studio/settings" | "/studio/authors"
+        ) {
+            let _ = self.sync_site_icon(&parsed);
+        }
         // Use the server's section, not the URL: /studio/authors lives in Settings.
         let selected = parsed
             .query_selector(".studio-nav a[aria-current]")
@@ -1122,6 +1201,56 @@ impl Shell {
         }
         if navigate && let Ok(main) = incoming.dyn_into::<HtmlElement>() {
             let _ = main.focus();
+        }
+        Ok(())
+    }
+
+    // Settings is the only in-place view carrying the current public icon.
+    // Rebuild just the known same-origin URLs, never adopt an arbitrary head.
+    fn sync_site_icon(&self, next: &Document) -> Result<()> {
+        let favicon = |doc: &Document| -> Result<Option<String>> {
+            Ok(doc
+                .query_selector("head link[rel=icon]")?
+                .and_then(|e| e.get_attribute("href")))
+        };
+        let href = favicon(next)?;
+        if href == favicon(&self.doc)? {
+            return Ok(());
+        }
+        let id = match href.as_deref() {
+            Some(href) => Some(
+                href.strip_prefix("/site-icon/32.png?v=")
+                    .filter(|id| crate::studio_identifiers::valid_id(id))
+                    .ok_or("icon")?,
+            ),
+            None => None,
+        };
+        let head = self.doc.query_selector("head")?.ok_or("head")?;
+        for (rel, size) in [("icon", "32"), ("apple-touch-icon", "180")] {
+            if let Some(link) = head.query_selector(&format!("link[rel={rel}]"))? {
+                link.remove();
+            }
+            if let Some(id) = id {
+                let link = self.doc.create_element("link")?;
+                link.set_attribute("rel", rel)?;
+                link.set_attribute("type", "image/png")?;
+                link.set_attribute("sizes", &format!("{size}x{size}"))?;
+                link.set_attribute("href", &format!("/site-icon/{size}.png?v={id}"))?;
+                head.append_child(&link)?;
+            }
+        }
+        let marks = self.doc.query_selector_all(".studio-shell .brand-mark")?;
+        for i in 0..marks.length() {
+            let mark = marks.item(i).ok_or("brand")?;
+            if let Some(id) = id {
+                let image = self.doc.create_element("img")?;
+                image.set_attribute("alt", "")?;
+                image.set_attribute("src", &format!("/site-icon/180.png?v={id}"))?;
+                mark.set_text_content(None);
+                mark.append_child(&image)?;
+            } else {
+                mark.set_text_content(Some("I"));
+            }
         }
         Ok(())
     }

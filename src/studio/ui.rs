@@ -38,7 +38,7 @@ fn studio_script() -> Option<&'static str> {
     }
 }
 
-fn render(title: &str, page: Element, script: Option<&'static str>) -> String {
+fn render(title: &str, page: Element, script: Option<&'static str>, icon: Option<&str>) -> String {
     let html = dioxus_ssr::render_element(rsx! {
         Fragment {
             head {
@@ -46,6 +46,9 @@ fn render(title: &str, page: Element, script: Option<&'static str>) -> String {
                 meta { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" }
                 meta { name: "robots", content: "noindex, nofollow" }
                 title { "{title} · {SITE_NAME} Studio" }
+                if let Some(id) = icon {
+                    {crate::ui::site_icon_links(id)}
+                }
                 link { rel: "stylesheet", href: "/studio/theme.css" }
                 if let Some(src) = script {
                     link { rel: "modulepreload", href: "/studio/live/preview.js" }
@@ -90,7 +93,7 @@ pub(super) fn reading(
     }))
 }
 
-pub(super) fn login(message: Option<&str>, account_login: bool) -> String {
+pub(super) fn login(message: Option<&str>, account_login: bool, icon: Option<&str>) -> String {
     let intro = if account_login {
         "使用站主账号和密码打开私有草稿。"
     } else {
@@ -101,7 +104,13 @@ pub(super) fn login(message: Option<&str>, account_login: bool) -> String {
         rsx! {
             main { class: "studio-login",
                 div { class: "studio-signin",
-                    StudioBrand {}
+                    div { class: "studio-brand",
+                        {brand_mark("studio-brand-mark", icon)}
+                        div {
+                            strong { lang: "en", "{SITE_NAME}" }
+                            span { lang: "en", "Studio" }
+                        }
+                    }
                     section { class: "panel glass-surface studio-login-panel glass-lifted", aria_labelledby: "login-heading",
                         h1 { id: "login-heading", "站主登录" }
                         p { class: "studio-muted", "{intro}" }
@@ -128,6 +137,7 @@ pub(super) fn login(message: Option<&str>, account_login: bool) -> String {
             }
         },
         None,
+        icon,
     )
 }
 
@@ -144,17 +154,17 @@ pub(super) fn problem(message: &str) -> String {
             }
         },
         None,
+        None,
     )
 }
 
-#[component]
-fn StudioBrand() -> Element {
+fn brand_mark(class: &str, icon: Option<&str>) -> Element {
     rsx! {
-        div { class: "studio-brand",
-            span { class: "studio-brand-mark", aria_hidden: "true", "I" }
-            div {
-                strong { lang: "en", "{SITE_NAME}" }
-                span { lang: "en", "Studio" }
+        span { class, aria_hidden: "true",
+            if let Some(id) = icon {
+                img { src: "/site-icon/180.png?v={id}", alt: "" }
+            } else {
+                "I"
             }
         }
     }
@@ -166,7 +176,7 @@ pub(super) fn workspace(
     csrf: &str,
     page: Element,
     local: bool,
-    _editing: bool,
+    icon: Option<&str>,
 ) -> String {
     let articles = Kind::Article.list_url();
     let shorts = Kind::Short.list_url();
@@ -223,7 +233,7 @@ pub(super) fn workspace(
             div { class: "studio-shell",
                 aside { class: "masthead studio-rail",
                     a { class: "wordmark tap-link", href: "/studio/", aria_label: "{SITE_NAME} Studio", lang: "en",
-                        span { class: "brand-mark", aria_hidden: "true", "I" }
+                        {brand_mark("brand-mark", icon)}
                         span { class: "site-name", "{SITE_NAME} Studio" }
                     }
                     {navigation("写作空间导航", class, items, actions, false)}
@@ -231,7 +241,10 @@ pub(super) fn workspace(
                 }
                 div { class: "studio-workspace",
                     header { class: "workspace-header studio-mobile-bar",
-                        a { class: "tap-link workspace-brand", href: "/studio/", lang: "en", "{SITE_NAME} Studio" }
+                        a { class: "tap-link workspace-brand", href: "/studio/", lang: "en",
+                            {brand_mark("brand-mark", icon)}
+                            "{SITE_NAME} Studio"
+                        }
                         details { class: "studio-quick-menu",
                             summary { class: "studio-button", "更多" }
                             div { class: "panel glass-surface studio-quick-panel glass-floating",
@@ -250,6 +263,7 @@ pub(super) fn workspace(
             }
         },
         studio_script(),
+        icon,
     )
 }
 
@@ -314,7 +328,7 @@ pub(super) fn draft_list(
     };
     let heading = match kind {
         Kind::Article => "文章管理",
-        Kind::Short => "短记管理",
+        Kind::Short => "短记",
     };
     let new_draft = || {
         rsx! {
@@ -505,7 +519,6 @@ fn short_card(context: &ListContext, row: &DraftListRow, csrf: &str) -> Element 
     rsx! {
         li { class: "studio-short-card", key: "{draft.id}",
             header { class: "studio-short-meta",
-                if !authors.is_empty() { strong { "{authors}" } }
                 span { class: "studio-muted studio-row-time",
                     if let Some(date) = &fields.dates.date {
                         time { title: "北京时间", "{date}" }
@@ -513,9 +526,10 @@ fn short_card(context: &ListContext, row: &DraftListRow, csrf: &str) -> Element 
                         "保存于 " SavedTime { at: draft.updated_at }
                     }
                 }
+                strong { if authors.is_empty() { "站点作者" } else { "{authors}" } }
                 span { class: "studio-saved-badge studio-publication-badge", "data-tone": tone, "{badge}" }
             }
-            a { class: "studio-short-body", href: context.edit_url(&draft.id),
+            a { class: "studio-short-body", href: context.edit_url(&draft.id), "data-short": "{draft.id}",
                 if fields.summary.trim().is_empty() { "查看短记内容" } else { "{fields.summary}" }
             }
             div { class: "studio-actions",
@@ -637,6 +651,7 @@ pub(super) fn editor(
             }
             small { id: "draft-date-hint", class: "studio-muted",
                 if date_locked { "首次发布后时间固定，撤回后也会保留。" }
+                else if short { "留空使用首次发布时间，不定时发布。" }
                 else { "留空使用首次发布时间。仅用于显示和排序，不会定时发布。" }
             }
         }
@@ -656,34 +671,24 @@ pub(super) fn editor(
         form { id: "studio-edit-form", class: if short { "studio-edit-grid studio-short-editor" } else { "studio-edit-grid" }, method: "post", action: "{action}",
             "data-uncommitted": matches!(saved, SaveState::Error(..)).then_some("true"),
             "data-autosave": (kind == Kind::Article).then_some("true"),
+            "data-short": short.then_some(id),
             input { r#type: "hidden", name: "csrf", value: "{csrf}" }
             if let Some(revision) = revision {
                 input { r#type: "hidden", name: "revision", value: "{revision}" }
             } else {
                 input { r#type: "hidden", name: "draft_id", value: "{id}" }
             }
-            DraftHeading {
-                title: editor_title(kind, revision.is_some()),
-                back_href: context.list_url(),
-                back_label: "返回列表",
-                if revision.is_some() && !short {
-                    a { class: "studio-button", href: context.preview_url(id),
-                        "预览已保存版本"
+            if !short {
+                DraftHeading {
+                    title: editor_title(kind, revision.is_some()),
+                    back_href: context.list_url(),
+                    back_label: "返回列表",
+                    if revision.is_some() {
+                        a { class: "studio-button", href: context.preview_url(id), "预览已保存版本" }
                     }
-                }
-                if short && can_publish {
-                    a { class: "studio-button", href: context.publication_url(id), "管理发布" }
-                }
-                button { class: if can_publish || short { "studio-button" } else { "studio-button is-primary" }, r#type: "submit", "保存草稿" }
-                if short {
-                    if let Some(token) = generation {
-                        button { class: "studio-button is-primary", r#type: "submit", name: "publish", value: "{token}",
-                            if live_revision.is_some() { "发布新版" } else { "发布" }
-                        }
-                    }
-                } else if can_publish {
-                    a { class: "studio-button is-primary", href: context.publication_url(id),
-                        "管理发布"
+                    button { class: if can_publish { "studio-button" } else { "studio-button is-primary" }, r#type: "submit", "保存草稿" }
+                    if can_publish {
+                        a { class: "studio-button is-primary", href: context.publication_url(id), "管理发布" }
                     }
                 }
             }
@@ -707,7 +712,9 @@ pub(super) fn editor(
                 }
                 div { class: "studio-save-state", role: "status",
                     span { class: "studio-state-dot", aria_hidden: "true" }
-                    if !short {
+                    if short {
+                        strong { class: "studio-short-title", {editor_title(kind, revision.is_some())} }
+                    } else {
                         span { class: "studio-muted",
                             if let Some(live) = live_revision {
                                 if Some(live) == revision { "已保存版本与公开版本一致" }
@@ -792,7 +799,20 @@ pub(super) fn editor(
                             }
                         }
                     }
-
+                    if short {
+                        footer { class: "studio-editor-heading studio-editor-commands",
+                            button { class: "studio-button", r#type: "submit", "保存草稿" }
+                            if let Some(token) = generation {
+                                button { class: "studio-button is-primary", r#type: "submit", name: "publish", value: "{token}",
+                                    if live_revision.is_some() { "发布新版" } else { "发布" }
+                                }
+                            }
+                            a { class: "studio-button studio-short-cancel", href: context.list_url(), "取消" }
+                            if can_publish {
+                                a { class: "studio-button", href: context.publication_url(id), "管理发布" }
+                            }
+                        }
+                    }
                 }
                 if !short {
                     aside { class: "studio-editor-context", aria_label: "稿件与文档信息",

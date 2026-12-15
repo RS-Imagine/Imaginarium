@@ -11,6 +11,15 @@ pub fn document_shell(document: String) -> String {
     format!("<!doctype html>\n<html lang=\"zh-CN\">{document}</html>\n")
 }
 
+// Both documents reference the same published variants. The reader alone
+// owns the installable app manifest and its public start URL.
+pub(crate) fn site_icon_links(id: &str) -> Element {
+    rsx! {
+        link { rel: "icon", r#type: "image/png", sizes: "32x32", href: "/site-icon/32.png?v={id}" }
+        link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct SharePreview {
     pub url: String,
@@ -65,8 +74,7 @@ pub(crate) fn Document(
                 title { "{document_title}" }
                 if !swap {
                     if let Some(id) = &site.icon_id {
-                        link { rel: "icon", r#type: "image/png", sizes: "32x32", href: "/site-icon/32.png?v={id}" }
-                        link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
+                        {site_icon_links(id)}
                         link { rel: "manifest", href: "/site-icon/manifest.webmanifest?v={id}" }
                     }
                     link { rel: "stylesheet", href: "/theme.css" }

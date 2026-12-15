@@ -185,6 +185,7 @@ pub(super) async fn manage(
                 }
             }
         },
+        site::published_icon(studio).await,
     )
 }
 
