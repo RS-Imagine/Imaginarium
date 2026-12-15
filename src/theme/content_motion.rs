@@ -5,6 +5,20 @@ pub(super) fn append(css: &mut String) {
 /* Keep the polite loading message available without flashing a toast. */
 #view-status[data-im-reading]:not(:empty) { clip-path: inset(50%); }
 #view-status a { pointer-events: auto; text-decoration: underline; }
+/* Move the lens on activation; aria-current still describes the page on screen. */
+.primary-nav.reader-dock:has(> a[href="/"][aria-busy]) { --glass-selection: 0; }
+.primary-nav.reader-dock:has(> a[href="/articles/"][aria-busy]) { --glass-selection: 1; }
+.primary-nav.reader-dock:has(> a[href="/shorts/"][aria-busy]) { --glass-selection: 2; }
+.primary-nav.reader-dock a[aria-busy],
+.reader-dock:has(.dock-actions a[aria-busy]) .dock-more {
+  color: var(--accent); background-color: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--im-edge);
+}
+@media (forced-colors:active) {
+  .reader-dock a[aria-busy], .reader-dock:has(.dock-actions a[aria-busy]) .dock-more {
+    outline: 2px dotted Highlight; outline-offset: -4px;
+  }
+}
 #studio-workspace-error:not([hidden]) {
   position: fixed; z-index: 4; inset-block-start: max(.75rem, env(safe-area-inset-top));
   inset-inline-end: max(.75rem, env(safe-area-inset-right));

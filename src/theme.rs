@@ -442,14 +442,39 @@ fn reader_feedback(css: &mut String) {
             ("pointer-events", "none"),
         ],
     );
-    // Chromium paints a square highlight on top of the rounded link. Leave
-    // forced colors and all links outside the public navigation alone.
-    css.push_str("@media (any-pointer: coarse) and (forced-colors: none) {\n");
+    // Both shells inherit this through links, nested icons and native controls.
+    // Keep system feedback in forced colors and leave text selection alone.
+    css.push_str("@media not (forced-colors: active) {\n");
     rule(
         css,
-        ".primary-nav a",
-        &[("-webkit-tap-highlight-color", "transparent")],
+        ".glass-app",
+        &[
+            ("-webkit-tap-highlight-color", "transparent"),
+            ("accent-color", "var(--accent)"),
+        ],
     );
+    rule(
+        css,
+        ":where(a[href], label[for]):is(:active, [data-press])",
+        &[
+            ("color", "var(--ink)"),
+            ("text-decoration-thickness", ".14em"),
+        ],
+    );
+    rule(
+        css,
+        ":is(.reader-button, .studio-button, .studio-tool, .studio-live-switch button, summary):not(:disabled):is(:active, [data-press])",
+        &[("background-color", "var(--selected)")],
+    );
+    rule(
+        css,
+        ":is(.feature-read, .studio-button.is-primary, .reader-search button):not(:disabled):is(:active, [data-press])",
+        &[(
+            "background-color",
+            "color-mix(in srgb, var(--accent) 85%, var(--ink))",
+        )],
+    );
+    css.push_str("}\n@media (any-pointer: coarse) and (forced-colors: none) {\n");
     rule(
         css,
         ".primary-nav a:not([aria-current]):hover",
@@ -522,7 +547,7 @@ fn reading_link_surfaces(css: &mut String) {
     );
     rule(
         css,
-        &format!("{links}:active"),
+        &format!("{links}:is(:active, [data-press])"),
         &[("transition-duration", "40ms")],
     );
     css.push_str("}\n}\n");
@@ -534,13 +559,13 @@ fn reading_link_surfaces(css: &mut String) {
     );
     rule(
         css,
-        &format!("{links}:active"),
+        &format!("{links}:is(:active, [data-press])"),
         &[("background-color", "var(--selected)")],
     );
     css.push_str("@media (hover: none), (pointer: coarse) {\n");
     rule(
         css,
-        &format!("{article}:hover:not(:active):not(:focus-visible) h2"),
+        &format!("{article}:hover:not(:active, [data-press], :focus-visible) h2"),
         &[("color", "inherit"), ("text-decoration", "none")],
     );
     css.push_str("}\n");
@@ -1343,11 +1368,13 @@ fn page_styles(css: &mut String) {
             ("text-decoration", "none"),
         ],
     );
+    css.push_str("@media (hover: hover) and (pointer: fine) {\n");
     rule(
         css,
         ".reader-button:hover",
-        &[("background", "var(--selected)")],
+        &[("background-color", "var(--selected)")],
     );
+    css.push_str("}\n");
 }
 
 fn article_index_styles(css: &mut String) {
@@ -2044,7 +2071,7 @@ fn note_styles(css: &mut String) {
     );
     rule(
         css,
-        ".narrow-calendar:active",
+        ".narrow-calendar:is(:active, [data-press])",
         &[("background", "var(--selected)")],
     );
     rule(
@@ -2348,7 +2375,7 @@ fn note_styles(css: &mut String) {
     );
     rule(
         css,
-        "a.month-step:active",
+        "a.month-step:is(:active, [data-press])",
         &[("background", "var(--selected)")],
     );
     rule(
@@ -2407,7 +2434,7 @@ fn note_styles(css: &mut String) {
     );
     rule(
         css,
-        "a.calendar-day:is(:active, [aria-current='date'])",
+        "a.calendar-day:is(:active, [data-press], [aria-current='date'])",
         &[
             ("background", "var(--accent)"),
             ("color", "var(--on-accent)"),

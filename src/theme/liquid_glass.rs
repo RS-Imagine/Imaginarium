@@ -129,6 +129,12 @@ pub fn append(css: &mut String, breakpoint: u8) {
     )
     .unwrap();
     css.push_str(r#"
+  /* Scrolling panels only cover a soft gradient. Keep their translucent
+     tint, bevel and glint; reserve live sampling for the Dock and overlays. */
+  #main :is(.glass-frosted,.glass-sheen,.feature-panel) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
   .masthead:has(.reader-glass-nav)::after {
     background: linear-gradient(to top, color-mix(in srgb,var(--paper) 62%,transparent),transparent);
   }
@@ -268,7 +274,7 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
     .dock-more {
       position: absolute; width: var(--more-size,var(--dock-height)); aspect-ratio: 1; border-radius: 50%;
       display: grid; place-items: center; padding: 0; color: var(--accent);
-      cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+      cursor: pointer; touch-action: manipulation;
     }
     .dock-more:focus-visible { outline-offset: -4px; }
     .dock-more span, .dock-more span::before, .dock-more span::after {
@@ -307,7 +313,7 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
       .dock-more span::before, .dock-more span::after {
         transition: width 190ms, height 190ms, translate 240ms var(--im-release), rotate 240ms var(--im-release);
       }
-      .dock-more:active { scale: .94; }
+      .dock-more:is(:active,[data-press]) { scale: .94; }
       .dock-actions:popover-open { animation: dock-reveal 220ms var(--im-release); }
       @keyframes dock-reveal { from { opacity: 0; transform: translateY(8px) scale(.9); } }
     }
@@ -370,7 +376,6 @@ fn system(css: &mut String) {
 .glass-app {
   /* Glass follows the warm palette shared by the reader and Studio.
      Do not override text, accent, or paper tokens from theme.rs here. */
-  --im-scene: var(--paper);
   --im-sky: light-dark(color-mix(in srgb,var(--accent) 14%,var(--paper)),color-mix(in srgb,var(--accent) 13%,var(--paper)));
   --im-bloom: light-dark(color-mix(in srgb,var(--selected) 68%,var(--paper)),color-mix(in srgb,var(--selected) 58%,var(--paper)));
   --im-sun: light-dark(color-mix(in srgb,var(--accent) 8%,var(--rail)),color-mix(in srgb,var(--accent) 17%,var(--rail)));
@@ -402,10 +407,12 @@ fn system(css: &mut String) {
   .published-authors .author-chip { display: inline-flex; align-items: center; gap: .375rem; }
   .published-author-avatar { inline-size: 20px; block-size: 20px; border-radius: 50%; object-fit: cover; flex: none; }
 @media (forced-colors: none) {
-  body.glass-app {
-    background-color: var(--im-scene);
-    background-image: var(--im-ambient);
-    background-attachment: fixed;
+  /* A fixed body background can repaint the full document on every scroll.
+     Keep the same viewport-sized scene independent of the scrolling content. */
+  body.glass-app { background: transparent; }
+  body.glass-app::before {
+    content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background: var(--im-ambient), var(--paper);
   }
   html:has(> body.glass-app) { background-color: var(--paper); }
   .reader-site .home-heading {
@@ -507,7 +514,7 @@ fn system(css: &mut String) {
     border-color: var(--im-edge);
     box-shadow: inset 0 1px 4px var(--im-shadow), 0 1px 0 var(--im-rim);
   }
-  .glass-app :is(.studio-button,.reader-search button,.narrow-calendar,.feature-read,.reader-button):not(:disabled):active {
+  .glass-app :is(.studio-button,.reader-search button,.narrow-calendar,.feature-read,.reader-button):not(:disabled):is(:active,[data-press]) {
     --im-glint-x: 70%;
     --im-glint-strength: .87;
   }
@@ -531,9 +538,11 @@ fn system(css: &mut String) {
         .reader-search button,.studio-live-switch button) {
       transition: scale 280ms var(--im-release),--im-glint-x 360ms var(--im-ease),
         --im-glint-strength 220ms var(--im-ease),background-color 180ms var(--im-ease);
+      /* A touch press can become a scroll. Don't repaint gradients during release. */
+      @media (pointer: coarse) { transition-property: scale; }
     }
     .glass-app :is(.studio-button,.narrow-calendar,.feature-read,.reader-button,
-        .reader-search button,.studio-live-switch button):not(:disabled):active {
+        .reader-search button,.studio-live-switch button):not(:disabled):is(:active,[data-press]) {
       scale: .968; transition-duration: 95ms;
     }
     .glass-app .studio-quick-menu[open] > .studio-quick-panel {
@@ -587,6 +596,7 @@ fn system(css: &mut String) {
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     body.glass-app { background: var(--paper); }
+    body.glass-app::before { content: none; }
     .glass-app :is(.glass-surface,.calendar-trigger,.narrow-calendar) {
       background: var(--surface);
       border-color: var(--ink);

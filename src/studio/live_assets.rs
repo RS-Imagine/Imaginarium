@@ -58,7 +58,8 @@ pub fn build() -> std::io::Result<()> {
             .args([
                 "build",
                 "--locked",
-                "--release",
+                "--profile",
+                "browser",
                 "--lib",
                 "--no-default-features",
                 "--features",
@@ -73,7 +74,7 @@ pub fn build() -> std::io::Result<()> {
             return Err(io::Error::other("实时预览的 Rust 构建失败。"));
         }
         let bindings = Command::new("wasm-bindgen")
-            .arg(target.join("wasm32-unknown-unknown/release/imaginarium.wasm"))
+            .arg(target.join("wasm32-unknown-unknown/browser/imaginarium.wasm"))
             .args(["--remove-name-section", "--remove-producers-section"])
             .args([
                 "--target",

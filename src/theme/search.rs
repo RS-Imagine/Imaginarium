@@ -104,14 +104,13 @@ html:has(#reader-search-dialog[open]) { overflow: hidden; }
   padding-inline: .9rem; font-size: .875rem; background: var(--im-control); border-radius: 99px;
 }
 #reader-search-results [data-reader-search-retry] { margin: 0 auto .5rem; }
-#reader-search-results .note-card:has([data-search-active],:focus-visible),
-#reader-search-dialog :is(button,nav a):active, .search-entry:active { background: var(--selected); }
+#reader-search-results .note-card:has([data-search-active],:focus-visible,a:active,a[data-press]),
+#reader-search-dialog :is(button,nav a):is(:active,[data-press]), .search-entry:is(:active,[data-press]) { background: var(--selected); }
 @media (hover: hover) and (pointer: fine) {
   #reader-search-results .note-card:hover, #reader-search-dialog :is(button,nav a):hover,
   .search-entry:hover { background: var(--selected); }
 }
 @media (forced-colors: none) {
-  #reader-search-dialog :is(a,button,input), .search-entry { -webkit-tap-highlight-color: transparent; }
   #reader-search-form:has(input:focus-visible) {
     box-shadow: inset 0 0 0 2px color-mix(in srgb,var(--accent) 58%,transparent);
     border-radius: 30px;

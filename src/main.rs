@@ -143,7 +143,7 @@ fn build_reader_module(output: &Path) -> io::Result<()> {
     let target = root.join("target");
     let assets = output.join("reader").join(package);
     let name = format!("imaginarium-{package}");
-    let profile = "reader-shell";
+    let profile = "browser";
     let binary = name.replace('-', "_");
     let compile = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .current_dir(root)

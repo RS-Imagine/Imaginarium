@@ -132,25 +132,35 @@ pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
         let _ = element.style().remove_property("--glass-pointer-x");
         let _ = element.style().remove_property("--glass-pointer-y");
     })?;
-    let release = |nav: &Element| {
-        if let Ok(Some(link)) = nav.query_selector("a[data-press]") {
-            let _ = link.remove_attribute("data-press");
+    // Touch browsers can defer :active until release. Delegate once across
+    // content swaps and let native scrolling cancel the press via pointercancel.
+    let pressed = Rc::new(Cell::new(None::<Element>));
+    let release = |pressed: &Cell<Option<Element>>| {
+        if let Some(control) = pressed.take() {
+            let _ = control.remove_attribute("data-press");
         }
     };
-    let element = nav.clone();
-    listen(nav, "pointerdown", move |e| {
+    let active = pressed.clone();
+    listen(window, "pointerdown", move |e| {
+        release(&active);
         if e.dyn_ref::<PointerEvent>()
             .is_some_and(|p| p.pointer_type() != "mouse" && p.is_primary())
             && let Some(target) = e.target().and_then(|n| n.dyn_into::<Element>().ok())
-            && let Ok(Some(link)) = target.closest("a[href]")
+            && let Ok(Some(control)) = target.closest("a[href], button:enabled, summary")
         {
-            release(&element);
-            let _ = link.set_attribute("data-press", "");
+            let _ = control.set_attribute("data-press", "");
+            active.set(Some(control));
         }
     })?;
-    for event in ["pointerup", "pointercancel", "blur", "pagehide"] {
-        let element = nav.clone();
-        listen(window, event, move |_| release(&element))?;
+    for event in [
+        "pointerup",
+        "pointercancel",
+        "contextmenu",
+        "blur",
+        "pagehide",
+    ] {
+        let active = pressed.clone();
+        listen(window, event, move |_| release(&active))?;
     }
     Ok(())
 }

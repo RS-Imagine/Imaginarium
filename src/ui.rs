@@ -29,6 +29,7 @@ pub(crate) fn Document(
     title: Option<String>,
     site: SiteSettings,
     #[props(default)] reader_shell: bool,
+    #[props(default)] swap: bool,
     #[props(default)] rss: bool,
     #[props(default)] list_marker: bool,
     canonical: Option<String>,
@@ -62,16 +63,18 @@ pub(crate) fn Document(
                 }
                 meta { property: "og:site_name", content: "{site.title}" }
                 title { "{document_title}" }
-                if let Some(id) = &site.icon_id {
-                    link { rel: "icon", r#type: "image/png", sizes: "32x32", href: "/site-icon/32.png?v={id}" }
-                    link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
-                    link { rel: "manifest", href: "/site-icon/manifest.webmanifest?v={id}" }
-                }
-                link { rel: "stylesheet", href: "/theme.css" }
-                if reader_shell || list_marker {
-                    link {
-                        id: "reader-list-style", rel: "stylesheet", href: crate::theme::LIST_MARKER_PATH,
-                        media: if list_marker { "all" } else { "not all" }
+                if !swap {
+                    if let Some(id) = &site.icon_id {
+                        link { rel: "icon", r#type: "image/png", sizes: "32x32", href: "/site-icon/32.png?v={id}" }
+                        link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
+                        link { rel: "manifest", href: "/site-icon/manifest.webmanifest?v={id}" }
+                    }
+                    link { rel: "stylesheet", href: "/theme.css" }
+                    if reader_shell || list_marker {
+                        link {
+                            id: "reader-list-style", rel: "stylesheet", href: crate::theme::LIST_MARKER_PATH,
+                            media: if list_marker { "all" } else { "not all" }
+                        }
                     }
                 }
                 if let Some(path) = canonical.filter(|path| !path.is_empty()) {
@@ -82,25 +85,33 @@ pub(crate) fn Document(
                     meta { property: "og:description", content: "{site.description}" }
                     meta { property: "og:type", content: "website" }
                 }
-                if rss { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
-                if reader_shell {
+                if rss && !swap { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
+                if reader_shell && !swap {
                     link { rel: "modulepreload", href: "/reader/shell/shell.js" }
                     script { r#type: "module", src: "/reader/shell/start.js" }
                 }
             }
             body { class: "glass-app reader-site", "data-reading-font": site.reading_font.key(),
-                a { class: "skip-link", href: "#main", "跳到正文" }
-                header { class: "frame workspace-header",
-                    a { class: "tap-link workspace-brand", lang: language, href: "/", "{site.title}" }
-                    if reader_shell { SearchEntry {} }
+                if swap {
+                    // The mounted shell only adopts these two pieces of chrome.
+                    header { class: "masthead",
+                        if list_marker { nav { class: "primary-nav", ListMarker {} } }
+                        {sidebar_intro(&route, &site)}
+                    }
+                } else {
+                    a { class: "skip-link", href: "#main", "跳到正文" }
+                    header { class: "frame workspace-header",
+                        a { class: "tap-link workspace-brand", lang: language, href: "/", "{site.title}" }
+                        if reader_shell { SearchEntry {} }
+                    }
+                    Masthead { route, list_marker, reader_shell, site: site.clone() }
                 }
-                Masthead { route, list_marker, reader_shell, site: site.clone() }
                 if reader_shell {
                     div { id: "view-status", role: "status", aria_atomic: "true" }
-                    SearchDialog {}
+                    if !swap { SearchDialog {} }
                 }
                 main { id: "main", class: "frame", tabindex: "-1", {children} }
-                if !site.footer.is_empty() {
+                if !swap && !site.footer.is_empty() {
                     footer { class: "frame site-footer", "{site.footer}" }
                 }
             }
@@ -191,11 +202,22 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
             }
             {grouped_navigation("主导航", "reader-dock", &items, &actions, list_marker)}
             if reader_shell { SearchEntry {} }
-            if !matches!(route.as_str(), "/" | ARTICLES_URL | ABOUT_URL) {
-                p { class: "sidebar-intro", "{site.description}" }
-            }
+            {sidebar_intro(&route, &site)}
         }
     }
+}
+
+fn sidebar_intro(route: &str, site: &SiteSettings) -> Element {
+    rsx! {
+        if !matches!(route, "/" | ARTICLES_URL | ABOUT_URL) {
+            p { class: "sidebar-intro", "{site.description}" }
+        }
+    }
+}
+
+#[component]
+fn ListMarker() -> Element {
+    rsx! { span { class: "list-marker", hidden: true, aria_hidden: "true" } }
 }
 
 pub(crate) struct NavItem<'a> {
@@ -232,7 +254,7 @@ fn grouped_navigation(
                 class: "tap-link", href: "{item.href}", aria_label: "{item.name}", title: "{item.name}",
                 aria_current: item.current,
                 if list_marker && item.current == Some("page") {
-                    span { class: "list-marker", hidden: true, aria_hidden: "true" }
+                    ListMarker {}
                 }
                 OutlineIcon { icon: item.icon }
                 span { class: "nav-label", "{item.label}" }

@@ -12,36 +12,61 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["studio-worker"]
-studio-worker = ["dep:worker", "dep:png", "dep:zip"]
+studio-worker = [
+    "dep:worker", "dep:png", "dep:zip", "dep:chrono", "dep:serde_json",
+    "dep:dioxus", "dep:dioxus-ssr", "dep:http", "dep:blake3", "dep:serde",
+    "dep:serde_urlencoded", "dep:subtle", "dep:zeroize", "dep:futures-util",
+    "dep:getrandom", "dep:sha2",
+]
 studio-live-client = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
-[dependencies]
+[workspace.dependencies]
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController", "AbortSignal", "BeforeUnloadEvent", "CssStyleDeclaration",
+    "Document", "DomParser", "DomRect", "Element", "Event", "EventTarget", "FocusOptions",
+    "FormData", "Headers", "History", "HtmlDialogElement", "HtmlElement",
+    "HtmlFormElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent",
+    "KeyboardEvent", "Location", "MouseEvent", "Node", "NodeList", "PointerEvent",
+    "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestMode",
+    "RequestRedirect", "Response", "SubmitEvent", "SupportedType", "Url",
+    "UrlSearchParams", "Window",
+] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chrono.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-dioxus = { version = "0.7", default-features = false, features = ["macro", "html", "signals", "hooks"] }
-dioxus-ssr = "0.7"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-http = "1"
-blake3 = { version = "1", features = ["pure"] }
-serde = { version = "1", features = ["derive"] }
-serde_urlencoded = "0.7"
-subtle = "2"
-zeroize = "1"
 
-futures-util = "0.3"
-getrandom = { version = "0.4", features = ["wasm_js"] }
-sha2 = "0.10"
+# Keep server rendering and storage dependencies out of the Studio preview build.
+chrono = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+dioxus = { version = "0.7", optional = true, default-features = false, features = ["macro", "html", "signals", "hooks"] }
+dioxus-ssr = { version = "0.7", optional = true }
+http = { version = "1", optional = true }
+blake3 = { version = "1", optional = true, features = ["pure"] }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_urlencoded = { version = "0.7", optional = true }
+subtle = { version = "2", optional = true }
+zeroize = { version = "1", optional = true }
+futures-util = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true, features = ["wasm_js"] }
+sha2 = { version = "0.10", optional = true }
 worker = { version = "0.9", optional = true }
 png = { version = "0.18.1", optional = true }
 zip = { version = "2.6", default-features = false, optional = true }
-wasm-bindgen = { version = "0.2", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "InputEvent", "Node", "NodeList", "Window", "Url", "UrlSearchParams", "DomParser", "SupportedType", "Request", "RequestInit", "RequestCredentials", "RequestMode", "Response", "Headers", "HtmlFormElement", "FormData", "SubmitEvent", "MouseEvent", "Location", "AbortController", "AbortSignal", "BeforeUnloadEvent", "HtmlDialogElement", "FocusOptions", "KeyboardEvent", "PointerEvent", "CssStyleDeclaration", "DomRect", "RequestCache"] }
 
-# Keep size-oriented browser settings away from the Worker and Studio builds.
-[profile.reader-shell]
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true }
+
+# Reuse size-optimized dependencies for both browser modules, never the Worker.
+[profile.browser]
 inherits = "release"
 opt-level = "z"
 codegen-units = 1

@@ -55,14 +55,19 @@ fn render(title: &str, page: Element, script: Option<&'static str>) -> String {
     format!("<!doctype html>\n<html lang=\"zh-CN\" class=\"studio-document\">{html}</html>\n")
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReaderView {
+    pub(super) list_marker: bool,
+    pub(super) swap: bool,
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(super) fn reading(
     title: &str,
     route: &str,
     page: Element,
     share: Option<crate::ui::SharePreview>,
-    list_marker: bool,
-    reader_shell: bool,
+    view: ReaderView,
     site: &super::site::SiteSettings,
 ) -> String {
     crate::ui::document_shell(dioxus_ssr::render_element(rsx! {
@@ -72,8 +77,9 @@ pub(super) fn reading(
                 site: site.clone(),
                 canonical: route.to_owned(),
                 rss: true,
-                list_marker,
-                reader_shell,
+                list_marker: view.list_marker,
+                reader_shell: !route.is_empty(),
+                swap: view.swap,
                 share,
                 {page}
             }

@@ -23,8 +23,11 @@ download "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130
     "$tools/bindgen.tar.gz" 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
 tar xzf "$tools/bindgen.tar.gz" -C "$tools" "$bindgen/wasm-bindgen"
 export PATH="$tools/$bindgen:$PATH" WASM_BINDGEN_BIN="$tools/$bindgen/wasm-bindgen"
-# Only the build helper uses the debug profile. All shipped Wasm is optimized.
+# Reuse the esbuild binary verified by npm ci instead of downloading it again.
+export ESBUILD_BIN="$PWD/node_modules/.bin/esbuild"
+# Only build tools use the debug profile. All shipped Wasm is optimized.
 cargo install --locked --debug --bin worker-build --version '=0.9.0' worker-build
-cargo run --locked -- reader-assets
-cargo run --locked -- studio build-preview
+cargo build --locked --bin imaginarium --target-dir target
+./target/debug/imaginarium reader-assets
+./target/debug/imaginarium studio build-preview
 worker-build --release --no-opt . -- --locked

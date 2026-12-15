@@ -65,4 +65,4 @@ npm ci
 npm run build
 ```
 
-构建脚本准备 Rust/Wasm 工具，依次生成读者端资源、Studio 实时预览和 Worker。部署入口是 `build/index.js`；`target/reader-assets` 只包含配套静态资源，不能单独作为整站发布。构建产物无需提交。
+读者端和 Studio 实时预览使用同一个 `browser` 编译配置，在一次构建中复用共享依赖，分别生成独立的 Wasm 模块。Worker 单独使用 `release` 编译。部署入口是 `build/index.js`；`target/reader-assets` 只包含配套静态资源，不能单独作为整站发布。构建产物无需提交。

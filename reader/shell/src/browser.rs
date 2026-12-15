@@ -35,7 +35,16 @@ struct Shell {
 struct Pending {
     next: String,
     controller: AbortController,
+    tab: Option<Element>,
     _feedback: Option<ReadFeedback>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(tab) = &self.tab {
+            let _ = tab.remove_attribute("aria-busy");
+        }
+    }
 }
 
 fn required<T>(value: Option<T>) -> Result<T> {
@@ -351,7 +360,18 @@ impl Shell {
             .starts_with("/search/")
             .then(|| self.document.get_element_by_id("reader-search-response"))
             .flatten();
+        // Acknowledge the destination now, without changing the current page
+        // or its address until a fresh response has passed validation.
+        let tab = self
+            .links
+            .iter()
+            .find(|(path, _)| *path == next)
+            .map(|(_, link)| {
+                let _ = link.set_attribute("aria-busy", "true");
+                link.clone()
+            });
         self.loading.replace(Some(Pending {
+            tab,
             next: next.clone(),
             controller: controller.clone(),
             _feedback: ReadFeedback::begin(&self.window, &self.document, results),
@@ -386,12 +406,14 @@ impl Shell {
 
     async fn load(&self, next: &str, controller: AbortController, pane: bool) -> Result<Document> {
         let options = RequestInit::new();
+        let headers = web_sys::Headers::new()?;
         if pane {
-            let headers = web_sys::Headers::new()?;
             headers.set("X-Imaginarium-Search", "pane")?;
-            options.set_headers_headers(&headers);
-            options.set_cache(web_sys::RequestCache::NoStore);
+        } else if TABS.contains(&next) {
+            headers.set("X-Imaginarium-View", "main")?;
         }
+        options.set_headers_headers(&headers);
+        options.set_cache(web_sys::RequestCache::NoStore);
         options.set_credentials(RequestCredentials::Omit);
         options.set_mode(RequestMode::SameOrigin);
         options.set_redirect(RequestRedirect::Error);

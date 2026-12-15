@@ -10,7 +10,7 @@ use super::super::{
     model::{Kind, ListContext, valid_id},
     routes::{self, Calendar, Reader, detail_path, list_path, numbered_path, valid_slug},
     site::SiteSettings,
-    ui::{self, DraftHeading, SavedTime},
+    ui::{self, DraftHeading, ReaderView, SavedTime},
 };
 use super::{
     Studio, accepts_csrf, authors, invalid_form, media, missing,
@@ -230,15 +230,34 @@ pub(super) async fn change(
     }
 }
 
-pub(super) async fn read(studio: &Studio, url: &Url, search_pane: bool) -> Result<Response> {
-    let response = read_page(studio, url, search_pane).await;
-    match response {
-        Ok(response) => Ok(response),
-        Err(_) => reading_problem(503, "暂时无法读取发布内容，请稍后重试。"),
+pub(super) async fn read(studio: &Studio, url: &Url, request: &Request) -> Result<Response> {
+    // Only the five direct tabs negotiate a lighter response. Navigation,
+    // publication checks, and data reads are identical for both variants.
+    let tab = url.query().is_none()
+        && matches!(
+            url.path(),
+            "/" | "/articles/" | "/shorts/" | "/about/" | "/archive/"
+        );
+    let view = ReaderView {
+        list_marker: crate::ui::list_marker_for(url.path(), url.query()),
+        swap: tab && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
+    };
+    let mut response = match read_page(studio, url, request, view).await {
+        Ok(response) => response,
+        Err(_) => reading_problem(503, "暂时无法读取发布内容，请稍后重试。")?,
+    };
+    if tab {
+        response.headers_mut().set("vary", "X-Imaginarium-View")?;
     }
+    Ok(response)
 }
 
-async fn read_page(studio: &Studio, url: &Url, search_pane: bool) -> Result<Response> {
+async fn read_page(
+    studio: &Studio,
+    url: &Url,
+    request: &Request,
+    view: ReaderView,
+) -> Result<Response> {
     // Static/error routes need no settings read. On data-heavy pages, poll
     // settings alongside the first R2 request instead of serialising both.
     match routes::reader(url.path()) {
@@ -261,8 +280,11 @@ async fn read_page(studio: &Studio, url: &Url, search_pane: bool) -> Result<Resp
                 "application/xml; charset=utf-8",
             )
         }
-        Reader::Search => search(studio, url, search_pane).await,
-        Reader::Archive => archive(studio).await,
+        Reader::Search => {
+            let pane = request.headers().get("x-imaginarium-search")?.as_deref() == Some("pane");
+            search(studio, url, pane).await
+        }
+        Reader::Archive => archive(studio, view).await,
         Reader::Home => {
             // Find the featured entries by original date, not draft insertion order.
             let (site, (articles, _), (shorts, _)) = try_join!(
@@ -277,12 +299,13 @@ async fn read_page(studio: &Studio, url: &Url, search_pane: bool) -> Result<Resp
                 (shorts.len() > SHORT_PAGE_SIZE).then(|| numbered_path(Kind::Short, 2)),
                 &site,
             );
-            reading("首页", ROOT, page, &site)
+            reader_document(view, "首页", ROOT, page, &site)
         }
         Reader::About => {
             let site = site::published(studio).await?;
             let about = site::render_about(&site.about, url).map_err(|_| invalid_object())?;
-            reading(
+            reader_document(
+                view,
                 crate::content::ABOUT_TITLE,
                 crate::content::ABOUT_URL,
                 rsx! {
@@ -304,13 +327,13 @@ async fn read_page(studio: &Studio, url: &Url, search_pane: bool) -> Result<Resp
         }
         Reader::Theme => redirect("/theme.css"),
         Reader::List(kind) if has_cursor(url) => read_list(studio, url, kind, None).await,
-        Reader::List(kind) => read_numbered(studio, url, kind, 1, None).await,
-        Reader::Numbered(kind, page) => read_numbered(studio, url, kind, page, None).await,
+        Reader::List(kind) => read_numbered(studio, view, kind, 1, None).await,
+        Reader::Numbered(kind, page) => read_numbered(studio, view, kind, page, None).await,
         Reader::Calendar(selection) if has_cursor(url) => {
             read_list(studio, url, Kind::Short, Some(selection)).await
         }
         Reader::Calendar(selection) => {
-            read_numbered(studio, url, Kind::Short, 1, Some(selection)).await
+            read_numbered(studio, view, Kind::Short, 1, Some(selection)).await
         }
         Reader::Detail(kind, key) => read_detail(studio, kind, key).await,
         Reader::Author(kind, id, page) => {
@@ -386,7 +409,7 @@ async fn publication_window_kind(
     Ok((items, cursor.is_some()))
 }
 
-async fn archive(studio: &Studio) -> Result<Response> {
+async fn archive(studio: &Studio, view: ReaderView) -> Result<Response> {
     use chrono::Datelike;
     type Entry = (NaiveDate, feed::Item);
     let (site, (items, partial)) =
@@ -407,7 +430,8 @@ async fn archive(studio: &Studio) -> Result<Response> {
     for group in by_month.values_mut() {
         group.sort_unstable_by(|(ad, a), (bd, b)| bd.cmp(ad).then_with(|| a.key.cmp(&b.key)));
     }
-    reading(
+    reader_document(
+        view,
         "文章归档",
         "/archive/",
         rsx! {
@@ -877,7 +901,7 @@ impl Numbered {
 
 async fn read_numbered(
     studio: &Studio,
-    url: &Url,
+    view: ReaderView,
     kind: Kind,
     page: usize,
     selection: Option<Calendar>,
@@ -904,7 +928,6 @@ async fn read_numbered(
         incomplete: partial,
         calendar_dates,
     };
-    let marker = crate::ui::list_marker_for(url.path(), url.query());
     let rows: Vec<_> = if selection.is_some() {
         catalog
     } else {
@@ -915,11 +938,11 @@ async fn read_numbered(
             .collect()
     };
     if kind == Kind::Short {
-        return shorts_page(rows, None, None, selection, marker, Some(&info), &site);
+        return shorts_page(rows, None, None, selection, view, Some(&info), &site);
     }
     let location = numbered_path(kind, page);
-    list_document(
-        marker,
+    reader_document(
+        view,
         "文章",
         &location,
         rsx! {
@@ -966,21 +989,21 @@ async fn read_list(
         studio.data.published_list(kind, cursor.clone())
     )?;
     // The canonical route alone also represents aliases and paginated results.
-    let list_marker = crate::ui::list_marker_for(url.path(), url.query());
+    let view = ReaderView::default();
     if kind == Kind::Short {
         return shorts_page(
             entries,
             cursor.as_deref(),
             next.as_deref(),
             calendar,
-            list_marker,
+            view,
             None,
             &site,
         );
     }
     let location = list_path(kind);
-    list_document(
-        list_marker,
+    reader_document(
+        view,
         kind.label(),
         location,
         rsx! {
@@ -1015,7 +1038,7 @@ fn shorts_page(
     cursor: Option<&str>,
     next: Option<&str>,
     calendar: Option<Calendar>,
-    list_marker: bool,
+    view: ReaderView,
     numbered: Option<&Numbered>,
     site: &SiteSettings,
 ) -> Result<Response> {
@@ -1121,8 +1144,8 @@ fn shorts_page(
             else { {pager(&location,cursor.is_none(),next)} }
         }
     };
-    list_document(
-        list_marker,
+    reader_document(
+        view,
         &heading,
         &location,
         rsx! {
@@ -1223,8 +1246,7 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
             &path,
             page,
             Some(preview),
-            false,
-            true,
+            ReaderView::default(),
             &site,
         ))
     };
@@ -1284,25 +1306,17 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
 }
 
 fn reading(title: &str, route: &str, page: Element, site: &SiteSettings) -> Result<Response> {
-    list_document(false, title, route, page, site)
+    reader_document(ReaderView::default(), title, route, page, site)
 }
 
-fn list_document(
-    list_marker: bool,
+fn reader_document(
+    view: ReaderView,
     title: &str,
     route: &str,
     page: Element,
     site: &SiteSettings,
 ) -> Result<Response> {
-    Response::from_html(ui::reading(
-        title,
-        route,
-        page,
-        None,
-        list_marker,
-        !route.is_empty(),
-        site,
-    ))
+    Response::from_html(ui::reading(title, route, page, None, view, site))
 }
 
 fn reading_problem(code: u16, message: &str) -> Result<Response> {
