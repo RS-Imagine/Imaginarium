@@ -16,7 +16,6 @@ pub(crate) fn CalendarPanel(
     today: NaiveDate,
     month: NaiveDate,
     dates: CalendarIndex,
-    base: String,
     query: String,
     partial: bool,
 ) -> Element {
@@ -51,7 +50,7 @@ pub(crate) fn CalendarPanel(
                 class: "panel glass-surface calendar-panel calendar-drawer glass-floating glass-glint-track",
                 id: "shorts-calendar-drawer", "popover": "auto", aria_labelledby: "shorts-calendar-title",
                 "data-calendar-index": "{index}", "data-calendar-month": "{month}",
-                "data-calendar-base": "{base}", "data-calendar-query": "{query}",
+                "data-calendar-query": "{query}",
                 "data-calendar-today": "{today}", "data-calendar-first": "{first}",
                 div { class: "panel-heading",
                     h2 { class: "calendar-title", id: "shorts-calendar-title",
@@ -80,7 +79,7 @@ pub(crate) fn CalendarPanel(
                     for day in days_in(month) {
                         if let Some(&(count, page)) = dates.get(&day).filter(|_| day <= today) {
                             a {
-                                class: "tap-link calendar-day", href: day_link(&base, day, page),
+                                class: "tap-link calendar-day", href: day_link(&query, day, page),
                                 "data-calendar-date": "{day}", "data-level": "{count.min(4)}",
                                 aria_current: (day == today).then_some("date"),
                                 aria_label: day_label(day, count), "{day.day()}"

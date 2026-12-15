@@ -7,8 +7,8 @@ use crate::{
 };
 use dioxus::prelude::*;
 
-pub fn document_shell(document: String) -> String {
-    format!("<!doctype html>\n<html lang=\"zh-CN\">{document}</html>\n")
+pub fn document_shell(theme: &str, document: String) -> String {
+    format!("<!doctype html>\n<html lang=\"zh-CN\" data-theme=\"{theme}\">{document}</html>\n")
 }
 
 // Both documents reference the same published variants. The reader alone
@@ -110,13 +110,16 @@ pub(crate) fn Document(
                     a { class: "skip-link", href: "#main", "跳到正文" }
                     header { class: "frame workspace-header",
                         a { class: "tap-link workspace-brand", lang: language, href: "/", "{site.title}" }
-                        if reader_shell { SearchEntry {} }
+                        if reader_shell { ReaderTools {} }
                     }
                     Masthead { route, list_marker, reader_shell, site: site.clone() }
                 }
                 if reader_shell {
                     div { id: "view-status", role: "status", aria_atomic: "true" }
-                    if !swap { SearchDialog {} }
+                    if !swap {
+                        ThemePanel {}
+                        SearchDialog {}
+                    }
                 }
                 main { id: "main", class: "frame", tabindex: "-1", {children} }
                 if !swap && !site.footer.is_empty() {
@@ -128,14 +131,46 @@ pub(crate) fn Document(
 }
 
 #[component]
-fn SearchEntry() -> Element {
+fn ReaderTools() -> Element {
     rsx! {
-        a {
-            href: "/search/", class: "tap-link search-entry", "data-reader-search-open": "",
-            aria_label: "搜索文章", aria_haspopup: "dialog", aria_controls: "reader-search-dialog",
-            aria_keyshortcuts: "Control+k Meta+k",
-            OutlineIcon { icon: Glyph::Search }
-            span { "搜索" }
+        div { class: "reader-tools",
+            ThemeToggle {}
+            a {
+                href: "/search/", class: "tap-link search-entry", "data-reader-search-open": "",
+                aria_label: "搜索文章", aria_haspopup: "dialog", aria_controls: "reader-search-dialog",
+                aria_keyshortcuts: "Control+k Meta+k",
+                OutlineIcon { icon: Glyph::Search }
+                span { "搜索" }
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn ThemeToggle() -> Element {
+    rsx! {
+        button {
+            class: "theme-toggle glass-surface glass-lifted glass-glint-track",
+            r#type: "button", "popovertarget": "theme-panel", aria_label: "切换外观",
+            OutlineIcon { icon: Glyph::Sun }
+            OutlineIcon { icon: Glyph::Moon }
+            span { class: "nav-label", "外观" }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn ThemePanel() -> Element {
+    rsx! {
+        div {
+            id: "theme-panel", "popover": "auto", role: "group", aria_label: "切换外观",
+            class: "glass-surface glass-floating glass-glint-track",
+            for (mode, label, icon) in [("system", "跟随系统", Glyph::System), ("light", "浅色", Glyph::Sun), ("dark", "深色", Glyph::Moon)] {
+                button { r#type: "button", "data-theme-choice": mode,
+                    OutlineIcon { icon }
+                    "{label}"
+                }
+            }
         }
     }
 }
@@ -211,7 +246,7 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
                 span { class: "site-name", "{site.title}" }
             }
             {navigation("主导航", "reader-dock", &items, &actions, list_marker)}
-            if reader_shell { SearchEntry {} }
+            if reader_shell { ReaderTools {} }
             {sidebar_intro(&route, &site)}
         }
     }
@@ -299,6 +334,9 @@ pub(crate) fn navigation(
 #[derive(Clone, Copy, PartialEq)]
 pub enum Glyph {
     Home,
+    Sun,
+    Moon,
+    System,
     Search,
     Clear,
     Article,
@@ -325,6 +363,17 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
                     rect { x: "14", y: "3.5", width: "6.5", height: "6.5", rx: "1.5" }
                     rect { x: "3.5", y: "14", width: "6.5", height: "6.5", rx: "1.5" }
                     rect { x: "14", y: "14", width: "6.5", height: "6.5", rx: "1.5" }
+                },
+                Glyph::Sun => rsx! {
+                    circle { cx: "12", cy: "12", r: "4.25" }
+                    path { d: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" }
+                },
+                Glyph::Moon => rsx! {
+                    path { d: "M20.5 14.3A9 9 0 0 1 9.7 3.5a9 9 0 1 0 10.8 10.8Z" }
+                },
+                Glyph::System => rsx! {
+                    rect { x: "2.5", y: "4.5", width: "19", height: "13", rx: "2.5" }
+                    path { d: "M12 17.5V21m-4 0h8" }
                 },
                 Glyph::Search => rsx! {
                     circle { cx: "10.5", cy: "10.5", r: "6.75" }
@@ -433,14 +482,12 @@ pub(crate) fn article_card_link(
             } else {
                 h3 { id: "{title_id}", "{title}" }
             }
-            div { class: "article-card-details",
-                if has_summary {
-                    p { id: "{summary_id}", "{summary}" }
-                }
-                {byline}
+            if has_summary {
+                p { id: "{summary_id}", "{summary}" }
             }
             span { class: "article-arrow", aria_hidden: "true", "→" }
         }
+        {byline}
     }
 }
 

@@ -39,7 +39,13 @@ fn studio_script() -> Option<&'static str> {
     }
 }
 
-fn render(title: &str, page: Element, script: Option<&'static str>, icon: Option<&str>) -> String {
+pub(super) struct Chrome<'a> {
+    pub(super) icon: Option<&'a str>,
+    pub(super) theme: &'static str,
+}
+
+fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chrome<'_>) -> String {
+    let Chrome { icon, theme } = chrome;
     let html = dioxus_ssr::render_element(rsx! {
         Fragment {
             head {
@@ -60,11 +66,14 @@ fn render(title: &str, page: Element, script: Option<&'static str>, icon: Option
             body { class: "studio glass-app", {page} }
         }
     });
-    format!("<!doctype html>\n<html lang=\"zh-CN\" class=\"studio-document\">{html}</html>\n")
+    format!(
+        "<!doctype html>\n<html lang=\"zh-CN\" class=\"studio-document\" data-theme=\"{theme}\">{html}</html>\n"
+    )
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ReaderView {
+    pub(super) theme: &'static str,
     pub(super) list_marker: bool,
     pub(super) swap: bool,
 }
@@ -78,23 +87,26 @@ pub(super) fn reading(
     view: ReaderView,
     site: &super::site::SiteSettings,
 ) -> String {
-    crate::ui::document_shell(dioxus_ssr::render_element(rsx! {
-            crate::ui::Document {
-                route: route.to_owned(),
-                title: title.to_owned(),
-                site: site.clone(),
-                canonical: route.to_owned(),
-                rss: true,
-                list_marker: view.list_marker,
-                reader_shell: !route.is_empty(),
-                swap: view.swap,
-                share,
-                {page}
-            }
-    }))
+    crate::ui::document_shell(
+        view.theme,
+        dioxus_ssr::render_element(rsx! {
+                crate::ui::Document {
+                    route: route.to_owned(),
+                    title: title.to_owned(),
+                    site: site.clone(),
+                    canonical: route.to_owned(),
+                    rss: true,
+                    list_marker: view.list_marker,
+                    reader_shell: !route.is_empty(),
+                    swap: view.swap,
+                    share,
+                    {page}
+                }
+        }),
+    )
 }
 
-pub(super) fn login(message: Option<&str>, account_login: bool, icon: Option<&str>) -> String {
+pub(super) fn login(message: Option<&str>, account_login: bool, chrome: Chrome<'_>) -> String {
     let intro = if account_login {
         "使用站主账号和密码打开私有草稿。"
     } else {
@@ -106,7 +118,7 @@ pub(super) fn login(message: Option<&str>, account_login: bool, icon: Option<&st
             main { class: "studio-login",
                 div { class: "studio-signin",
                     div { class: "studio-brand",
-                        {brand_mark("studio-brand-mark", icon)}
+                        {brand_mark("studio-brand-mark", chrome.icon)}
                         div {
                             strong { lang: "en", "{SITE_NAME}" }
                             span { lang: "en", "Studio" }
@@ -138,7 +150,7 @@ pub(super) fn login(message: Option<&str>, account_login: bool, icon: Option<&st
             }
         },
         None,
-        icon,
+        chrome,
     )
 }
 
@@ -155,7 +167,10 @@ pub(super) fn problem(message: &str) -> String {
             }
         },
         None,
-        None,
+        Chrome {
+            icon: None,
+            theme: "system",
+        },
     )
 }
 
@@ -178,7 +193,7 @@ pub(super) fn workspace(
     page: Element,
     local: bool,
     swap: bool,
-    icon: Option<&str>,
+    chrome: Chrome<'_>,
 ) -> String {
     let articles = Kind::Article.list_url();
     let shorts = Kind::Short.list_url();
@@ -237,7 +252,7 @@ pub(super) fn workspace(
                 }
             },
             None,
-            icon,
+            chrome,
         );
     }
     let (class, items, actions) = if local {
@@ -256,18 +271,22 @@ pub(super) fn workspace(
             div { class: "studio-shell",
                 aside { class: "masthead studio-rail",
                     a { class: "wordmark tap-link", href: "/studio/", aria_label: "{SITE_NAME} Studio", lang: "en",
-                        {brand_mark("brand-mark", icon)}
+                        {brand_mark("brand-mark", chrome.icon)}
                         span { class: "site-name", "{SITE_NAME} Studio" }
                     }
                     {navigation("写作空间导航", class, items, actions, false)}
-                    div { class: "studio-rail-footer", StudioTools { csrf: csrf.to_owned(), local } }
+                    div { class: "studio-rail-footer",
+                        crate::ui::ThemeToggle {}
+                        StudioTools { csrf: csrf.to_owned(), local }
+                    }
                 }
                 div { class: "studio-workspace",
                     header { class: "workspace-header studio-mobile-bar",
                         a { class: "tap-link workspace-brand", href: "/studio/", lang: "en",
-                            {brand_mark("brand-mark", icon)}
+                            {brand_mark("brand-mark", chrome.icon)}
                             "{SITE_NAME} Studio"
                         }
+                        crate::ui::ThemeToggle {}
                         details { class: "studio-quick-menu",
                             summary { class: "studio-button", "更多" }
                             div { class: "panel glass-surface studio-quick-panel glass-floating",
@@ -275,6 +294,7 @@ pub(super) fn workspace(
                             }
                         }
                     }
+                    crate::ui::ThemePanel {}
                     div { id: "studio-workspace-status", class: "studio-workspace-status", role: "status", aria_live: "polite" }
                     p { id: "studio-workspace-error", class: "studio-save-error", role: "alert", hidden: true }
                     main { id: "main", class: "studio-main", tabindex: "-1", {page} }
@@ -286,7 +306,7 @@ pub(super) fn workspace(
             }
         },
         studio_script(),
-        icon,
+        chrome,
     )
 }
 

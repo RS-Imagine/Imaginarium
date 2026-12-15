@@ -1,5 +1,7 @@
 //! Shared by the two browser Wasm entry points, never the server.
 //! Fast loads never paint a placeholder. Superseding a read drops its timer.
+#[path = "appearance.rs"]
+mod appearance;
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
@@ -43,14 +45,107 @@ pub fn focus_fragment(document: &Document, hash: &str) -> bool {
     true
 }
 
-fn focus(node: &HtmlElement) {
+pub fn focus(node: &HtmlElement) {
     let options = FocusOptions::new();
     options.set_prevent_scroll(true);
     let _ = node.focus_with_options(&options);
 }
 
+// The persistent shell owns appearance. CSS follows live OS changes in
+// system mode, and the Worker reads the same preference before first paint.
+fn apply_theme(doc: &Document, mode: &str) -> Result<(), JsValue> {
+    let Some(root) = doc.document_element() else {
+        return Ok(());
+    };
+    root.set_attribute("data-theme", mode)?;
+    let choices = doc.query_selector_all("#theme-panel button")?;
+    let mut label = String::from("切换外观");
+    for i in 0..choices.length() {
+        if let Some(button) = choices
+            .item(i)
+            .and_then(|node| node.dyn_into::<Element>().ok())
+        {
+            let selected = button.get_attribute("data-theme-choice").as_deref() == Some(mode);
+            button.set_attribute("aria-pressed", if selected { "true" } else { "false" })?;
+            if selected {
+                label.push_str("：");
+                label.push_str(&button.text_content().unwrap_or_default());
+            }
+        }
+    }
+    let toggles = doc.query_selector_all(".theme-toggle")?;
+    for i in 0..toggles.length() {
+        if let Some(button) = toggles
+            .item(i)
+            .and_then(|node| node.dyn_into::<Element>().ok())
+        {
+            button.set_attribute("aria-label", &label)?;
+            button.set_attribute("title", &label)?;
+        }
+    }
+    root.set_attribute("data-theme-ready", "")
+}
+
+fn install_theme(window: &Window) -> Result<(), JsValue> {
+    let Some(doc) = window.document() else {
+        return Ok(());
+    };
+    let Some(panel) = doc.get_element_by_id("theme-panel") else {
+        return Ok(());
+    };
+    if panel.matches(":popover-open").is_err() {
+        return Ok(());
+    }
+    let html = doc.dyn_into::<web_sys::HtmlDocument>()?;
+    let current = html
+        .document_element()
+        .and_then(|root| root.get_attribute("data-theme"));
+    apply_theme(&html, current.as_deref().unwrap_or("system"))?;
+    let owner = html.clone();
+    let menu = panel.clone();
+    listen(&panel, "click", move |event| {
+        let Some(button) = event
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.closest("button[data-theme-choice]").ok().flatten())
+        else {
+            return;
+        };
+        let Some(choice) = button.get_attribute("data-theme-choice") else {
+            return;
+        };
+        let age = match choice.as_str() {
+            "light" | "dark" => 31536000,
+            "system" => 0,
+            _ => return,
+        };
+        let _ = apply_theme(&owner, &choice);
+        let _ = owner.set_cookie(&format!(
+            "{}={choice}; Path=/; Secure; SameSite=Lax; Max-Age={age}",
+            appearance::COOKIE
+        ));
+        let _ = menu.unchecked_ref::<HtmlElement>().hide_popover();
+    })?;
+    // Other tabs and back/forward cache restores may have changed the mode.
+    for (target, event) in [
+        (window.as_ref() as &EventTarget, "pageshow"),
+        (html.as_ref(), "visibilitychange"),
+    ] {
+        let doc = html.clone();
+        listen(target, event, move |_| {
+            if !doc.hidden()
+                && let Ok(cookies) = doc.cookie()
+            {
+                let _ = apply_theme(&doc, appearance::preference(&cookies));
+            }
+        })?;
+    }
+    Ok(())
+}
+
 // One pointer treatment for the reader and Studio docks, with no idle loop.
 pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
+    let _ = install_theme(window);
     let Some(dock) = nav.dyn_ref::<HtmlElement>() else {
         return Ok(());
     };

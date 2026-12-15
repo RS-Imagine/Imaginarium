@@ -115,7 +115,7 @@ const BODY_FACE: &str =
 
 pub fn stylesheet() -> String {
     let mut css = String::new();
-    palettes(&mut css, ":root", &LIGHT, &DARK);
+    palettes(&mut css);
 
     // Only editorial content uses this token. The brand, navigation, metadata
     // and editor controls retain their original faces in either mode.
@@ -397,6 +397,7 @@ pub fn stylesheet() -> String {
     liquid_glass::append(&mut css, SHELL.tablet_min_rem);
     content_motion::append(&mut css);
     search::append(&mut css, SHELL.full_rail_min_rem);
+    theme_control(&mut css);
     css
 }
 
@@ -471,67 +472,61 @@ fn reader_feedback(css: &mut String) {
 
 // Borrow horizontal room from the panel inset for article link feedback.
 fn reading_link_surfaces(css: &mut String) {
-    let article = ".shorts-stream > .article-list > li > a.article-link";
+    let card = ".article-catalog .article-list > li";
+    let article = ".article-catalog .article-link";
+    // The card includes two independent targets: the article and its author links.
     rule(
         css,
-        article,
+        card,
         &[
             ("margin-inline", "-8px"),
             ("padding-inline", "8px"),
-            ("border-radius", "12px"),
-            ("outline-offset", "-3px"),
+            ("border-block", "6px solid transparent"),
+            ("background-clip", "padding-box"),
+            ("border-radius", "18px"),
             (
                 "background-color",
                 "color-mix(in srgb, var(--wash) 32%, var(--surface))",
             ),
         ],
     );
-    // Preserve the separator's pixel in layout; the tonal surfaces separate rows.
-    css.push_str("@supports (background: color-mix(in srgb, red, blue)) {\n");
-    rule(
-        css,
-        ".shorts-stream > .article-list > li + li",
-        &[("border-top-color", "transparent")],
-    );
-    css.push_str("}\n");
-    // The transparent edges and padding together retain the original 24px.
     rule(
         css,
         article,
         &[
-            ("border-block", "6px solid transparent"),
-            ("padding-block", "18px"),
-            ("background-clip", "padding-box"),
-            ("border-radius", "18px"),
+            ("margin-inline", "-8px"),
+            ("padding", "18px 8px 8px"),
+            ("border-radius", "12px"),
+            ("outline-offset", "0"),
         ],
     );
     css.push_str("@media (hover: hover) and (pointer: fine) {\n");
     rule(
         css,
-        &format!("{article}:hover"),
+        &format!("{card}:has(> .article-link:hover)"),
         &[("background-color", "var(--wash)")],
     );
     css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     rule(
         css,
-        article,
+        card,
         &[("transition", "background-color 180ms ease-out")],
     );
     rule(
         css,
-        &format!("{article}:is(:active, [data-press])"),
+        &format!("{card}:has(> .article-link:is(:active, [data-press]))"),
         &[("transition-duration", "40ms")],
     );
     css.push_str("}\n}\n");
     // Keep the existing global 3px outline and never animate the focus cue.
     rule(
         css,
-        &format!("{article}:focus-visible"),
+        &format!("{card}:has(> .article-link:focus-visible)"),
         &[("background-color", "var(--wash)"), ("transition", "none")],
     );
     rule(
         css,
-        &format!("{article}:is(:active, [data-press])"),
+        &format!("{card}:has(> .article-link:is(:active, [data-press]))"),
         &[("background-color", "var(--selected)")],
     );
     css.push_str("@media (hover: none), (pointer: coarse) {\n");
@@ -1217,18 +1212,18 @@ fn page_styles(css: &mut String) {
             ("display", "grid"),
             ("grid-template-columns", "minmax(0, 1fr) auto"),
             ("gap", "6px 12px"),
-            ("padding-block", "24px"),
+            ("padding-block", "24px 8px"),
             ("min-block-size", &format!("{TAP_TARGET_PX}px")),
             ("text-decoration", "none"),
             ("color", "var(--ink)"),
         ],
     );
     article_link_title(css, "h3");
-    rule(css, ".article-card-details", &[("grid-column", "1 / -1")]);
     rule(
         css,
         ".article-link p",
         &[
+            ("grid-column", "1 / -1"),
             ("color", "var(--muted)"),
             ("font-size", ".8125rem"),
             ("line-height", "1.75"),
@@ -1237,8 +1232,8 @@ fn page_styles(css: &mut String) {
     );
     rule(
         css,
-        ".article-card-details .byline",
-        &[("margin-top", "8px")],
+        ".article-list > li > .byline:last-child",
+        &[("padding-block-end", "8px")],
     );
     rule(
         css,
@@ -1354,8 +1349,16 @@ a.author-chip::before {
 @media (hover: hover) and (pointer: fine) {
   a.author-chip:hover::before { background: var(--wash); }
 }
-a.author-chip:is([aria-current], :focus-visible, :active, [data-press])::before {
+a.author-chip:is([aria-pressed="true"], :focus-visible, :active, [data-press])::before {
   background: var(--selected); border-color: var(--accent);
+}
+:is(.article-filters,.short-filters) a.author-chip[aria-pressed="true"] {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.article-filters,.short-filters) a.author-chip::before {
+    transition: background-color .17s var(--im-release), border-color .17s var(--im-release);
+  }
 }
 @media (any-pointer: coarse), (width < 64rem) {
   a.author-chip { --chip-inset: 8px; min-inline-size: 44px; min-block-size: 44px; }
@@ -2067,15 +2070,89 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
     );
 }
 
-fn palettes(css: &mut String, selector: &str, light: &Palette, dark: &Palette) {
-    palette(css, selector, "light", light);
+fn theme_control(css: &mut String) {
+    css.push_str(r#"
+.theme-toggle, #theme-panel button {
+  border: 0; color: var(--accent); background: transparent; font: inherit; cursor: pointer;
+}
+.theme-toggle {
+  display: grid; place-items: center; flex: none; width: 44px; height: 44px;
+  padding: 0; border-radius: 50%; anchor-name: --theme-trigger;
+}
+.glass-app .theme-toggle { --im-depth: 0 2px 8px var(--im-shadow); }
+:root:not([data-theme-ready]) .theme-toggle { visibility: hidden; }
+.theme-toggle .nav-label { display: none; }
+.theme-toggle .ui-icon { grid-area: 1 / 1; opacity: calc(1 - var(--moon)); }
+.theme-toggle .ui-icon + .ui-icon { opacity: var(--moon); }
+.studio-mobile-bar .theme-toggle { margin-inline-start: auto; }
+.studio-rail-footer .theme-toggle { margin: 0 auto .5rem; }
+#theme-panel {
+  display: none; position: fixed; inset: calc(var(--header-height) + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) auto auto;
+  margin: 0; padding: 6px; border-radius: 24px; width: min(11rem,100vw - 24px);
+  max-height: calc(100dvh - var(--header-height) - env(safe-area-inset-top) - 12px);
+  overflow-y: auto; transform-origin: top right;
+}
+#theme-panel:popover-open { display: grid; }
+#theme-panel button {
+  display: flex; gap: .6rem; align-items: center; min-height: 44px; padding: 6px 12px;
+  border-radius: 18px; text-align: start; outline-offset: -3px;
+}
+#theme-panel button[aria-pressed=true] { background: var(--selected); font-weight: 620; }
+#theme-panel button[aria-pressed=true]::after { content: "✓"; margin-inline-start: auto; }
+@media (hover: hover) {
+  #theme-panel button[aria-pressed=false]:hover { background: var(--wash); }
+}
+@media (min-width: 48rem) {
+  .studio #theme-panel {
+    inset: auto auto 6rem calc(var(--rail-width) + 8px); transform-origin: bottom left;
+  }
+}
+@media (min-width: 80rem) {
+  .studio-rail-footer .theme-toggle .nav-label { display: block; }
+  .studio-rail-footer .theme-toggle {
+    width: 100%; justify-content: start; gap: 12px; grid-auto-flow: column;
+    border-radius: 22px; padding-inline: 12px;
+  }
+  .reader-site #theme-panel {
+    inset: 0 auto 0 calc(var(--rail-width) + 8px); margin-block: auto;
+    transform-origin: left center;
+  }
+}
+@supports (align-self: anchor-center) {
+  #theme-panel { position-anchor: --theme-trigger; }
+  @media (min-width: 48rem) {
+    .studio #theme-panel { inset-block: auto; align-self: anchor-center; }
+  }
+  @media (min-width: 80rem) {
+    .reader-site #theme-panel { inset-block: auto; align-self: anchor-center; }
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .theme-toggle .ui-icon {
+    rotate: calc(var(--moon) * 80deg);
+    transition: opacity 150ms ease, rotate 380ms var(--im-release), scale 260ms var(--im-release);
+  }
+  .theme-toggle .ui-icon + .ui-icon { rotate: calc((var(--moon) - 1) * 80deg); }
+  .theme-toggle:is(:active,[data-press]) .ui-icon { scale: .78; transition-duration: 80ms; }
+  #theme-panel:popover-open { animation: im-surface-in 220ms var(--im-release); }
+}
+@media (forced-colors: active) {
+  .theme-toggle, #theme-panel { border: 1px solid CanvasText; }
+}
+"#);
+}
+
+fn palettes(css: &mut String) {
+    palette(css, ":root", "light", &LIGHT);
+    palette(css, ":root[data-theme=dark]", "dark", &DARK);
     css.push_str("@media (prefers-color-scheme: dark) {\n");
-    palette(css, selector, "dark", dark);
+    palette(css, ":root:not([data-theme=light])", "dark", &DARK);
     css.push_str("}\n");
 }
 
 fn palette(css: &mut String, selector: &str, scheme: &str, colors: &Palette) {
     writeln!(css, "{selector} {{\n  color-scheme: {scheme};").unwrap();
+    writeln!(css, "  --moon: {};", u8::from(scheme == "dark")).unwrap();
     for (name, value) in [
         ("paper", colors.paper),
         ("surface", colors.surface),

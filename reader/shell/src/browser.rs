@@ -15,8 +15,8 @@ use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AbortController, Document, DomParser, Element, Event, History, HtmlElement, HtmlInputElement,
-    MouseEvent, PointerEvent, RequestCredentials, RequestInit, RequestMode, RequestRedirect,
-    Response, SupportedType, Url, Window,
+    KeyboardEvent, MouseEvent, PointerEvent, RequestCredentials, RequestInit, RequestMode,
+    RequestRedirect, Response, SupportedType, Url, Window,
 };
 
 type Result<T> = std::result::Result<T, JsValue>;
@@ -38,6 +38,54 @@ struct Pending {
     next: String,
     controller: AbortController,
     _feedback: Option<ReadFeedback>,
+    changed: Vec<(Element, &'static str)>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        // Cancel, failure and supersession restore the last confirmed state.
+        for (chip, old) in &self.changed {
+            let _ = chip.set_attribute("aria-pressed", old);
+        }
+    }
+}
+
+// Derive a second tap from the selection already on screen, not a stale SSR
+// href. The href itself remains a complete GET target for native navigation.
+fn author_toggle(link: &Element) -> Option<(String, Vec<(Element, bool)>)> {
+    let chip = if link.has_attribute("data-im-author") {
+        link.clone()
+    } else {
+        let section = link.closest(".article-catalog").ok()??;
+        let href = link.get_attribute("href")?;
+        let id = href.trim_end_matches('/').rsplit('/').next()?;
+        section
+            .query_selector(&format!("a[data-im-author='{id}']"))
+            .ok()??
+    };
+    let path = chip.get_attribute("href")?;
+    let mut next = path.split('?').next()?.to_owned();
+    let controls = chip
+        .parent_element()?
+        .query_selector_all("a[data-im-author]")
+        .ok()?;
+    let mut desired = Vec::new();
+    let mut selected = Vec::new();
+    for i in 0..controls.length() {
+        let button = controls.item(i)?.dyn_into::<Element>().ok()?;
+        let pressed =
+            (button.get_attribute("aria-pressed").as_deref() == Some("true")) ^ (button == chip);
+        if pressed {
+            selected.push(button.get_attribute("data-im-author")?);
+        }
+        desired.push((button, pressed));
+    }
+    if !selected.is_empty() {
+        selected.sort_unstable();
+        next.push_str("?author=");
+        next.push_str(&selected.join("&author="));
+    }
+    Some((next, desired))
 }
 
 fn required<T>(value: Option<T>) -> Result<T> {
@@ -176,6 +224,22 @@ pub fn start() -> Result<()> {
     listen(&shell.document, "click", move |event| {
         if let Some(mouse) = event.dyn_ref::<MouseEvent>() {
             s.click(mouse, search.as_ref());
+        }
+    })?;
+    listen(&shell.document, "keydown", move |event| {
+        if let Some(key) = event.dyn_ref::<KeyboardEvent>()
+            && !key.default_prevented()
+            && key.key() == " "
+            && !key.alt_key()
+            && !key.ctrl_key()
+            && !key.meta_key()
+            && !key.shift_key()
+            && let Some(chip) = target(&event, "a[data-im-author]")
+        {
+            event.prevent_default();
+            if !key.repeat() {
+                chip.unchecked_ref::<HtmlElement>().click();
+            }
         }
     })?;
     let s = shell.clone();
@@ -360,6 +424,12 @@ impl Shell {
             return;
         }
         event.prevent_default();
+        if link.matches(".author-chip").unwrap_or(false)
+            && let Some((next, desired)) = author_toggle(&link)
+        {
+            self.read(next, String::new(), desired);
+            return;
+        }
         if let Some(search) = search
             && search.link(&link, &url)
         {
@@ -412,6 +482,10 @@ impl Shell {
     }
 
     fn navigate(self: &Rc<Self>, next: String, hash: String) {
+        self.read(next, hash, Vec::new());
+    }
+
+    fn read(self: &Rc<Self>, next: String, hash: String, filters: Vec<(Element, bool)>) {
         if hash.is_empty()
             && self
                 .loading
@@ -424,7 +498,9 @@ impl Shell {
         self.cancel();
         if *self.current.borrow() == next && !next.starts_with("/search/") {
             let _ = self.replace_address(&next, &hash);
-            self.position(&hash);
+            if filters.is_empty() {
+                self.position(&hash);
+            }
             return;
         }
         let Ok(controller) = AbortController::new() else {
@@ -439,7 +515,9 @@ impl Shell {
             || path.starts_with("/articles/author/")
             || path.starts_with("/post/author/");
         // Lists with the same site card need feedback only in the main column.
-        let results = if path == "/search/" {
+        let results = if !filters.is_empty() {
+            self.document.query_selector(".article-catalog .article-list, .shorts-layout .note-feed, .shorts-stream .empty-notes").ok().flatten()
+        } else if path == "/search/" {
             self.document.get_element_by_id("reader-search-response")
         } else if archive {
             self.document
@@ -466,7 +544,20 @@ impl Shell {
                     || (*base == "/articles/" && path.starts_with("/post/author/"))
             })
             .map(|(_, link)| link.clone());
+        let mut changed = Vec::new();
+        for (chip, pressed) in filters {
+            let (state, old) = if pressed {
+                ("true", "false")
+            } else {
+                ("false", "true")
+            };
+            if chip.get_attribute("aria-pressed").as_deref() == Some(old) {
+                let _ = chip.set_attribute("aria-pressed", state);
+                changed.push((chip, old));
+            }
+        }
         self.loading.replace(Some(Pending {
+            changed,
             next: next.clone(),
             controller: controller.clone(),
             _feedback: ReadFeedback::begin(&self.window, &self.document, results, layout, tab),
@@ -554,6 +645,10 @@ impl Shell {
             return Err(JsValue::UNDEFINED);
         }
         let old = required(self.document.get_element_by_id("main"))?;
+        let author = self
+            .document
+            .active_element()
+            .and_then(|el| el.get_attribute("data-im-author"));
         let move_focus = self
             .document
             .active_element()
@@ -627,10 +722,16 @@ impl Shell {
                 link.remove_attribute("aria-current")?;
             }
         }
-        if move_focus {
-            let _ = main.unchecked_ref::<HtmlElement>().focus();
+        if let Some(id) = author
+            && let Some(chip) = main.query_selector(&format!("a[data-im-author='{id}']"))?
+        {
+            content_switch::focus(chip.unchecked_ref());
+        } else {
+            if move_focus {
+                let _ = main.unchecked_ref::<HtmlElement>().focus();
+            }
+            self.position(hash);
         }
-        self.position(hash);
         self.article_controls();
         Ok(())
     }

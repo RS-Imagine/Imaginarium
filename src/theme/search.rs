@@ -10,10 +10,11 @@ pub(super) fn append(css: &mut String, full_rail: u8) {
   background: var(--im-control,var(--surface)); border: 1px solid var(--im-edge,var(--line));
   box-shadow: inset 0 1px var(--im-rim),0 2px 8px var(--im-shadow);
 }
-.workspace-header .search-entry { margin-inline-start: auto; }
+.reader-tools { display: flex; gap: 8px; align-items: center; flex: none; }
+.workspace-header .reader-tools { margin-inline-start: auto; }
 .reader-site .workspace-header { gap: .75rem; }
-.masthead .search-entry { display: none; }
-@media (width < 23rem) {
+.masthead .reader-tools { display: none; }
+@media (width < 30rem) {
   .search-entry span { display: none; }
   .search-entry { inline-size: 44px; padding: 0; }
 }
@@ -22,10 +23,10 @@ pub(super) fn append(css: &mut String, full_rail: u8) {
     writeln!(css, "@media (min-width: {full_rail}rem) {{").unwrap();
     css.push_str(
         r#"
-  .workspace-header .search-entry { display: none; }
+  .workspace-header .reader-tools { display: none; }
+  .masthead .reader-tools { display: flex; margin-block-start: 1rem; flex-direction: row-reverse; }
   .masthead .search-entry {
-    display: flex; justify-content: flex-start; margin-block-start: 1rem;
-    gap: 12px; padding-inline: 12px; font-size: .9375rem;
+    flex: 1; justify-content: flex-start; gap: 12px; padding-inline: 12px; font-size: .9375rem;
   }
 }
 html:has(#reader-search-dialog[open]) { overflow: hidden; }

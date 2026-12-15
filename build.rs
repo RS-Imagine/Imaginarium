@@ -11,6 +11,7 @@ fn main() -> io::Result<()> {
     let inputs = [
         "Cargo.toml",
         "Cargo.lock",
+        "src/appearance.rs",
         "src/content.rs",
         "src/content_switch.rs",
         "src/markdown.rs",

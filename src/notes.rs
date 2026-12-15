@@ -24,13 +24,13 @@ pub fn calendar_url(date: NaiveDate, day: bool) -> String {
 /// Only counts and page numbers travel with the calendar, never unseen bodies.
 pub type CalendarIndex = std::collections::BTreeMap<NaiveDate, (usize, usize)>;
 
-pub fn day_link(base: &str, date: NaiveDate, page: usize) -> String {
+pub fn day_link(query: &str, date: NaiveDate, page: usize) -> String {
     let suffix = if page == 1 {
         String::new()
     } else {
         format!("page/{page}/")
     };
-    format!("{base}{suffix}#shorts-day-{date}")
+    format!("{SHORTS_URL}{suffix}{query}#shorts-day-{date}")
 }
 
 pub fn day_label(day: NaiveDate, count: usize) -> String {

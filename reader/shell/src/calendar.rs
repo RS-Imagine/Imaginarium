@@ -50,7 +50,6 @@ fn show(panel: &Element, month: NaiveDate) -> Result<()> {
         return Ok(());
     }
     let query = required(panel.get_attribute("data-calendar-query"))?;
-    let base = required(panel.get_attribute("data-calendar-base"))?;
     let raw = required(panel.get_attribute("data-calendar-index"))?;
     let month_key = format!("{:04}-{:02}-", month.year(), month.month());
     let dates: CalendarIndex = raw
@@ -76,7 +75,7 @@ fn show(panel: &Element, month: NaiveDate) -> Result<()> {
         let cell = if let Some(&(count, page)) = dates.get(&day).filter(|_| day <= today) {
             let cell = doc.create_element("a")?;
             cell.set_class_name("tap-link calendar-day");
-            cell.set_attribute("href", &day_link(&base, day, page))?;
+            cell.set_attribute("href", &day_link(&query, day, page))?;
             cell.set_attribute("aria-label", &day_label(day, count))?;
             cell.set_attribute("data-level", &count.min(4).to_string())?;
             cell

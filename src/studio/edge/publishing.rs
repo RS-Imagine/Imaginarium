@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use dioxus::prelude::*;
 use futures_util::{StreamExt, TryStreamExt, stream, try_join};
 use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 use worker::{Request, Response, Result, Url};
 
 use super::super::{
@@ -333,6 +334,7 @@ pub(super) async fn change(
 pub(super) async fn read(studio: &Studio, url: &Url, request: &Request) -> Result<Response> {
     // Same-document requests need fresh content and metadata, never a second dock.
     let view = ReaderView {
+        theme: studio.theme,
         list_marker: crate::ui::list_marker_for(url.path(), url.query()),
         swap: request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
     };
@@ -391,7 +393,8 @@ async fn read_page(
                 try_join!(catalog(studio, Kind::Article), async {
                     let (site, (shorts, _)) =
                         try_join!(site::published(studio), catalog(studio, Kind::Short))?;
-                    let notes = load_shorts(studio, &shorts, None, &site).await?;
+                    let notes =
+                        load_shorts(studio, &shorts, &AuthorFilter::default(), &site).await?;
                     Ok::<_, worker::Error>((site, notes, shorts.len()))
                 })?;
             let page = home(
@@ -429,8 +432,10 @@ async fn read_page(
         }
         Reader::Theme => redirect("/theme.css"),
         Reader::List(kind) if has_cursor(url) => read_list(studio, url, view, kind, None).await,
-        Reader::List(kind) => read_numbered(studio, view, kind, 1, None).await,
-        Reader::Numbered(kind, page) => read_numbered(studio, view, kind, page, None).await,
+        Reader::List(kind) => read_numbered(studio, url, view, kind, 1, None, None).await,
+        Reader::Numbered(kind, page) => {
+            read_numbered(studio, url, view, kind, page, None, None).await
+        }
         Reader::Calendar(selection) if has_cursor(url) => {
             read_list(studio, url, view, Kind::Short, Some(selection)).await
         }
@@ -442,35 +447,28 @@ async fn read_page(
             let Some(page @ 1..=4000) = page else {
                 return reading_problem(400, "分页地址无效。");
             };
-            read_numbered(studio, view, Kind::Short, page, Some(selection)).await
+            read_numbered(studio, url, view, Kind::Short, page, Some(selection), None).await
         }
         Reader::Detail(kind, key) => read_detail(studio, view, kind, key).await,
         Reader::Author(kind, id, page) => {
-            author_page(
-                studio,
-                view,
-                kind,
-                id,
-                page,
-                &site::published(studio).await?,
-            )
-            .await
+            read_numbered(studio, url, view, kind, page, None, Some(id)).await
         }
         Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id).await,
-        Reader::LegacyPost(key) => legacy_redirect(studio, Kind::Article, key).await,
+        Reader::LegacyPost(key) => legacy_redirect(studio, url, key).await,
         Reader::LegacyShort(key) => read_detail(studio, view, Kind::Short, key).await,
         Reader::Missing | Reader::PublishedImage(..) => reading_problem(404, "此内容当前不可见。"),
     }
 }
 
-async fn legacy_redirect(studio: &Studio, kind: Kind, key: Option<&str>) -> Result<Response> {
+async fn legacy_redirect(studio: &Studio, url: &Url, key: Option<&str>) -> Result<Response> {
+    let kind = Kind::Article;
     let location = if let Some(key) = key {
         let Some((canonical, _)) = studio.data.published(kind, key).await? else {
             return reading_problem(404, "此内容当前不可见。");
         };
         detail_path(kind, &canonical)
     } else {
-        list_path(kind).to_owned()
+        list_path(kind).to_owned() + &author_query(author_ids(url))
     };
     permanent_redirect(&location)
 }
@@ -845,86 +843,94 @@ fn pager(location: &str, first: bool, next: Option<&str>) -> Element {
     }
 }
 
-async fn author_page(
-    studio: &Studio,
-    view: ReaderView,
-    kind: Kind,
-    id: &str,
-    number: usize,
-    site: &SiteSettings,
-) -> Result<Response> {
-    let mut matches = Vec::new();
-    let mut name = None;
-    let mut cursor = None;
-    let mut legacy_reads = 0usize;
-    // A network request must never become an unbounded bucket scan. Metadata
-    // pages carry names for new releases; only old visible snapshots need gets.
-    for _ in 0..8 {
-        let (rows, next) = studio.data.published_page(kind, cursor.take(), 200).await?;
-        for mut row in rows {
-            if row.authors.is_none() {
-                // Releases made before byline metadata remain filterable. Bound
-                // individual snapshot reads to keep this from becoming a full R2 scan.
-                legacy_reads += 1;
-                if legacy_reads > 8 {
-                    return reading_problem(503, "旧文章的作者索引尚未补齐，暂时不能按作者筛选。");
-                }
-                if let Some((_, snapshot)) = studio.data.published(kind, &row.key).await? {
-                    row.authors = Some(
-                        snapshot
-                            .fields
-                            .byline()
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect(),
-                    );
-                }
-            }
-            if kind == Kind::Article {
-                matches.push(row);
-                continue;
-            }
-            if let Some(author) = listed_authors(&row, site)
-                .into_iter()
-                .find(|author| authors::id(author) == id)
-            {
-                name.get_or_insert_with(|| author.to_owned());
-                matches.push(row);
-            }
-        }
-        cursor = next;
-        if cursor.is_none() {
-            break;
-        }
+fn author_ids(url: &Url) -> BTreeSet<String> {
+    url.query_pairs()
+        .filter(|(key, id)| key == "author" && valid_id(id))
+        .map(|(_, id)| id.into_owned())
+        .collect()
+}
+
+fn author_query(ids: BTreeSet<String>) -> String {
+    if ids.is_empty() {
+        return String::new();
     }
-    if cursor.is_some() {
-        return reading_problem(503, "公开内容超出当前作者筛选范围，需先建立完整作者索引。");
-    }
-    if kind == Kind::Article {
-        return article_index(studio, view, matches, number, false, Some(id), site).await;
-    }
-    let Some(name) = name else {
-        return reading_problem(404, "此作者没有公开内容。");
-    };
-    matches.sort_by(|left, right| {
-        right
-            .dates
-            .at
-            .cmp(&left.dates.at)
-            .then_with(|| right.key.cmp(&left.key))
-    });
-    shorts_page(
-        studio,
-        view,
-        matches,
-        ShortScope {
-            page: number,
-            author: Some((id, &name)),
-            ..Default::default()
-        },
-        site,
+    format!(
+        "?author={}",
+        ids.into_iter().collect::<Vec<_>>().join("&author=")
     )
-    .await
+}
+
+// The filter uses only bylines from visible publication gates, never Studio's
+// private roster. Keep the full set of choices across page, author and date changes.
+#[derive(Default)]
+struct AuthorFilter {
+    choices: BTreeMap<String, String>,
+    selected: BTreeSet<String>,
+}
+
+impl AuthorFilter {
+    fn new(rows: &[PublishedEntry], site: &SiteSettings, requested: BTreeSet<String>) -> Self {
+        let mut choices = BTreeMap::new();
+        let mut selected = BTreeSet::new();
+        for name in rows.iter().flat_map(|row| listed_authors(row, site)) {
+            if !choices.contains_key(name) {
+                let id = authors::id(name);
+                if requested.contains(&id) {
+                    selected.insert(id.clone());
+                }
+                choices.insert(name.to_owned(), id);
+            }
+        }
+        Self { choices, selected }
+    }
+
+    fn matches(&self, names: Vec<&str>) -> bool {
+        self.selected.is_empty()
+            || names.into_iter().any(|name| {
+                self.choices
+                    .get(name)
+                    .is_some_and(|id| self.selected.contains(id))
+            })
+    }
+
+    fn query(&self, toggle: Option<&str>) -> String {
+        let mut ids = self.selected.clone();
+        if let Some(id) = toggle
+            && !ids.remove(id)
+        {
+            ids.insert(id.to_owned());
+        }
+        author_query(ids)
+    }
+
+    fn controls(&self, kind: Kind, path: &str) -> Element {
+        // Avoid generating a chip for every row on unusually large archives.
+        // Even there an active author can still be deselected via their chip.
+        let choices = self
+            .choices
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, id))| *i < 64 || self.selected.contains(*id))
+            .map(|(_, pair)| pair);
+        let class = if kind == Kind::Article {
+            "article-filters"
+        } else {
+            "short-filters"
+        };
+        rsx! {
+            if !self.choices.is_empty() {
+                nav { class: "{class} byline", aria_label: "按{kind.label()}作者筛选",
+                    span { "来自于" }
+                    for (name, id) in choices {
+                        a { class: "tap-link author-chip", role: "button", "data-im-author": "{id}",
+                            aria_pressed: self.selected.contains(id).to_string(),
+                            href: format!("{path}{}", self.query(Some(id))), "{name}"
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 const ARTICLE_PAGE_SIZE: usize = 10;
@@ -933,12 +939,20 @@ const CATALOG_BATCH: u32 = 128;
 const CATALOG_READS: usize = 8;
 
 async fn catalog(studio: &Studio, kind: Kind) -> Result<(Vec<PublishedEntry>, bool)> {
+    catalog_window(studio, kind, CATALOG_BATCH).await
+}
+
+async fn catalog_window(
+    studio: &Studio,
+    kind: Kind,
+    batch: u32,
+) -> Result<(Vec<PublishedEntry>, bool)> {
     let mut all = Vec::new();
     let mut cursor = None;
     for _ in 0..CATALOG_READS {
         let (rows, next) = studio
             .data
-            .published_page(kind, cursor.take(), CATALOG_BATCH)
+            .published_page(kind, cursor.take(), batch)
             .await?;
         all.extend(rows);
         cursor = next;
@@ -968,28 +982,75 @@ fn pagination(page: usize, pages: usize, path: impl Fn(usize) -> String) -> Elem
 
 async fn read_numbered(
     studio: &Studio,
+    url: &Url,
     view: ReaderView,
     kind: Kind,
     page: usize,
     selection: Option<Calendar>,
+    archive: Option<&str>,
 ) -> Result<Response> {
-    let (site, (catalog, partial)) = try_join!(site::published(studio), catalog(studio, kind))?;
+    let mut selected = author_ids(url);
+    if let Some(id) = archive {
+        selected.insert(id.to_owned());
+    }
+    let filtering = !selected.is_empty();
+    let batch = if filtering { 200 } else { CATALOG_BATCH };
+    let (site, (mut rows, partial)) =
+        try_join!(site::published(studio), catalog_window(studio, kind, batch))?;
+    if filtering && partial {
+        return reading_problem(503, "公开内容超出当前作者筛选范围，需先建立完整作者索引。");
+    }
+    // Older gates need a snapshot read to identify the byline. Keep the
+    // previous bound and never guess the author from the site default.
+    let legacy = rows.iter().filter(|r| r.authors.is_none()).count();
+    if legacy > 8 && filtering {
+        return reading_problem(503, "旧文章的作者索引尚未补齐，暂时不能按作者筛选。");
+    }
+    if filtering && legacy != 0 {
+        stream::iter(rows.iter_mut().filter(|r| r.authors.is_none()))
+            .map(Ok)
+            .try_for_each_concurrent(4, |row| async move {
+                if let Some((canonical, snapshot)) = studio.data.published(kind, &row.id).await?
+                    && canonical == row.key
+                {
+                    row.characters = Some(snapshot.characters());
+                    row.authors = Some(
+                        snapshot
+                            .fields
+                            .byline()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    );
+                }
+                Ok::<_, worker::Error>(())
+            })
+            .await?;
+    }
+    let filter = AuthorFilter::new(&rows, &site, selected);
+    if archive.is_some_and(|id| !filter.selected.contains(id)) {
+        return reading_problem(404, "此作者没有公开内容。");
+    }
+    if !filter.selected.is_empty() {
+        rows.retain(|row| filter.matches(listed_authors(row, &site)));
+    }
     if kind == Kind::Short {
         return shorts_page(
             studio,
             view,
-            catalog,
+            rows,
             ShortScope {
                 page,
                 selection,
                 partial,
+                filter,
                 ..Default::default()
             },
             &site,
         )
         .await;
     }
-    article_index(studio, view, catalog, page, partial, None, &site).await
+    article_index(studio, view, rows, page, partial, filter, &site).await
 }
 
 async fn article_index(
@@ -998,33 +1059,10 @@ async fn article_index(
     mut entries: Vec<PublishedEntry>,
     page: usize,
     partial: bool,
-    author: Option<&str>,
+    filter: AuthorFilter,
     site: &SiteSettings,
 ) -> Result<Response> {
     let kind = Kind::Article;
-    let mut names = std::collections::BTreeSet::<String>::new();
-    let mut selected = None;
-    // Build the switcher from all visible bylines, not just this page or this author.
-    entries.retain(|row| {
-        let mut keep = author.is_none();
-        for name in listed_authors(row, site) {
-            if names.len() <= 24 {
-                names.insert(name.to_owned());
-            }
-            if author.is_some_and(|id| authors::id(name) == id) {
-                selected.get_or_insert_with(|| name.to_owned());
-                keep = true;
-            }
-        }
-        keep
-    });
-    if author.is_some() {
-        if selected.is_none() {
-            return reading_problem(404, "此作者没有公开文章。");
-        }
-        entries
-            .sort_unstable_by(|a, b| b.dates.at.cmp(&a.dates.at).then_with(|| a.key.cmp(&b.key)));
-    }
     let total = entries.len();
     let pages = total.div_ceil(ARTICLE_PAGE_SIZE).max(1);
     if page > pages {
@@ -1054,18 +1092,11 @@ async fn article_index(
             }
         })
         .await;
-    let location = |p| {
-        author.map_or_else(
-            || numbered_path(kind, p),
-            |id| authors::list_url(kind, id, p),
-        )
-    };
-    let title = selected
-        .as_ref()
-        .map_or_else(|| "文章".to_owned(), |name| format!("文章 · {name}"));
+    let query = filter.query(None);
+    let location = |p| numbered_path(kind, p) + &query;
     reader_document(
         view,
-        &title,
+        "文章",
         &location(page),
         rsx! {
             div { class: "reader-columns",
@@ -1077,25 +1108,7 @@ async fn article_index(
                                 if partial { "已加载 {total} 篇" } else { "共 {total} 篇" }
                             }
                         }
-                        if !names.is_empty() && names.len() <= 24 {
-                            nav { class: "article-filters byline", aria_label: "按文章作者筛选",
-                                "作者"
-                                for name in names {
-                                    {
-                                        let active = selected.as_deref() == Some(name.as_str());
-                                        let href = if active { list_path(kind).to_owned() } else { authors::list_url(kind, &authors::id(&name), 1) };
-                                        rsx! {
-                                            a { class: "tap-link author-chip", href, aria_current: active.then_some("true"),
-                                                title: active.then_some("清除作者筛选"), "{name}"
-                                                if active { span { aria_hidden: "true", " ×" } }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if let Some(name) = selected {
-                            a { class: "tap-link", href: list_path(kind), "{name} · 查看全部文章" }
-                        }
+                        {filter.controls(kind, list_path(kind))}
                         if partial {
                             p { class: "timeline-intro", "当前仅显示部分公开索引。" }
                         }
@@ -1125,6 +1138,9 @@ async fn read_list(
     kind: Kind,
     calendar: Option<Calendar>,
 ) -> Result<Response> {
+    if url.query_pairs().any(|(k, _)| k == "author") {
+        return reading_problem(400, "分页链接已过期，请重新选择作者。");
+    }
     let cursor = url
         .query_pairs()
         .find_map(|(name, value)| (name == "cursor").then(|| value.into_owned()));
@@ -1147,6 +1163,7 @@ async fn read_list(
             studio.data.published_list(kind, cursor.clone()).await
         }
     })?;
+    let filter = AuthorFilter::new(&entries, &site, BTreeSet::new());
     if kind == Kind::Short {
         return shorts_page(
             studio,
@@ -1158,7 +1175,7 @@ async fn read_list(
                 next: next.as_deref(),
                 partial: true,
                 selection: calendar,
-                ..Default::default()
+                filter,
             },
             &site,
         )
@@ -1174,7 +1191,7 @@ async fn read_list(
                 section { class: "panel glass-surface shorts-stream glass-frosted",
                     header { class: "timeline-heading",
                         h1 { "{kind.label()}" }
-                        p { class: "timeline-intro", "本页按发布时间倒序排列（北京时间）。点击署名可按作者筛选。" }
+                        {filter.controls(kind, location)}
                         a { class: "tap-link", href: "/archive/", "按月份浏览归档 →" }
                     }
                     if entries.is_empty() {
@@ -1199,7 +1216,7 @@ fn publication_day(entry: &PublishedEntry) -> Option<NaiveDate> {
 #[derive(Default)]
 struct ShortScope<'a> {
     page: usize,
-    author: Option<(&'a str, &'a str)>,
+    filter: AuthorFilter,
     selection: Option<Calendar>,
     cursor: Option<&'a str>,
     next: Option<&'a str>,
@@ -1216,7 +1233,7 @@ async fn shorts_page(
     use crate::notes::{CalendarIndex, SHORTS_URL, calendar_url, month_start};
     let ShortScope {
         page,
-        author,
+        filter,
         cursor,
         next,
         partial,
@@ -1226,21 +1243,17 @@ async fn shorts_page(
         .ok_or_else(invalid_object)?
         .date_naive();
     let mut dates = CalendarIndex::new();
-    let mut names = std::collections::BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
         let day = publication_day(row).ok_or_else(invalid_object)?;
         let entry = dates.entry(day).or_insert((0, index / SHORT_PAGE_SIZE + 1));
         entry.0 += 1;
-        if author.is_none() && names.len() <= 24 {
-            names.extend(listed_authors(row, site).into_iter().map(str::to_owned));
-        }
     }
-    let query = cursor_query(cursor);
-    let base = author.map_or_else(
-        || format!("{SHORTS_URL}{query}"),
-        |(id, _)| authors::list_url(Kind::Short, id, 1),
-    );
-    let mut heading = author.map_or_else(|| "短记".to_owned(), |(_, name)| format!("{name}的短记"));
+    let query = if cursor.is_some() {
+        cursor_query(cursor)
+    } else {
+        filter.query(None)
+    };
+    let mut heading = "短记".to_owned();
     let mut month = month_start(today);
     let mut calendar_path = None;
     if let Some(selection) = selection {
@@ -1269,16 +1282,15 @@ async fn shorts_page(
         });
     }
     let location = |number| {
-        if let Some((id, _)) = author {
-            authors::list_url(Kind::Short, id, number)
-        } else if let Some(path) = &calendar_path {
+        if let Some(path) = &calendar_path {
             if number == 1 {
-                path.clone()
+                format!("{path}{query}")
             } else {
-                format!("{path}?page={number}")
+                let joint = if query.is_empty() { '?' } else { '&' };
+                format!("{path}{query}{joint}page={number}")
             }
         } else {
-            numbered_path(Kind::Short, number)
+            numbered_path(Kind::Short, number) + &query
         }
     };
     let total = rows.len();
@@ -1287,10 +1299,10 @@ async fn shorts_page(
         return reading_problem(404, "找不到这一页公开短记。");
     }
     let offset = (page - 1) * SHORT_PAGE_SIZE;
-    let notes = load_shorts(studio, &rows[offset..], author.map(|(_, name)| name), site).await?;
+    let notes = load_shorts(studio, &rows[offset..], &filter, site).await?;
     let route = location(page);
     let controls = if cursor.is_some() {
-        pager(&route, false, next)
+        pager(calendar_path.as_deref().unwrap_or(SHORTS_URL), false, next)
     } else {
         pagination(page, pages, location)
     };
@@ -1308,15 +1320,9 @@ async fn shorts_page(
                                 if partial { "已收录 {total} 条" } else { "共 {total} 条" }
                             }
                         }
-                        if author.is_some() || selection.is_some() {
-                            a { class: "tap-link", href: SHORTS_URL, "查看全部短记" }
-                        } else if (2..=24).contains(&names.len()) {
-                            nav { class: "short-filters byline", aria_label: "按短记作者筛选",
-                                "来自于"
-                                for name in names {
-                                    a { class: "tap-link author-chip", href: authors::list_url(Kind::Short, &authors::id(&name), 1), "{name}" }
-                                }
-                            }
+                        {filter.controls(Kind::Short, calendar_path.as_deref().unwrap_or(SHORTS_URL))}
+                        if selection.is_some() {
+                            a { class: "tap-link", href: format!("{SHORTS_URL}{query}"), "所有日期" }
                         }
                         if partial { p { class: "timeline-intro", "当前仅显示部分公开索引。" } }
                     }
@@ -1325,7 +1331,7 @@ async fn shorts_page(
                     } else { {short_timeline(&notes, site)} }
                     {controls}
                 }
-                crate::shorts_ui::CalendarPanel { today, month, dates, base, query, partial }
+                crate::shorts_ui::CalendarPanel { today, month, dates, query, partial }
             }
         },
         site,
@@ -1370,7 +1376,7 @@ fn published_note(
 async fn load_shorts(
     studio: &Studio,
     rows: &[PublishedEntry],
-    filter: Option<&str>,
+    filter: &AuthorFilter,
     site: &SiteSettings,
 ) -> Result<Vec<Note>> {
     // Never use the excerpt as Markdown. Verify each visible gate, revision and
@@ -1381,9 +1387,7 @@ async fn load_shorts(
     let mut notes = Vec::new();
     while let Some(found) = snapshots.try_next().await? {
         if let Some((key, snapshot)) = found {
-            if let Some(name) = filter
-                && !site.byline(snapshot.fields.byline()).contains(&name)
-            {
+            if !filter.matches(site.byline(snapshot.fields.byline())) {
                 continue;
             }
             notes.push(published_note(studio, key, snapshot)?);

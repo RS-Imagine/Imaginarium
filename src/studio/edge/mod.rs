@@ -1,4 +1,6 @@
 mod aliases;
+#[path = "../../appearance.rs"]
+mod appearance;
 mod authors;
 mod backup;
 mod media;
@@ -50,6 +52,7 @@ struct Studio {
     session_scope: String,
     data: Repository,
     swap: bool,
+    theme: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -58,7 +61,7 @@ struct VersionMetadata {
 }
 
 impl Studio {
-    fn configured(env: &Env, origin: String, swap: bool) -> Option<Self> {
+    fn configured(env: &Env, origin: String, swap: bool, theme: &'static str) -> Option<Self> {
         let metadata = env.object_var::<VersionMetadata>(VERSION_BINDING).ok()?;
         if !valid_version_id(&metadata.id) {
             return None;
@@ -71,6 +74,7 @@ impl Studio {
             owner: OwnerLogin::configured(&username, &password)?,
             data: Repository(env.bucket(BUCKET_BINDING).ok()?),
             swap,
+            theme,
         })
     }
 }
@@ -138,7 +142,8 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     } else {
         let swap = routes::studio(url.path())
             && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main");
-        match Studio::configured(&env, url.origin().ascii_serialization(), swap) {
+        let theme = appearance::preference(&request.headers().get("cookie")?.unwrap_or_default());
+        match Studio::configured(&env, url.origin().ascii_serialization(), swap, theme) {
             Some(studio) => dispatch(&mut request, &studio, &url).await,
             None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
         }
@@ -1174,7 +1179,15 @@ fn redirect(location: &str) -> Result<Response> {
 
 async fn login_page(studio: &Studio, status: u16, message: Option<&str>) -> Result<Response> {
     let icon = site::published_icon(studio).await;
-    Ok(Response::from_html(ui::login(message, true, icon.as_deref()))?.with_status(status))
+    Ok(Response::from_html(ui::login(
+        message,
+        true,
+        ui::Chrome {
+            icon: icon.as_deref(),
+            theme: studio.theme,
+        },
+    ))?
+    .with_status(status))
 }
 
 fn problem(status: u16, message: &str) -> Result<Response> {
@@ -1225,7 +1238,10 @@ fn screen_at(
         page,
         false,
         studio.swap,
-        icon.as_deref(),
+        ui::Chrome {
+            icon: icon.as_deref(),
+            theme: studio.theme,
+        },
     ))?
     .with_status(status);
     if live_assets::AVAILABLE {
