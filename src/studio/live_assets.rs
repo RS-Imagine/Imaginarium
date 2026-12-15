@@ -14,6 +14,7 @@ pub(super) const EDITOR_CSP: &str = concat!(
 pub(super) struct Asset {
     pub bytes: &'static [u8],
     pub mime: &'static str,
+    pub etag: &'static str,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -22,16 +23,26 @@ pub(super) fn asset(path: &str) -> Option<Asset> {
     #[cfg(studio_live_assets)]
     {
         const JS: &str = "text/javascript; charset=utf-8";
-        let (bytes, mime): (&[u8], _) = match name {
-            "start.js" => (include_bytes!("../../target/studio-live/start.js"), JS),
-            "preview.js" => (include_bytes!("../../target/studio-live/preview.js"), JS),
-            "preview_bg.wasm" => (
-                include_bytes!("../../target/studio-live/preview_bg.wasm"),
-                "application/wasm",
-            ),
+        // Content-derived tags cover rollbacks as well as forward builds.
+        // The modules contain only code, never session or site data.
+        macro_rules! embedded {
+            ($name:literal, $mime:expr) => {{
+                const BYTES: &[u8] = include_bytes!(concat!("../../target/studio-live/", $name));
+                static ETAG: std::sync::LazyLock<String> =
+                    std::sync::LazyLock::new(|| super::edge::static_etag(BYTES));
+                Asset {
+                    bytes: BYTES,
+                    mime: $mime,
+                    etag: &ETAG,
+                }
+            }};
+        }
+        Some(match name {
+            "start.js" => embedded!("start.js", JS),
+            "preview.js" => embedded!("preview.js", JS),
+            "preview_bg.wasm" => embedded!("preview_bg.wasm", "application/wasm"),
             _ => return None,
-        };
-        Some(Asset { bytes, mime })
+        })
     }
     #[cfg(not(studio_live_assets))]
     {

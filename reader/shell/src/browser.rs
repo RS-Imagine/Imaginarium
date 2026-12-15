@@ -37,16 +37,7 @@ struct Shell {
 struct Pending {
     next: String,
     controller: AbortController,
-    tab: Option<Element>,
     _feedback: Option<ReadFeedback>,
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        if let Some(tab) = &self.tab {
-            let _ = tab.remove_attribute("aria-busy");
-        }
-    }
 }
 
 fn required<T>(value: Option<T>) -> Result<T> {
@@ -442,25 +433,43 @@ impl Shell {
 
         let _ = self.status.set_attribute("data-im-reading", "");
         self.status.set_text_content(Some("正在读取…"));
-        let results = next
-            .starts_with("/search/")
-            .then(|| self.document.get_element_by_id("reader-search-response"))
-            .flatten();
-        // Acknowledge the destination now, without changing the current page
-        // or its address until a fresh response has passed validation.
+        let path = next.split('?').next().unwrap_or_default();
+        let archive = matches!(path, "/articles/" | "/archive/")
+            || path.starts_with("/articles/page/")
+            || path.starts_with("/articles/author/")
+            || path.starts_with("/post/author/");
+        // Lists with the same site card need feedback only in the main column.
+        let results = if path == "/search/" {
+            self.document.get_element_by_id("reader-search-response")
+        } else if archive {
+            self.document
+                .query_selector(
+                    "#main > .reader-columns > section:has(+ .site-context .about-entry)",
+                )
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let layout = if !archive && path.starts_with("/articles/") {
+            "article"
+        } else {
+            "reader"
+        };
+        // Reflect intent now; aria-current changes only after validation.
         let tab = self
             .links
             .iter()
-            .find(|(path, _)| *path == next)
-            .map(|(_, link)| {
-                let _ = link.set_attribute("aria-busy", "true");
-                link.clone()
-            });
+            .find(|(base, _)| {
+                *base == path
+                    || (*base != "/" && path.starts_with(base))
+                    || (*base == "/articles/" && path.starts_with("/post/author/"))
+            })
+            .map(|(_, link)| link.clone());
         self.loading.replace(Some(Pending {
-            tab,
             next: next.clone(),
             controller: controller.clone(),
-            _feedback: ReadFeedback::begin(&self.window, &self.document, results),
+            _feedback: ReadFeedback::begin(&self.window, &self.document, results, layout, tab),
         }));
         let shell = self.clone();
         spawn_local(async move {
@@ -495,7 +504,7 @@ impl Shell {
         let headers = web_sys::Headers::new()?;
         if pane {
             headers.set("X-Imaginarium-Search", "pane")?;
-        } else if TABS.contains(&next) {
+        } else {
             headers.set("X-Imaginarium-View", "main")?;
         }
         options.set_headers_headers(&headers);
@@ -556,13 +565,36 @@ impl Shell {
         let metadata = page.query_selector_all(META)?;
         main.set_attribute("data-im-enter", "")?;
         self.replace_address(next, hash)?;
-        old.replace_with_with_node_1(&main)?;
+        // Keep an identical sidebar connected across list/filter/archive swaps,
+        // including its focus. Never reuse a changed response or stale site text.
+        let main = if let Some(context) =
+            old.query_selector(":scope > .reader-columns > section + .site-context")?
+            && let Some(fresh) =
+                main.query_selector(":scope > .reader-columns > section + .site-context")?
+            && context.is_equal_node(Some(&fresh))
+            && let (Some(left), Some(right)) = (
+                context.previous_element_sibling(),
+                fresh.previous_element_sibling(),
+            ) {
+            old.set_attribute("data-im-enter", "primary")?;
+            left.replace_with_with_node_1(&right)?;
+            old
+        } else {
+            old.replace_with_with_node_1(&main)?;
+            main
+        };
         self.current.replace(next.to_owned());
-        if let Some(prev) = masthead.query_selector(".sidebar-intro")? {
-            prev.remove();
-        }
-        if let Some(intro) = intro {
-            masthead.append_child(&intro)?;
+        let prev = masthead.query_selector(".sidebar-intro")?;
+        if !prev
+            .as_ref()
+            .is_some_and(|p| p.is_equal_node(intro.as_ref().map(|el| el.as_ref())))
+        {
+            if let Some(prev) = prev {
+                prev.remove();
+            }
+            if let Some(intro) = intro {
+                masthead.append_child(&intro)?;
+            }
         }
         self.document.set_title(&page.title());
         let previous = self.document.query_selector_all(META)?;

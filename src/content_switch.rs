@@ -185,14 +185,22 @@ pub struct ReadFeedback {
     window: Window,
     main: Element,
     region: Element,
+    tab: Option<Element>,
     timer: i32,
     _paint: Closure<dyn FnMut()>,
 }
 
 impl ReadFeedback {
-    pub fn begin(window: &Window, document: &Document, results: Option<Element>) -> Option<Self> {
+    pub fn begin(
+        window: &Window,
+        document: &Document,
+        results: Option<Element>,
+        layout: &'static str,
+        tab: Option<Element>,
+    ) -> Option<Self> {
         let main = document.get_element_by_id("main")?;
-        // An inline search owns only its results. Never hide the active field.
+        // An inline read owns its results, not the search field or sibling editor.
+        let layout = if results.is_some() { "inline" } else { layout };
         let area = results.unwrap_or_else(|| main.clone());
         let region = area.clone();
         let doc = document.clone();
@@ -207,10 +215,20 @@ impl ReadFeedback {
             {
                 cover.set_class_name("im-skeleton");
                 let _ = cover.set_attribute("aria-hidden", "true");
-                for _ in 0..4 {
-                    if let Ok(row) = doc.create_element("span") {
-                        let _ = stack.append_child(&row);
+                for class in ["im-primary", "im-secondary"] {
+                    if class == "im-secondary" && matches!(layout, "inline" | "single") {
+                        break;
                     }
+                    let Ok(group) = doc.create_element("div") else {
+                        return;
+                    };
+                    group.set_class_name(class);
+                    for _ in 0..3 {
+                        if let Ok(row) = doc.create_element("span") {
+                            let _ = group.append_child(&row);
+                        }
+                    }
+                    let _ = stack.append_child(&group);
                 }
                 if cover.append_child(&stack).is_ok() && region.append_child(&cover).is_ok() {
                     if doc
@@ -220,21 +238,25 @@ impl ReadFeedback {
                     {
                         focus(main.unchecked_ref());
                     }
-                    let _ = region.set_attribute("data-im-pending", "");
+                    let _ = region.set_attribute("data-im-pending", layout);
                 }
             }
         });
         let timer = window
             .set_timeout_with_callback_and_timeout_and_arguments_0(
                 paint.as_ref().unchecked_ref(),
-                120,
+                100,
             )
             .ok()?;
+        if let Some(link) = &tab {
+            let _ = link.set_attribute("aria-busy", "true");
+        }
         let _ = main.set_attribute("aria-busy", "true");
         Some(Self {
             window: window.clone(),
             main,
             region: area,
+            tab,
             timer,
             _paint: paint,
         })
@@ -244,6 +266,9 @@ impl ReadFeedback {
 impl Drop for ReadFeedback {
     fn drop(&mut self) {
         self.window.clear_timeout_with_handle(self.timer);
+        if let Some(tab) = &self.tab {
+            let _ = tab.remove_attribute("aria-busy");
+        }
         let _ = self.main.remove_attribute("aria-busy");
         if self.region.has_attribute("data-im-pending") {
             let _ = self.region.remove_attribute("data-im-pending");

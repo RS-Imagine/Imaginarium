@@ -2,6 +2,7 @@ mod aliases;
 mod authors;
 mod backup;
 mod media;
+mod media_usage;
 mod publications;
 mod publishing;
 mod repository;
@@ -146,9 +147,9 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
         Ok(response) => response,
         Err(_) => problem(503, "Studio 暂时无法访问私有数据。")?,
     };
-    // Only the public, generated stylesheet can ever be revalidated.
-    // Authenticated resources, HTML, redirects and errors remain no-store.
-    let cache = if url.path() == STUDIO_THEME
+    // Only program assets can be revalidated. The Studio modules still go
+    // through the session gate; HTML, drafts, media and errors remain no-store.
+    let cache = if (url.path() == STUDIO_THEME || url.path().starts_with(live_assets::PREFIX))
         && matches!(response.status_code(), 200 | 304)
         && response.headers().has("etag")?
     {
@@ -263,7 +264,9 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     if read {
         if path.starts_with(live_assets::PREFIX) {
             return match live_assets::asset(path) {
-                Some(preview) => asset(preview.bytes.to_vec(), preview.mime),
+                Some(preview) => {
+                    revalidated_asset(request, preview.bytes, preview.mime, preview.etag)
+                }
                 None => missing(),
             };
         }
@@ -291,7 +294,12 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     };
     let context = ListContext::parse(kind, url.query());
     match (parts.next(), parts.next(), parts.next(), read) {
-        (None, None, None, true) => list(studio, &grant, context, url).await,
+        (None, None, None, true) => {
+            let list_only = studio.swap
+                && kind == Kind::Short
+                && request.headers().get("x-imaginarium-results")?.as_deref() == Some("shorts");
+            list(studio, &grant, context, url, list_only).await
+        }
         (Some("new"), None, None, true) => {
             let (id, fields) = fresh_draft(kind)?;
             editor(studio, &grant, context, &id, None, &fields, SaveState::New).await
@@ -329,6 +337,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
                 return missing();
             };
             screen(
+                studio,
                 200,
                 &grant,
                 kind,
@@ -370,7 +379,13 @@ fn query_number<T: std::str::FromStr>(url: &Url, parameter: &str) -> Option<T> {
         .ok()
 }
 
-async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -> Result<Response> {
+async fn list(
+    studio: &Studio,
+    grant: &Grant,
+    context: ListContext,
+    url: &Url,
+    list_only: bool,
+) -> Result<Response> {
     let kind = context.kind;
     let parameter = |key: &str| {
         url.query_pairs()
@@ -476,10 +491,14 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
         }
     };
     let (page, icon) = if kind == Kind::Short {
-        // The first desktop paint is writable even without the browser module.
-        // /new and /edit stay standalone so opening a note never scans R2 again.
-        let (id, fields) = fresh_draft(kind)?;
         let list_url = context.list_url();
+        let items = rsx! { div { id: "studio-short-list", "data-list": "{list_url}", {listing} } };
+        // Search, pagination and refresh keep the real composer (including its
+        // unsaved input). Skip a new draft, settings, roster reads and editor HTML.
+        if list_only {
+            return screen(studio, 200, grant, kind, "草稿列表", items, None);
+        }
+        let (id, fields) = fresh_draft(kind)?;
         let (reading_font, icon, byline_choices) = editor_options(studio).await;
         let composer = ui::editor(
             context,
@@ -499,7 +518,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
         );
         let workbench = rsx! {
             div { id: "studio-short-workbench",
-                div { id: "studio-short-list", "data-list": "{list_url}", {listing} }
+                {items}
                 div { id: "studio-short-composer", {composer} }
             }
         };
@@ -507,7 +526,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
     } else {
         (listing, site::published_icon(studio).await)
     };
-    screen(200, grant, kind, "草稿列表", page, icon)
+    screen(studio, 200, grant, kind, "草稿列表", page, icon)
 }
 
 async fn private_list_row(
@@ -1114,10 +1133,18 @@ fn studio_theme(request: &Request) -> Result<Response> {
     // Do not retain request, session or site data here.
     static THEME: std::sync::LazyLock<(Vec<u8>, String)> = std::sync::LazyLock::new(|| {
         let css = styles::studio_stylesheet().into_bytes();
-        let tag = format!(r#"W/"{}""#, blake3::hash(&css));
+        let tag = static_etag(&css);
         (css, tag)
     });
     let (css, etag) = &*THEME;
+    revalidated_asset(request, css, "text/css; charset=utf-8", etag)
+}
+
+pub(super) fn static_etag(bytes: &[u8]) -> String {
+    format!(r#"W/"{}""#, blake3::hash(bytes))
+}
+
+fn revalidated_asset(request: &Request, bytes: &[u8], mime: &str, etag: &str) -> Result<Response> {
     let unchanged = request.headers().get("if-none-match")?.is_some_and(|tags| {
         tags.split(',')
             .map(str::trim)
@@ -1126,11 +1153,9 @@ fn studio_theme(request: &Request) -> Result<Response> {
     let mut response = if unchanged || request.method() == Method::Head {
         Response::empty()?.with_status(if unchanged { 304 } else { 200 })
     } else {
-        Response::from_bytes(css.clone())?
+        Response::from_bytes(bytes.to_vec())?
     };
-    response
-        .headers_mut()
-        .set("content-type", "text/css; charset=utf-8")?;
+    response.headers_mut().set("content-type", mime)?;
     response.headers_mut().set("etag", etag)?;
     Ok(response)
 }
@@ -1173,6 +1198,7 @@ fn unauthorized(read: bool) -> Result<Response> {
 }
 
 fn screen(
+    studio: &Studio,
     status: u16,
     grant: &Grant,
     kind: Kind,
@@ -1180,10 +1206,11 @@ fn screen(
     page: Element,
     icon: Option<String>,
 ) -> Result<Response> {
-    screen_at(status, grant, Some(kind), title, page, icon)
+    screen_at(studio, status, grant, Some(kind), title, page, icon)
 }
 
 fn screen_at(
+    studio: &Studio,
     status: u16,
     grant: &Grant,
     kind: Option<Kind>,
@@ -1197,6 +1224,7 @@ fn screen_at(
         &grant.csrf,
         page,
         false,
+        studio.swap,
         icon.as_deref(),
     ))?
     .with_status(status);
@@ -1276,6 +1304,7 @@ async fn editor(
         },
     );
     screen(
+        studio,
         status,
         grant,
         kind,

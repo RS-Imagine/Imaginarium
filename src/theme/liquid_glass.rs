@@ -161,7 +161,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
     }
     }
   @supports selector(.reader-glass-nav:has(a)) {
-    .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
+    .primary-nav.reader-glass-nav:has(> a:is([aria-current],[aria-busy])) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 4px auto 4px 4px;
       width: calc((100% - 8px) / var(--nav-count)); border-radius: 32px;
       translate: calc(100% * var(--glass-selection)) 0;
@@ -172,7 +172,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
        against the entire grid so fractional cell widths never accumulate. */
     @supports (width: 1cqw) {
       .primary-nav.reader-glass-nav { container-type: inline-size; }
-      .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
+      .primary-nav.reader-glass-nav:has(> a:is([aria-current],[aria-busy])) > .glass-track[hidden] {
         translate: calc(100cqw * var(--glass-selection) / var(--nav-count)) 0;
       }
     }
@@ -221,7 +221,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
   }
   @supports selector(.reader-glass-nav:has(a)) {
     .primary-nav.reader-glass-nav { position: relative; inset: auto; width: 100%; }
-    .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
+    .primary-nav.reader-glass-nav:has(> a:is([aria-current],[aria-busy])) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 0 0 auto;
       height: calc((100% + var(--rail-gap)) / var(--nav-count) - var(--rail-gap));
       translate: 0 calc(var(--glass-selection) * (100% + var(--rail-gap)));
@@ -403,9 +403,6 @@ fn system(css: &mut String) {
 }
   .reader-site :is(.site-name,.workspace-brand,.home-heading h1) { overflow-wrap: anywhere; }
   .site-footer { color: var(--muted); font-size: .875rem; padding-block: .75rem 1.5rem; }
-  .published-authors { gap: .375rem .55rem; flex-wrap: wrap; margin-block: .45rem; }
-  .published-authors .author-chip { display: inline-flex; align-items: center; gap: .375rem; }
-  .published-author-avatar { inline-size: 20px; block-size: 20px; border-radius: 50%; object-fit: cover; flex: none; }
 @media (forced-colors: none) {
   /* A fixed body background can repaint the full document on every scroll.
      Keep the same viewport-sized scene independent of the scrolling content. */

@@ -23,7 +23,7 @@ pub(super) const PREFIX: &str = "/site-icon/";
 pub(super) const MANIFEST: &str = "/site-icon/manifest.webmanifest";
 const PNG: &str = "image/png";
 
-fn key(id: &str, name: &str) -> String {
+pub(super) fn key(id: &str, name: &str) -> String {
     format!("studio/v1/site/icons/{id}/{name}")
 }
 
@@ -141,12 +141,15 @@ pub(super) async fn upload(
     // Files have an unguessable, immutable namespace. No public route accepts that
     // identifier; only the currently published settings can make their variants visible.
     let id = random_hex::<16>()?;
-    studio
-        .data
-        .0
-        .put(key(&id, "original.png"), icons.original)
-        .execute()
-        .await?;
+    let mut original = studio.data.0.put(key(&id, "original.png"), icons.original);
+    // Keep gallery provenance private. Older/local icons are self-contained.
+    if !source.is_empty() {
+        original = original.custom_metadata(std::collections::HashMap::from([(
+            "source".into(),
+            source.to_owned(),
+        )]));
+    }
+    original.execute().await?;
     for (size, png) in icons.resized {
         studio
             .data

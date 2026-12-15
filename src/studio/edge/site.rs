@@ -60,6 +60,15 @@ async fn version(studio: &Studio, key: &str) -> Result<Option<(String, Version)>
     Ok(record)
 }
 
+pub(super) async fn gallery_settings(
+    studio: &Studio,
+    public: bool,
+) -> Result<Option<(String, SiteSettings)>> {
+    Ok(version(studio, if public { PUBLIC } else { PRIVATE })
+        .await?
+        .map(|(etag, row)| (etag, row.settings)))
+}
+
 pub(super) async fn published(studio: &Studio) -> Result<SiteSettings> {
     Ok(version(studio, PUBLIC)
         .await?
@@ -176,6 +185,7 @@ async fn show(
     let manager = authors::manager(studio, grant, &site.default_author, &public_author).await;
     let can_publish = revision > public_revision && status == 200;
     screen_at(
+        studio,
         status,
         grant,
         None,
@@ -231,27 +241,35 @@ async fn show(
                                     "用于前台标题和正文。"
                                 }
                             }
-                            h3 { "网站图标" }
-                            if site.icon_id.is_some() {
-                                form { class: "studio-media-row studio-icon-current", method: "post", action: site_icons::RESET,
-                                    img { src: site_icons::PREVIEW, alt: "当前网站图标草稿", width: "56", height: "56" }
-                                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                                    input { r#type: "hidden", name: "revision", value: "{revision}" }
-                                    button { class: "studio-button", r#type: "submit", "移除图标" }
+                            div { class: "studio-icon-setting", role: "group", aria_labelledby: "site-icon-title",
+                                div { class: "studio-icon-current",
+                                    h3 { id: "site-icon-title", "网站图标" }
+                                    if site.icon_id.is_some() {
+                                        img { src: site_icons::PREVIEW, alt: "当前网站图标草稿", width: "56", height: "56" }
+                                    } else {
+                                        span { role: "img", aria_label: "暂未设置网站图标",
+                                            OutlineIcon { icon: Glyph::Image }
+                                        }
+                                    }
                                 }
-                            }
-                            form { id: "site-icon-form", class: "studio-field", method: "post", action: site_icons::UPLOAD, enctype: "multipart/form-data",
-                                input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                                input { r#type: "hidden", name: "revision", value: "{revision}" }
-                                input { id: "site-icon-source", r#type: "hidden", name: "source", value: "" }
-                                div { class: "studio-media-row",
-                                    {super::media::file_choice("site-icon-upload", "icon", crate::image_format::ICON_ACCEPT, "选择本地图片", "site-icon-rules site-icon-status")}
-                                    button { id: "site-icon-gallery", class: "studio-button", r#type: "button", aria_haspopup: "dialog", "从图库选择" }
-                                    button { class: "studio-button is-primary", r#type: "submit", "保存图标草稿" }
-                                }
-                                small { id: "site-icon-status", class: "studio-muted", role: "status" }
-                                small { id: "site-icon-rules", class: "studio-muted",
-                                    "原图最多 50 KiB，自动居中裁切。"
+                                div { class: "studio-icon-actions",
+                                    form { id: "site-icon-form", method: "post", action: site_icons::UPLOAD, enctype: "multipart/form-data",
+                                        input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+                                        input { r#type: "hidden", name: "revision", value: "{revision}" }
+                                        input { id: "site-icon-source", r#type: "hidden", name: "source", value: "" }
+                                        {super::media::file_choice("site-icon-upload", "icon", crate::image_format::ICON_ACCEPT, "选择本地图片", "site-icon-rules site-icon-status")}
+                                        button { id: "site-icon-gallery", class: "studio-button", r#type: "button", aria_haspopup: "dialog", "从图库选择" }
+                                        button { class: "studio-button is-primary", r#type: "submit", "保存图标草稿" }
+                                    }
+                                    if site.icon_id.is_some() {
+                                        form { method: "post", action: site_icons::RESET,
+                                            input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+                                            input { r#type: "hidden", name: "revision", value: "{revision}" }
+                                            button { class: "studio-button", r#type: "submit", "移除图标" }
+                                        }
+                                    }
+                                    small { id: "site-icon-status", class: "studio-muted", role: "status" }
+                                    small { id: "site-icon-rules", class: "studio-muted", "原图 ≤ 50 KiB · 居中裁切" }
                                 }
                             }
                         }

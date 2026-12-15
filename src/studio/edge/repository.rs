@@ -337,6 +337,7 @@ impl Repository {
             metadata.insert("title".into(), fields.title.clone());
             metadata.insert("summary".into(), fields.summary.chars().take(144).collect());
         }
+        super::media_usage::index_draft(&mut metadata, &fields.markdown);
         if self
             .0
             .put(&content, fields.markdown.as_bytes().to_vec())

@@ -18,10 +18,10 @@ pub(super) const PAGE: &str = "/studio/authors";
 const PREFIX: &str = "studio/v1/author-avatar/";
 
 #[derive(Serialize, Deserialize)]
-struct Avatar {
+pub(super) struct Avatar {
     #[serde(default)]
     name: String,
-    image: Option<String>,
+    pub(super) image: Option<String>,
     #[serde(default)]
     removed: bool,
     // A remove/re-add cycle must not restore an old conditional-write ETag.

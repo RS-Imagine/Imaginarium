@@ -411,6 +411,9 @@ impl Shell {
                 .ok()
                 .flatten()
                 .is_some();
+            if link.has_attribute("aria-busy") {
+                return;
+            }
             if self.posting.get() {
                 if self.active_draft_save.get() && self.article_form().is_some() {
                     *self.queued_navigation.borrow_mut() = Some((url, search));
@@ -463,6 +466,13 @@ impl Shell {
             return;
         };
         if event.default_prevented() || form.closest(".studio-shell").ok().flatten().is_none() {
+            return;
+        }
+        if form.class_name() == "studio-media-trash" {
+            event.prevent_default();
+            if self.move_media(&form).is_err() {
+                self.error("无法读取图片信息，请刷新图库。");
+            }
             return;
         }
         if form.id() == "studio-media-upload" {
@@ -890,8 +900,31 @@ impl Shell {
                 None
             };
             if !mode.search || results.is_some() {
-                self.feedback
-                    .replace(ReadFeedback::begin(&self.win, &self.doc, results));
+                let path = url.pathname();
+                let layout = match path.as_str() {
+                    "/studio/" | "/studio/articles" => "drafts",
+                    "/studio/shorts" => "shorts",
+                    "/studio/articles/new" => "editor",
+                    path if path.ends_with("/edit") && path.starts_with("/studio/articles/") => {
+                        "editor"
+                    }
+                    _ => "single",
+                };
+                let tab = matches!(
+                    path.as_str(),
+                    "/studio/articles" | "/studio/shorts" | "/studio/media" | "/studio/settings"
+                )
+                .then(|| {
+                    self.doc
+                        .query_selector(&format!(".studio-nav a[href='{path}']"))
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+                .filter(|_| results.is_none());
+                self.feedback.replace(ReadFeedback::begin(
+                    &self.win, &self.doc, results, layout, tab,
+                ));
             }
         }
         if !mode.auto
@@ -1193,6 +1226,9 @@ impl Shell {
         url.set_hash("");
         let request = Request::new_with_str_and_init(&url.href(), &options)?;
         request.headers().set("X-Imaginarium-View", "main")?;
+        if !posting && !picker && self.short_list_read.get() {
+            request.headers().set("X-Imaginarium-Results", "shorts")?;
+        }
         // A picker must not abort or take over an in-flight draft save.
         if !picker {
             *self.request.borrow_mut() = Some(controller.clone());

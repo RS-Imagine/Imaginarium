@@ -177,6 +177,7 @@ pub(super) fn workspace(
     csrf: &str,
     page: Element,
     local: bool,
+    swap: bool,
     icon: Option<&str>,
 ) -> String {
     let articles = Kind::Article.list_url();
@@ -218,6 +219,27 @@ pub(super) fn workspace(
         name,
         current: selected.then_some("location"),
     });
+    if swap {
+        // Keep the current-link marker compatible with already mounted clients.
+        // No duplicate SVGs, dialogs, logout forms, or preload instructions.
+        let section = destinations
+            .iter()
+            .find(|link| link.current.is_some())
+            .map(|v| v.href);
+        return render(
+            title,
+            rsx! {
+                div { class: "studio-shell",
+                    if let Some(path) = section {
+                        nav { class: "studio-nav", a { href: "{path}", aria_current: "location" } }
+                    }
+                    main { id: "main", class: "studio-main", tabindex: "-1", {page} }
+                }
+            },
+            None,
+            icon,
+        );
+    }
     let (class, items, actions) = if local {
         ("studio-nav", &destinations[..2], &[][..])
     } else {

@@ -37,6 +37,8 @@ enum RecordKind {
     Draft,
     Gate,
     Media,
+    Membership,
+    IconOriginal,
     Author,
     Other,
 }
@@ -88,20 +90,26 @@ fn classify(path: &str) -> Option<RecordKind> {
         {
             Some(RecordKind::Other)
         }
-        ["media", key]
-            if key.split_once('.').is_some_and(|(key, ext)| {
-                id(key) && crate::image_format::ImageFormat::from_ext(ext).is_some()
-            }) =>
-        {
-            Some(RecordKind::Media)
+        ["media", key] => {
+            let marker = key.strip_suffix(".gallery.json");
+            let (id_part, ext) = marker.unwrap_or(key).split_once('.')?;
+            if !id(id_part) || crate::image_format::ImageFormat::from_ext(ext).is_none() {
+                return None;
+            }
+            Some(if marker.is_some() {
+                RecordKind::Membership
+            } else {
+                RecordKind::Media
+            })
         }
         ["author-avatar", key] if encoded_id(key, ".json") => Some(RecordKind::Author),
         ["site", "draft.json" | "current.json"] => Some(RecordKind::Other),
+        ["site", "icons", owner, "original.png"] if id(owner) => Some(RecordKind::IconOriginal),
         [
             "site",
             "icons",
             owner,
-            "original.png" | "32.png" | "180.png" | "192.png" | "512.png",
+            "32.png" | "180.png" | "192.png" | "512.png",
         ] if id(owner) => Some(RecordKind::Other),
         _ => None,
     }
@@ -124,11 +132,12 @@ fn allowed_field(kind: RecordKind, key: &str) -> bool {
     match kind {
         RecordKind::Draft => matches!(
             key,
-            "title" | "summary" | "updated" | "revision" | "date" | "authors"
+            "title" | "summary" | "updated" | "revision" | "date" | "authors" | "image_refs"
         ),
         RecordKind::Gate => matches!(
             key,
             "visible"
+                | "image_refs"
                 | "characters"
                 | "title"
                 | "summary"
@@ -140,6 +149,8 @@ fn allowed_field(kind: RecordKind, key: &str) -> bool {
                 | "updated"
         ),
         RecordKind::Media => matches!(key, "filename" | "width" | "height"),
+        RecordKind::IconOriginal => key == "source",
+        RecordKind::Membership => key == "membership",
         RecordKind::Author => key == "profile",
         RecordKind::Other => false,
     }

@@ -6,10 +6,16 @@ pub(super) fn append(css: &mut String) {
 #view-status[data-im-reading]:not(:empty) { clip-path: inset(50%); }
 #view-status a { pointer-events: auto; text-decoration: underline; }
 /* Move the lens on activation; aria-current still describes the page on screen. */
-.primary-nav.reader-dock:has(> a[href="/"][aria-busy]) { --glass-selection: 0; }
-.primary-nav.reader-dock:has(> a[href="/articles/"][aria-busy]) { --glass-selection: 1; }
-.primary-nav.reader-dock:has(> a[href="/shorts/"][aria-busy]) { --glass-selection: 2; }
-.primary-nav.reader-dock a[aria-busy],
+.primary-nav.reader-dock:has(> a:nth-of-type(1)[aria-busy]) { --glass-selection: 0; }
+.primary-nav.reader-dock:has(> a:nth-of-type(2)[aria-busy]) { --glass-selection: 1; }
+.primary-nav.reader-dock:has(> a:nth-of-type(3)[aria-busy]) { --glass-selection: 2; }
+.primary-nav.reader-dock:has(:is(.dock-actions,.dock-more) a[aria-busy]) > .glass-track {
+  opacity: 0;
+}
+.primary-nav.reader-dock:has(a[aria-busy]) a[aria-current]:not([aria-busy],:focus-visible) {
+  color: var(--muted); background-color: transparent;
+}
+.reader-dock a[aria-busy],
 .reader-dock:has(.dock-actions a[aria-busy]) .dock-more {
   color: var(--accent); background-color: var(--selected);
   box-shadow: inset 0 0 0 1px var(--im-edge);
@@ -27,23 +33,36 @@ pub(super) fn append(css: &mut String) {
 }
 /* Keep the old geometry and scroll position until the response is valid.
    Hide the outgoing controls from both pointer and keyboard while covered. */
-#main[data-im-pending], #main [data-im-pending] {
-  position: relative; min-block-size: 8rem;
-}
-#main [data-im-pending] { min-block-size: 4rem; }
+#main[data-im-pending] { position: relative; min-block-size: min(25rem,58dvh); }
+#main [data-im-pending] { position: relative; min-block-size: 4rem; }
 [data-im-pending] > :not(.im-skeleton) { visibility: hidden; }
+/* Keep the inline mobile editor between its cards. Re-boxing the flattened
+   list would move the editor on every slow query. */
+@media (width < 48rem) {
+  #studio-short-list .studio-draft-list[data-im-pending] > .im-skeleton { display: none; }
+  #studio-short-list [data-im-pending] > .studio-short-card { position: relative; }
+  #studio-short-list [data-im-pending] > .studio-short-card::before {
+    content: ""; visibility: visible; pointer-events: none; position: absolute;
+    inset: 1rem auto auto 1rem; inline-size: 60%; block-size: .8rem; border-radius: 1rem;
+    background: var(--selected); box-shadow: 0 1.65rem var(--selected), 0 3.3rem var(--selected);
+  }
+}
 #main .im-skeleton {
   position: absolute; inset: 0; overflow: clip;
   pointer-events: none; list-style: none; padding-inline: inherit; padding-block-start: inherit;
 }
 #main .im-skeleton > div {
   position: sticky; inset-block-start: .75rem;
-  display: grid; gap: 1rem; padding-block: .5rem;
+  display: grid; align-items: start; gap: var(--column-gap); padding-block: .5rem;
 }
-#main .im-skeleton span {
-  display: grid; gap: .85rem; padding: clamp(1rem,2.5vw,1.65rem);
+#main .im-skeleton :is(.im-primary,.im-secondary) {
+  display: grid; gap: 1rem; padding: var(--inset);
   border: 1px solid var(--line); border-radius: var(--panel-radius);
   background: var(--surface);
+}
+#main .im-skeleton span {
+  display: grid; gap: .85rem; padding-block: .6rem;
+  border-block-start: 1px solid var(--line);
 }
 #main .im-skeleton span::before, #main .im-skeleton span::after {
   content: ""; block-size: .85rem; border-radius: 1rem;
@@ -58,15 +77,31 @@ pub(super) fn append(css: &mut String) {
 }
 #main .im-skeleton span:first-child::before,
 #main .im-skeleton span:first-child::after,
+#main .im-secondary span:last-child,
 #main [data-im-pending] > .im-skeleton span:first-child { display: none; }
-#main [data-im-pending] > .im-skeleton span {
-  padding: .65rem; background: none; border: none;
+#main [data-im-pending] > .im-skeleton .im-primary {
+  padding: .5rem; background: none; border: none;
 }
+/* Follow the incoming view, not the outgoing page. Narrow readers stack their
+   context; editor info and the calendar already have local mobile controls. */
 @media (min-width:64rem) {
-  #main > .im-skeleton > div { grid-template-columns: minmax(0,1fr) minmax(14rem,25%); }
-  #main > .im-skeleton span { grid-column: 1; }
-  #main > .im-skeleton span:last-child { grid-column: 2; grid-row: 2; }
+  #main:is([data-im-pending=reader],[data-im-pending=article]) > .im-skeleton > div {
+    grid-template-columns: minmax(0,1fr) var(--context);
+  }
 }
+@media (min-width:68rem) {
+  #main[data-im-pending=drafts] > .im-skeleton > div { grid-template-columns: minmax(0,1fr) 18rem; }
+}
+@media (min-width:62rem) {
+  #main[data-im-pending=editor] > .im-skeleton > div { grid-template-columns: minmax(0,1fr) minmax(17rem,24%); }
+}
+@media (min-width:48rem) {
+  #main[data-im-pending=shorts] > .im-skeleton > div { grid-template-columns: minmax(0,1.35fr) minmax(21rem,1fr); }
+}
+@media (width < 68rem) { #main[data-im-pending=drafts] .im-secondary { display: none; } }
+@media (width < 64rem) { #main[data-im-pending=article] .im-secondary { display: none; } }
+@media (width < 62rem) { #main[data-im-pending=editor] .im-secondary { display: none; } }
+@media (width < 48rem) { #main[data-im-pending=shorts] .im-secondary { display: none; } }
 /* Search dialog is independent of #main; keep its query and status visible. */
 #reader-search-results[aria-busy=true] {
   position: relative; min-block-size: 4rem;
@@ -79,14 +114,30 @@ pub(super) fn append(css: &mut String) {
 }
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
   @keyframes im-read-wait { from { opacity: .62; } to { opacity: 1; } }
-  @keyframes im-read-arrive { from { opacity: .65; } to { opacity: 1; } }
-  #main .im-skeleton span, #reader-search-results[aria-busy=true]:empty::before {
+  @keyframes im-read-arrive {
+    from { opacity: .72; translate: 0 6px; }
+    to { opacity: 1; translate: none; }
+  }
+  #studio-short-list [data-im-pending] > .studio-short-card::before,
+  #main .im-skeleton :is(.im-primary,.im-secondary), #reader-search-results[aria-busy=true]:empty::before {
     animation: im-read-wait 850ms ease-in-out infinite alternate;
   }
-  #main[data-im-enter] > :not(.im-skeleton) { animation: im-read-arrive 150ms ease-out; }
+  #main .im-skeleton .im-secondary { animation-delay: -350ms; }
+  /* Never animate #main or a wrapper around a fixed dock, dialog or calendar.
+     Primary content settles first; side information follows by one beat. */
+  #main[data-im-enter] :is(.home-writing,.home-heading,.reader-columns > section,.reader-columns > article,
+      .studio-manage-layout > .studio-list-panel,.studio-editor-document,.studio-edit-layout > .studio-editor,#studio-short-list),
+  #main[data-im-enter] > :is(.studio-settings,.studio-editor,.studio-preview-panel) {
+    animation: im-read-arrive 225ms var(--im-release);
+  }
+  #main[data-im-enter]:not([data-im-enter=primary]) :is(.reader-columns > aside,.reader-columns > .shorts-context,
+      .studio-list-context,#studio-article-context,#studio-short-composer) {
+    animation: im-read-arrive 260ms var(--im-release) 32ms backwards;
+  }
 }
 @media (forced-colors:active) {
-  #main .im-skeleton span { border-color: CanvasText; }
+  #main .im-skeleton :is(.im-primary,.im-secondary) { border-color: CanvasText; }
+  #studio-short-list [data-im-pending] > .studio-short-card::before,
   #main .im-skeleton span::before, #main .im-skeleton span::after,
   #main .im-skeleton span:first-child, #reader-search-results[aria-busy=true]::before {
     background: CanvasText; forced-color-adjust: none;

@@ -1,4 +1,8 @@
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use dioxus::prelude::*;
 use futures_util::TryStreamExt;
@@ -7,10 +11,10 @@ use worker::{
 };
 
 use super::super::{model::Kind, routes, ui::SavedTime};
-use super::repository::{Grant, IMAGE_PREFIX, invalid_object, matching};
+use super::repository::{Grant, IMAGE_PREFIX, absent, invalid_object, matching};
 use super::{
-    Studio, accepts_csrf, invalid_form, missing, problem, random_hex, read_form, redirect,
-    screen_at, unauthorized,
+    Studio, accepts_csrf, invalid_form, media_usage, missing, problem, random_hex, read_form,
+    redirect, screen_at, unauthorized,
 };
 use crate::markdown::{self, Markdown};
 use crate::{
@@ -69,6 +73,73 @@ pub(super) fn file_choice(id: &str, name: &str, accept: &str, label: &str, help:
     }
 }
 
+// Files may still back a draft, published snapshot or author avatar. Store
+// membership separately: no byte copy and no race with uploads or renames.
+// Keep a revision after restore so a stale form cannot trash the image again.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Membership {
+    trashed: bool,
+    revision: u64,
+}
+
+fn membership_key(key: &str) -> String {
+    format!("{key}.gallery.json")
+}
+
+fn membership(object: Option<&worker::Object>) -> Result<(String, Membership)> {
+    let Some(object) = object else {
+        return Ok((String::new(), Membership::default()));
+    };
+    let value = object
+        .custom_metadata()?
+        .remove("membership")
+        .ok_or_else(invalid_object)?;
+    Ok((
+        object.etag(),
+        serde_json::from_str(&value).map_err(|_| invalid_object())?,
+    ))
+}
+
+async fn read_membership(studio: &Studio, key: &str) -> Result<(String, Membership)> {
+    membership(studio.data.0.head(key).await?.as_ref())
+}
+
+async fn store_membership(
+    studio: &Studio,
+    key: &str,
+    etag: String,
+    mut state: Membership,
+    trashed: bool,
+) -> Result<Option<String>> {
+    state.trashed = trashed;
+    state.revision = state.revision.checked_add(1).ok_or_else(invalid_object)?;
+    let body = serde_json::to_string(&state).map_err(|_| invalid_object())?;
+    let condition = if etag.is_empty() {
+        absent()
+    } else {
+        matching(etag)
+    };
+    Ok(studio
+        .data
+        .0
+        .put(key, body.clone())
+        .custom_metadata(HashMap::from([("membership".into(), body)]))
+        .only_if(condition)
+        .execute()
+        .await?
+        .map(|object| object.etag()))
+}
+
+struct Picture {
+    at: i64,
+    path: String,
+    name: String,
+    details: String,
+    version: String,
+    trashed: bool,
+    usage: Option<media_usage::Usage>,
+}
+
 pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Response> {
     let param = |key: &str| {
         url.query_pairs()
@@ -82,6 +153,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     let avatar = pick == "avatar";
     let icon = pick == "icon";
     let picking = avatar || icon || pick == "editor";
+    let trash = !picking && param("trash").as_deref() == Some("1");
     if query.chars().count() > 100
         || query.chars().any(char::is_control)
         || cursor.as_ref().is_some_and(|value| {
@@ -92,6 +164,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     }
     let mut after = cursor.clone();
     let mut pictures = Vec::new();
+    let mut references = None;
     // Read metadata only. Bound sparse searches and preserve the exact R2
     // cursor for the next batch; never report a partial scan as a global miss.
     for _ in 0..8 {
@@ -106,7 +179,8 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             list = list.cursor(value);
         }
         let gallery = list.execute().await?;
-        for object in gallery.objects() {
+        let objects = gallery.objects();
+        for (i, object) in objects.iter().enumerate() {
             let key = object.key();
             let Some(file) = key.strip_prefix(IMAGE_PREFIX) else {
                 continue;
@@ -142,17 +216,48 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 }
                 details.push_str(&format!(" · {w}×{h}"));
             }
-            let at = object.uploaded().as_millis() as i64;
-            pictures.push((at, format!("{PAGE}/{file}"), name, details));
+            // R2 lists lexicographically; the optional marker sorts directly
+            // after its image. Only a split pair at a page boundary needs HEAD.
+            let marker = membership_key(&key);
+            let (version, state) = match objects.get(i + 1) {
+                Some(next) if next.key() == marker => membership(Some(next))?,
+                None if gallery.truncated() => read_membership(studio, &marker).await?,
+                _ => Default::default(),
+            };
+            // A newer link takes precedence over a bin marker, even if
+            // another tab saved it after the last membership check.
+            if references.is_none() && (!picking || state.trashed) {
+                references = Some(media_usage::read(studio).await);
+            }
+            let usage = references
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .map(|scan| scan.usage(file));
+            let in_bin = state.trashed && usage.as_ref().is_none_or(|u| u.is_empty());
+            if in_bin != trash {
+                continue;
+            }
+            pictures.push(Picture {
+                at: object.uploaded().as_millis() as i64,
+                path: format!("{PAGE}/{file}"),
+                name,
+                details,
+                version,
+                trashed: trash,
+                usage,
+            });
         }
         after = gallery.cursor().filter(|_| gallery.truncated());
         if after.is_none() || !pictures.is_empty() {
             break;
         }
     }
-    pictures.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    pictures.sort_unstable_by_key(|p| std::cmp::Reverse(p.at));
     let page_link = |after: Option<&str>| {
         let mut values = vec![("pick", pick.as_str()), ("q", query.as_str())];
+        if trash {
+            values.push(("trash", "1"));
+        }
         if let Some(after) = after {
             values.push(("cursor", after));
         }
@@ -166,9 +271,15 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     // The native single-file redirect may refer to an object outside
     // this R2 page. Resolve its name privately rather than putting it in the URL.
     let mut added = None;
-    if let Some(file) = param("added")
+    if !picking
+        && !trash
+        && let Some(file) = param("added")
         && let Some(image) = MediaRef::parse(&file)
         && let Some(object) = studio.data.media(image, true).await?
+        && !read_membership(studio, &membership_key(&object.key()))
+            .await?
+            .1
+            .trashed
     {
         let path = format!("{PAGE}/{file}");
         let metadata = object.custom_metadata()?;
@@ -184,11 +295,16 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     } else {
         RULES
     };
+    let notice = match param("moved").as_deref() {
+        Some("trash") => "已移入回收站，可恢复。",
+        Some("restore") => "已恢复到图库。",
+        _ => "",
+    };
     let content = rsx! {
         div { id: "studio-media-library",
             if icon {
                 p { class: "studio-muted", "原图最多 50 KiB，选择后请保存图标草稿。" }
-            } else {
+            } else if !trash {
                 form { id: "studio-media-upload", method: "post", action: PAGE, enctype: "multipart/form-data",
                     input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                     input { r#type: "hidden", name: "pick", value: "{pick}" }
@@ -215,20 +331,28 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             }
             form { id: "studio-media-search", class: "studio-media-row", role: "search", method: "get", action: PAGE,
                 input { r#type: "hidden", name: "pick", value: "{pick}" }
+                if trash { input { r#type: "hidden", name: "trash", value: "1" } }
                 input { name: "q", r#type: "search", value: "{query}", maxlength: "100",
                     aria_label: "搜索图片", placeholder: "按名称、格式或图片 ID 搜索" }
                 button { class: "studio-button", r#type: "submit", "搜索" }
             }
+            if !picking {
+                p { id: "studio-gallery-status", role: "status", tabindex: "-1", "{notice}" }
+            }
+            if matches!(references, Some(Err(_))) {
+                p { class: "studio-muted", role: "status", "未能核实全部引用，已暂停删除。请稍后重试。" }
+            }
             if pictures.is_empty() {
                 p { id: "studio-media-empty", class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
+                    else if trash && query.is_empty() && cursor.is_none() { "回收站为空。" }
                     else if avatar { "没有匹配的 PNG 头像。" }
                     else if icon { "没有匹配的图标，请返回设置直接选择本地图片。" }
                     else { "没有匹配的图片。" }
                 }
             }
             ul { class: "studio-media-grid", role: "list",
-                for (at, path, name, details) in &pictures {
-                    {media_card(*at, path, name, details, &pick, &grant.csrf)}
+                for picture in &pictures {
+                    {media_card(picture, &pick, &grant.csrf)}
                 }
             }
             nav { class: "studio-actions", aria_label: "图库分页",
@@ -241,14 +365,26 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
         return Response::from_html(dioxus_ssr::render_element(content));
     }
     screen_at(
+        studio,
         200,
         grant,
         None,
         "私有图片",
         rsx! {
-            header { class: "studio-page-heading", h1 { "私有图片" } }
+            header { class: "studio-page-heading",
+                if trash {
+                    h1 { "图片回收站" }
+                    a { class: "studio-button", href: PAGE, "返回图库" }
+                } else {
+                    h1 { "私有图片" }
+                    a { class: "studio-button", href: "{PAGE}?trash=1", "回收站" }
+                }
+            }
             section { class: "panel glass-surface studio-editor glass-reading", aria_label: "私有图片库",
-                p { class: "studio-muted", "在文章或短记里点「插入图片」即可复用。仅随稿件公开实际引用的图片，重命名不改变引用。" }
+                p { class: "studio-muted",
+                    if trash { "原图仍占用存储空间，现有引用不变。恢复后可再次从图库选用。" }
+                    else { "仅未引用的图片可移入回收站。" }
+                }
                 if param("renamed").is_some() { p { role: "status", "图片名称已保存。" } }
                 {content}
             }
@@ -257,8 +393,24 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     )
 }
 
-fn media_card(at: i64, path: &str, name: &str, details: &str, pick: &str, csrf: &str) -> Element {
+fn media_card(picture: &Picture, pick: &str, csrf: &str) -> Element {
+    let Picture {
+        at,
+        path,
+        name,
+        details,
+        version,
+        trashed,
+        usage,
+    } = picture;
+    let locked = !*trashed && usage.as_ref().is_none_or(|rows| !rows.is_empty());
+    let at = *at;
     let reference = media_markdown(path, name);
+    let (change, label) = if *trashed {
+        ("restore", "恢复")
+    } else {
+        ("trash", "删除")
+    };
     let action = match pick {
         "avatar" => Some("用作头像"),
         "icon" => Some("用作图标"),
@@ -278,17 +430,42 @@ fn media_card(at: i64, path: &str, name: &str, details: &str, pick: &str, csrf: 
                     "{label}"
                 }
             } else {
-                input { r#type: "text", readonly: true, value: "{reference}", aria_label: "{name} 的 Markdown 引用" }
-                div { class: "studio-media-tools",
-                    button { class: "studio-button", r#type: "button", "data-copy-media": "true", "复制引用" }
-                    details {
-                        summary { class: "studio-button", "重命名" }
-                        form { action: PAGE, method: "post",
-                            input { r#type: "hidden", name: "csrf", value: "{csrf}" }
-                            input { r#type: "hidden", name: "path", value: "{path}" }
-                            input { name: "filename", value: "{name}", maxlength: "100", required: true, aria_label: "图片新名称" }
-                            button { class: "studio-button", r#type: "submit", "保存" }
+                if let Some(rows) = usage {
+                    if rows.is_empty() {
+                        small { class: "studio-muted", "data-usage": "free", "未引用" }
+                    } else {
+                        details { class: "studio-media-usage",
+                            summary { "使用中 · {rows.values().sum::<usize>()} 处" }
+                            for (kind, count) in rows {
+                                div { "{kind} × {count}" }
+                            }
                         }
+                    }
+                } else {
+                    small { class: "studio-muted", "引用待核实" }
+                }
+                if !*trashed {
+                    input { r#type: "text", readonly: true, value: "{reference}", aria_label: "{name} 的 Markdown 引用" }
+                }
+                div { class: "studio-media-tools",
+                    if !*trashed {
+                        button { class: "studio-button", r#type: "button", "data-copy-media": "true", title: "复制引用", "复制" }
+                        details {
+                            summary { class: "studio-button", "改名" }
+                            form { action: PAGE, method: "post",
+                                input { r#type: "hidden", name: "csrf", value: "{csrf}" }
+                                input { r#type: "hidden", name: "path", value: "{path}" }
+                                input { name: "filename", value: "{name}", maxlength: "100", required: true, aria_label: "图片新名称" }
+                                button { class: "studio-button", r#type: "submit", "保存" }
+                            }
+                        }
+                    }
+                    form { class: "studio-media-trash", action: PAGE, method: "post",
+                        input { r#type: "hidden", name: "csrf", value: "{csrf}" }
+                        input { r#type: "hidden", name: "path", value: "{path}" }
+                        input { r#type: "hidden", name: "action", value: "{change}" }
+                        input { r#type: "hidden", name: "version", value: "{version}" }
+                        button { class: "studio-button", "data-media-move": "{change}", disabled: locked, r#type: "submit", "{label}" }
                     }
                 }
             }
@@ -297,19 +474,22 @@ fn media_card(at: i64, path: &str, name: &str, details: &str, pick: &str, csrf: 
 }
 
 #[derive(serde::Deserialize)]
-struct Rename {
+#[serde(deny_unknown_fields)]
+struct MediaEdit {
     csrf: String,
     path: String,
-    filename: String,
+    filename: Option<String>,
+    action: Option<String>,
+    version: Option<String>,
 }
 
-async fn rename(
+async fn edit(
     request: &mut Request,
     studio: &Studio,
     grant: &Grant,
     token_hash: &str,
 ) -> Result<Response> {
-    let form: Rename = match read_form(request, 4096).await {
+    let form: MediaEdit = match read_form(request, 4096).await {
         Ok(form) => form,
         Err(rejection) => return rejection.response(),
     };
@@ -319,8 +499,71 @@ async fn rename(
     let Some(image) = private_media(&form.path) else {
         return missing();
     };
-    let name = filename(&form.filename);
-    if name.is_empty() || name != form.filename.trim() {
+    if let (Some(action @ ("trash" | "restore")), Some(version), None) = (
+        form.action.as_deref(),
+        form.version.as_deref(),
+        &form.filename,
+    ) {
+        let Some(object) = studio.data.media(image, true).await? else {
+            return missing();
+        };
+        let marker = membership_key(&object.key());
+        let (etag, state) = read_membership(studio, &marker).await?;
+        let conflict = || problem(409, "图片状态已变化，请刷新图库。");
+        let trashed = action == "trash";
+        if version != etag || trashed == state.trashed {
+            return conflict();
+        }
+        let scan = if trashed {
+            match media_usage::read(studio).await {
+                Ok(scan) if scan.used(&image.filename()) => {
+                    return problem(422, "图片仍在使用，不能删除。请先移除引用。");
+                }
+                Ok(scan) => Some(scan),
+                Err(_) => return problem(503, "未能核实全部引用，已暂停删除。请稍后重试。"),
+            }
+        } else {
+            None
+        };
+        if studio.data.session(token_hash).await?.is_none() {
+            return unauthorized(false);
+        }
+        let revision = state.revision.checked_add(1).ok_or_else(invalid_object)?;
+        let Some(written) = store_membership(studio, &marker, etag, state, trashed).await? else {
+            return conflict();
+        };
+        // R2 cannot atomically commit changes to multiple records. Check the
+        // version set again and undo only our own marker if any pointer moved.
+        if let Some(before) = scan
+            && !before.unchanged(studio).await
+        {
+            store_membership(
+                studio,
+                &marker,
+                written,
+                Membership {
+                    trashed: true,
+                    revision,
+                },
+                false,
+            )
+            .await?;
+            return conflict();
+        }
+        if studio.swap {
+            return Response::ok(format!("{action} {}", form.path));
+        }
+        return redirect(if trashed {
+            "/studio/media?moved=trash"
+        } else {
+            "/studio/media?trash=1&moved=restore"
+        });
+    }
+    let (Some(raw), None, None) = (form.filename, form.action, form.version) else {
+        return invalid_form();
+    };
+    let name = filename(&raw);
+    if name.is_empty() || name != raw.trim() {
         return problem(400, "请使用不含斜线和控制字符的图片名称，最多 100 字。");
     }
     let Some(object) = studio.data.media(image, false).await? else {
@@ -363,7 +606,7 @@ pub(super) async fn upload(
 ) -> Result<Response> {
     let tag = request.headers().get("content-type")?.unwrap_or_default();
     if tag.starts_with("application/x-www-form-urlencoded") {
-        return rename(request, studio, grant, token_hash).await;
+        return edit(request, studio, grant, token_hash).await;
     }
     if tag.len() >= 512 || tag.split(';').next() != Some("multipart/form-data") {
         return problem(415, "请通过 Studio 的图片上传表单提交。");
@@ -455,10 +698,15 @@ pub(super) async fn upload(
             size.1
         );
         return Response::from_html(dioxus_ssr::render_element(media_card(
-            super::now_millis() as i64,
-            &path,
-            &name,
-            &details,
+            &Picture {
+                at: super::now_millis() as i64,
+                path,
+                name,
+                details,
+                version: String::new(),
+                trashed: false,
+                usage: Some(Default::default()),
+            },
             &pick,
             &grant.csrf,
         )));

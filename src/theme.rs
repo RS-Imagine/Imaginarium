@@ -129,6 +129,7 @@ pub fn stylesheet() -> String {
     reading_link_surfaces(&mut css);
     reader_feedback(&mut css);
     page_styles(&mut css);
+    author_styles(&mut css);
     article_index_styles(&mut css);
     markdown_styles(&mut css);
     article_styles(&mut css);
@@ -1325,13 +1326,48 @@ fn page_styles(css: &mut String) {
     css.push_str("}\n");
 }
 
+fn author_styles(css: &mut String) {
+    css.push_str(
+        r#"
+.article-filters, .short-filters, .published-authors {
+  gap: 4px 6px; max-inline-size: 100%; margin-block: 5px;
+}
+.published-author-avatar {
+  inline-size: 20px; block-size: 20px; border-radius: 50%; object-fit: cover; flex: none;
+}
+/* Draw the pill inside its link, leaving the full touch target clickable. */
+a.author-chip {
+  --chip-inset: 0px;
+  position: relative; isolation: isolate; gap: 4px; justify-content: center;
+  min-inline-size: 28px; max-inline-size: 100%; min-block-size: 28px;
+  padding: calc(4px + var(--chip-inset)) 7px; border: 0; border-radius: 14px; text-decoration: none;
+}
+a.author-chip::before {
+  content: ""; position: absolute; inset: var(--chip-inset) 0; z-index: -1;
+  border: 1px solid var(--line); border-radius: inherit;
+}
+.published-authors .author-chip { padding-inline-start: 4px; }
+.note-header .author-chip {
+  font-size: .8125rem; font-weight: 600; color: var(--ink);
+}
+.note-header .author-chip::before { border-color: transparent; }
+@media (hover: hover) and (pointer: fine) {
+  a.author-chip:hover::before { background: var(--wash); }
+}
+a.author-chip:is([aria-current], :focus-visible, :active, [data-press])::before {
+  background: var(--selected); border-color: var(--accent);
+}
+@media (any-pointer: coarse), (width < 64rem) {
+  a.author-chip { --chip-inset: 8px; min-inline-size: 44px; min-block-size: 44px; }
+  .article-filters, .short-filters, .published-authors { margin-block: 0; row-gap: 0; }
+}
+"#,
+    );
+}
+
 fn article_index_styles(css: &mut String) {
     css.push_str(
         r#"
-.article-filters { padding-block: 8px; gap: 6px; }
-.article-filters .author-chip, .article-catalog .author-chip { gap: 6px; text-decoration: none; }
-.article-filters [aria-current] { background: var(--selected); color: var(--accent); }
-.article-catalog .article-list .published-authors { padding-bottom: 10px; gap: 4px 8px; }
 .article-catalog .article-link h2 { font-size: clamp(1.12rem, 2vw, 1.4rem); }
 .article-tools button { border: none; cursor: pointer; font: inherit; color: var(--accent); }
 .article-tools button[hidden], .article-info #article-progress[hidden] { display: none; }
@@ -1519,6 +1555,11 @@ fn article_styles(css: &mut String) {
             ("margin-block-start", "clamp(.875rem, 1.6vw, 1.4375rem)"),
             ("row-gap", "8px"),
         ],
+    );
+    rule(
+        css,
+        ".article-headline .published-authors + .byline",
+        &[("margin-block-start", "4px")],
     );
     rule(
         css,
@@ -1893,19 +1934,10 @@ fn note_styles(css: &mut String) {
         r#"
 .timeline-intro { margin-top: 10px; color: var(--muted); font-size: .8125rem; }
 .empty-notes { padding: 14px; border-radius: 12px; background: var(--wash); color: var(--muted); }
-.short-filters { padding-block: 8px; gap: 6px; }
-.short-filters .author-chip { text-decoration: none; min-block-size: 32px; }
 .note-card { padding-block: 16px 20px; scroll-margin-top: 20px; }
 .note-group + .note-group, .note-card + .note-card { border-top: 1px solid var(--line); }
 .note-group { scroll-margin-block-start: 22px; }
 .note-header { justify-content: space-between; gap: 0 10px; margin-bottom: 8px; }
-.note-header .author-chip {
-  gap: 8px; border: 0; padding: 0; text-decoration: none;
-  font-size: .875rem; font-weight: 600; color: var(--ink);
-}
-.note-header .author-chip:hover { color: var(--accent); text-decoration: underline; }
-.note-header .published-author-avatar { width: 28px; height: 28px; border-radius: 50%; flex: none; }
-.note-header .published-authors, .note-header .author-chip { min-width: 0; max-width: 100%; }
 .note-title { margin-top: 2px; font-family: var(--reading-override, var(--display-face)); font-size: 1.125rem; }
 .note-card .prose { font-size: 1rem; }
 .note-body {
@@ -1996,7 +2028,6 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
   .narrow-calendar .ui-icon { width: 20px; height: 20px; }
   .calendar-fallback { display: inline-flex; }
   .calendar-panel { order: -1; }
-  .short-filters .author-chip { min-block-size: 44px; }
   @supports selector(:popover-open) {
     .calendar-fallback, .calendar-panel:not(:popover-open) { display: none; }
     .calendar-trigger { display: inline-flex; }

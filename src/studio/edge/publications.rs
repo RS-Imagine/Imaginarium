@@ -258,6 +258,7 @@ impl Repository {
                 let excerpt = short_excerpt(&snapshot.fields.markdown);
                 metadata.insert("summary".to_owned(), excerpt);
             }
+            super::media_usage::index(&mut metadata, &snapshot.images);
             self.0
                 .put(&body_key, snapshot.encode()?)
                 .only_if(absent())

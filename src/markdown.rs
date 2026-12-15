@@ -110,6 +110,13 @@ pub(crate) fn render_public_media(
     )
 }
 
+pub(crate) fn parser(source: &str) -> Parser<'_> {
+    Parser::new_ext(
+        source,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_HEADING_ATTRIBUTES,
+    )
+}
+
 fn render_markdown(
     source: &str,
     heading_prefix: &str,
@@ -119,9 +126,7 @@ fn render_markdown(
     mut image_url: Option<&mut dyn FnMut(&str) -> Option<String>>,
 ) -> Result<Markdown, &'static str> {
     check_source(source)?;
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_HEADING_ATTRIBUTES;
-    let mut input = Parser::new_ext(source, options);
+    let mut input = parser(source);
     let mut output = Vec::new();
     let mut headings = Vec::new();
     // Remember the next free suffix per base rather than rescanning all

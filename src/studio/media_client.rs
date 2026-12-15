@@ -28,6 +28,103 @@ impl Shell {
         Some(url)
     }
 
+    // A successful move only removes one card. Replacing the gallery here
+    // would discard pending files, scroll position and other in-progress edits.
+    pub(super) fn move_media(self: &Rc<Self>, form: &HtmlFormElement) -> Result<()> {
+        if self.posting.get() {
+            return Ok(());
+        }
+        let data = UrlSearchParams::new_with_str_sequence_sequence(
+            &FormData::new_with_form(form)?.into(),
+        )?;
+        let path = data.get("path").ok_or("path")?;
+        private_media(&path).ok_or("media")?;
+        let action = data.get("action").ok_or("action")?;
+        let url = self.target(PAGE).ok_or("url")?;
+        let card = form.closest(".studio-media-card")?.ok_or("card")?;
+        let status = self
+            .doc
+            .get_element_by_id("studio-gallery-status")
+            .ok_or("status")?;
+        card.set_attribute("aria-busy", "true")?;
+        self.invalidate();
+        self.error("");
+        self.posting.set(true);
+        status.set_text_content(Some(if action == "trash" {
+            "正在移入回收站…"
+        } else {
+            "正在恢复…"
+        }));
+        let shell = self.clone();
+        spawn_local(async move {
+            let response = shell.receive(url, Some(data.into()), true, true).await;
+            shell.posting.set(false);
+            let _ = card.remove_attribute("aria-busy");
+            if !card.is_connected() {
+                return;
+            }
+            let message = match response {
+                Ok((href, receipt, 200, _))
+                    if shell.target(&href).is_some_and(|u| u.pathname() == PAGE)
+                        && receipt == format!("{action} {path}") =>
+                {
+                    if let Ok(Some(link)) = shell.doc.query_selector(".studio-media-reference a")
+                        && link.get_attribute("href").as_deref() == Some(&path)
+                        && let Some(reference) = link.parent_element()
+                    {
+                        reference.remove();
+                    }
+                    let next = card
+                        .next_element_sibling()
+                        .or_else(|| card.previous_element_sibling());
+                    let move_focus = shell
+                        .doc
+                        .active_element()
+                        .is_some_and(|e| card.contains(Some(&e)));
+                    card.remove();
+                    if move_focus {
+                        let focus = next
+                            .and_then(|s| s.first_element_child())
+                            .unwrap_or_else(|| status.clone());
+                        if let Some(control) = focus.dyn_ref::<HtmlElement>() {
+                            let _ = control.focus();
+                        }
+                    }
+                    if action == "trash" {
+                        "已移入回收站，可恢复。"
+                    } else {
+                        "已恢复到图库。"
+                    }
+                }
+                Ok((_, _, 401 | 403, _)) => "登录或表单已失效，请重新登录。",
+                Ok((_, _, 404 | 409, _)) => "图片状态已变化，请刷新图库。",
+                Ok((_, _, code @ (422 | 503), _)) if action == "trash" => {
+                    // The card can predate a save in a second tab. Avoid
+                    // leaving a stale “unused” badge after a rejected move.
+                    if let Ok(Some(button)) = card.query_selector("[data-media-move]") {
+                        let _ = button.set_attribute("disabled", "");
+                    }
+                    if let Ok(Some(label)) = card.query_selector("[data-usage=free]") {
+                        let _ = label.remove_attribute("data-usage");
+                        label.set_text_content(Some(if code == 422 {
+                            "使用中"
+                        } else {
+                            "引用待核实"
+                        }));
+                    }
+                    if code == 422 {
+                        "图片仍在使用，不能删除。请刷新图库查看引用。"
+                    } else {
+                        "未能核实全部引用，已暂停删除。请稍后重试。"
+                    }
+                }
+                _ => "未能确认结果，请刷新图库后核对。",
+            };
+            status.set_text_content(Some(message));
+        });
+        Ok(())
+    }
+
     pub(super) fn media_click(self: &Rc<Self>, element: &Element) -> bool {
         if let Ok(Some(button)) = element.closest("[data-copy-media]") {
             if let Some(input) = button

@@ -101,6 +101,7 @@ pub(super) async fn manage(
     let legacy_endpoint = format!("{}/{id}/legacy-link", kind.list_url());
     let canonical = detail_path(kind, state.slug.as_deref().unwrap_or(id));
     screen(
+        studio,
         notice.map_or(200, |(code, _)| code),
         grant,
         kind,
@@ -296,7 +297,7 @@ pub(super) async fn change(
     {
         Transition::Committed if studio.swap && matches!(form.action, Action::Publish) => {
             let response = if kind == Kind::Short && form.quick == Some(true) {
-                super::list(studio, grant, context.clone(), &request.url()?).await?
+                super::list(studio, grant, context.clone(), &request.url()?, true).await?
             } else {
                 manage(studio, grant, context, id, None).await?
             };
@@ -330,23 +331,23 @@ pub(super) async fn change(
 }
 
 pub(super) async fn read(studio: &Studio, url: &Url, request: &Request) -> Result<Response> {
-    // Only the five direct tabs negotiate a lighter response. Navigation,
-    // publication checks, and data reads are identical for both variants.
-    let tab = url.query().is_none()
-        && matches!(
-            url.path(),
-            "/" | "/articles/" | "/shorts/" | "/about/" | "/archive/"
-        );
+    // Same-document requests need fresh content and metadata, never a second dock.
     let view = ReaderView {
         list_marker: crate::ui::list_marker_for(url.path(), url.query()),
-        swap: tab && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
+        swap: request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
     };
     let mut response = match read_page(studio, url, request, view).await {
         Ok(response) => response,
         Err(_) => reading_problem(503, "暂时无法读取发布内容，请稍后重试。")?,
     };
-    if tab {
-        response.headers_mut().set("vary", "X-Imaginarium-View")?;
+    if response
+        .headers()
+        .get("content-type")?
+        .is_some_and(|v| v.starts_with("text/html"))
+    {
+        response
+            .headers_mut()
+            .append("vary", "X-Imaginarium-View")?;
     }
     Ok(response)
 }
@@ -381,22 +382,23 @@ async fn read_page(
         }
         Reader::Search => {
             let pane = request.headers().get("x-imaginarium-search")?.as_deref() == Some("pane");
-            search(studio, url, pane).await
+            search(studio, url, pane, view).await
         }
         Reader::Archive => archive(studio, view).await,
         Reader::Home => {
             // Find the featured entries by original date, not draft insertion order.
-            let (site, (articles, _), (shorts, _)) = try_join!(
-                site::published(studio),
-                catalog(studio, Kind::Article),
-                catalog(studio, Kind::Short)
-            )?;
-            let notes = load_shorts(studio, &shorts, None, &site).await?;
+            let ((articles, _), (site, notes, short_count)) =
+                try_join!(catalog(studio, Kind::Article), async {
+                    let (site, (shorts, _)) =
+                        try_join!(site::published(studio), catalog(studio, Kind::Short))?;
+                    let notes = load_shorts(studio, &shorts, None, &site).await?;
+                    Ok::<_, worker::Error>((site, notes, shorts.len()))
+                })?;
             let page = home(
                 &articles,
                 &notes,
                 (articles.len() > ARTICLE_PAGE_SIZE).then(|| numbered_path(Kind::Article, 2)),
-                (shorts.len() > SHORT_PAGE_SIZE).then(|| numbered_path(Kind::Short, 2)),
+                (short_count > SHORT_PAGE_SIZE).then(|| numbered_path(Kind::Short, 2)),
                 &site,
             );
             reader_document(view, "首页", ROOT, page, &site)
@@ -426,11 +428,11 @@ async fn read_page(
             )
         }
         Reader::Theme => redirect("/theme.css"),
-        Reader::List(kind) if has_cursor(url) => read_list(studio, url, kind, None).await,
+        Reader::List(kind) if has_cursor(url) => read_list(studio, url, view, kind, None).await,
         Reader::List(kind) => read_numbered(studio, view, kind, 1, None).await,
         Reader::Numbered(kind, page) => read_numbered(studio, view, kind, page, None).await,
         Reader::Calendar(selection) if has_cursor(url) => {
-            read_list(studio, url, Kind::Short, Some(selection)).await
+            read_list(studio, url, view, Kind::Short, Some(selection)).await
         }
         Reader::Calendar(selection) => {
             let page = url
@@ -442,13 +444,21 @@ async fn read_page(
             };
             read_numbered(studio, view, Kind::Short, page, Some(selection)).await
         }
-        Reader::Detail(kind, key) => read_detail(studio, kind, key).await,
+        Reader::Detail(kind, key) => read_detail(studio, view, kind, key).await,
         Reader::Author(kind, id, page) => {
-            author_page(studio, kind, id, page, &site::published(studio).await?).await
+            author_page(
+                studio,
+                view,
+                kind,
+                id,
+                page,
+                &site::published(studio).await?,
+            )
+            .await
         }
         Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id).await,
         Reader::LegacyPost(key) => legacy_redirect(studio, Kind::Article, key).await,
-        Reader::LegacyShort(key) => read_detail(studio, Kind::Short, key).await,
+        Reader::LegacyShort(key) => read_detail(studio, view, Kind::Short, key).await,
         Reader::Missing | Reader::PublishedImage(..) => reading_problem(404, "此内容当前不可见。"),
     }
 }
@@ -575,7 +585,7 @@ fn search_link(keyword: &str, start: usize) -> String {
     format!("/search/?{}", query.query().unwrap_or_default())
 }
 
-async fn search(studio: &Studio, url: &Url, pane: bool) -> Result<Response> {
+async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Result<Response> {
     use super::super::search_text::{Query, SearchText};
     let parsed = feed::query(url.query().unwrap_or_default());
     let keyword = parsed.as_ref().map_or("", |r| r.keyword.as_str());
@@ -708,7 +718,7 @@ async fn search(studio: &Studio, url: &Url, pane: bool) -> Result<Response> {
                 crate::ui::SiteContext { about_link: true }
             }
         };
-        reading("搜索", "/search/", page, &site)?
+        reader_document(view, "搜索", "/search/", page, &site)?
     } else {
         Response::from_html(dioxus_ssr::render_element(result_view))?
     };
@@ -742,11 +752,6 @@ fn home(
                 h1 { if site.headline.is_empty() { "{site.title}" } else { "{site.headline}" } }
             }
             div { class: "reader-columns home-columns",
-                aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
-                    h2 { "{ABOUT_TITLE}" }
-                    p { class: "page-summary", "{site.description}" }
-                    AboutEntry { shortcuts: true }
-                }
                 div { class: "reader-stack home-writing",
                     section { class: "panel glass-surface feature-panel glass-lifted glass-glint-track", aria_labelledby: "writing-title",
                         div { class: "panel-heading",
@@ -771,6 +776,11 @@ fn home(
                             {article_cards(&articles[1..articles.len().min(5)],false,site)}
                         }
                     }
+                }
+                aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
+                    h2 { "{ABOUT_TITLE}" }
+                    p { class: "page-summary", "{site.description}" }
+                    AboutEntry { shortcuts: true }
                 }
                 aside { class: "reader-context reader-stack home-context",
                     section { class: "panel glass-surface home-short glass-sheen",
@@ -837,6 +847,7 @@ fn pager(location: &str, first: bool, next: Option<&str>) -> Element {
 
 async fn author_page(
     studio: &Studio,
+    view: ReaderView,
     kind: Kind,
     id: &str,
     number: usize,
@@ -890,16 +901,7 @@ async fn author_page(
         return reading_problem(503, "公开内容超出当前作者筛选范围，需先建立完整作者索引。");
     }
     if kind == Kind::Article {
-        return article_index(
-            studio,
-            ReaderView::default(),
-            matches,
-            number,
-            false,
-            Some(id),
-            site,
-        )
-        .await;
+        return article_index(studio, view, matches, number, false, Some(id), site).await;
     }
     let Some(name) = name else {
         return reading_problem(404, "此作者没有公开内容。");
@@ -913,7 +915,7 @@ async fn author_page(
     });
     shorts_page(
         studio,
-        ReaderView::default(),
+        view,
         matches,
         ShortScope {
             page: number,
@@ -1119,6 +1121,7 @@ async fn article_index(
 async fn read_list(
     studio: &Studio,
     url: &Url,
+    view: ReaderView,
     kind: Kind,
     calendar: Option<Calendar>,
 ) -> Result<Response> {
@@ -1144,8 +1147,6 @@ async fn read_list(
             studio.data.published_list(kind, cursor.clone()).await
         }
     })?;
-    // The canonical route alone also represents aliases and paginated results.
-    let view = ReaderView::default();
     if kind == Kind::Short {
         return shorts_page(
             studio,
@@ -1458,7 +1459,7 @@ fn article_byline(dates: PublishedDates, count: Option<usize>) -> Element {
     }
 }
 
-async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> {
+async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) -> Result<Response> {
     let (site, published) = try_join!(site::published(studio), studio.data.published(kind, id))?;
     let Some((canonical, snapshot)) = published else {
         return reading_problem(404, "此内容当前不可见。");
@@ -1471,7 +1472,8 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
         // Previously shared slugs and aliases remain readable, without
         // minting a new permalink or requiring the shell to follow redirects.
         let note = published_note(studio, canonical, snapshot)?;
-        return reading(
+        return reader_document(
+            view,
             "短记",
             crate::notes::SHORTS_URL,
             rsx! {
@@ -1508,16 +1510,8 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
         url: format!("{}{path}", studio.origin),
         summary: snapshot.fields.summary.clone(),
     };
-    let detail = |page| {
-        Response::from_html(ui::reading(
-            title,
-            &path,
-            page,
-            Some(preview),
-            ReaderView::default(),
-            &site,
-        ))
-    };
+    let detail =
+        |page| Response::from_html(ui::reading(title, &path, page, Some(preview), view, &site));
     let count = snapshot.characters();
     let article = crate::ui::article_reading(
         title,
@@ -1544,10 +1538,6 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
     detail(layout)
 }
 
-fn reading(title: &str, route: &str, page: Element, site: &SiteSettings) -> Result<Response> {
-    reader_document(ReaderView::default(), title, route, page, site)
-}
-
 fn reader_document(
     view: ReaderView,
     title: &str,
@@ -1564,7 +1554,8 @@ fn reading_problem(code: u16, message: &str) -> Result<Response> {
         400 => "分页地址无效",
         _ => "暂时无法读取",
     };
-    Ok(reading(
+    Ok(reader_document(
+        ReaderView::default(),
         title,
         "",
         rsx! {

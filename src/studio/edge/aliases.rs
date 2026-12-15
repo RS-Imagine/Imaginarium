@@ -125,6 +125,7 @@ pub(super) async fn save(
         Kind::Short => format!("/shorts/{alias}/"),
     };
     screen(
+        studio,
         200,
         grant,
         kind,
