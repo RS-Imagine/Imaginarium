@@ -53,12 +53,14 @@ pub(crate) fn Document(
     title: Option<String>,
     site: SiteSettings,
     #[props(default)] reader_shell: bool,
+    #[props(default)] preload_wasm: bool,
     #[props(default)] swap: bool,
     #[props(default)] rss: bool,
     #[props(default)] list_marker: bool,
     canonical: Option<String>,
     children: Element,
 ) -> Element {
+    const ASSETS: &str = env!("READER_ASSET_BASE");
     let document_title = match title.as_deref() {
         Some(title) => format!("{title} · {}", site.title),
         None => site.title.clone(),
@@ -94,10 +96,10 @@ pub(crate) fn Document(
                     }
                 }
                 if !swap {
-                    link { rel: "stylesheet", href: "/theme.css" }
+                    link { rel: "stylesheet", href: "{ASSETS}/theme.css" }
                     if reader_shell || list_marker {
                         link {
-                            id: "reader-list-style", rel: "stylesheet", href: crate::theme::LIST_MARKER_PATH,
+                            id: "reader-list-style", rel: "stylesheet", href: format!("{ASSETS}{}", crate::theme::LIST_MARKER_PATH),
                             media: if list_marker { "all" } else { "not all" }
                         }
                     }
@@ -112,8 +114,15 @@ pub(crate) fn Document(
                 }
                 if rss && !swap { link { rel: "alternate", r#type: "application/rss+xml", title: "{site.title}", href: "/feed.xml" } }
                 if reader_shell && !swap {
-                    link { rel: "modulepreload", href: "/reader/shell/shell.js" }
-                    script { r#type: "module", src: "/reader/shell/start.js" }
+                    link { rel: "modulepreload", href: "{ASSETS}/reader/shell/shell.js" }
+                    if preload_wasm {
+                        link {
+                            rel: "preload", href: "{ASSETS}/reader/shell/shell_bg.wasm",
+                            "as": "fetch", r#type: "application/wasm", crossorigin: "anonymous",
+                            media: "(scripting: enabled)",
+                        }
+                    }
+                    script { r#type: "module", src: "{ASSETS}/reader/shell/start.js" }
                 }
             }
             body { class: "glass-app reader-site", "data-reading-font": site.reading_font.key(),

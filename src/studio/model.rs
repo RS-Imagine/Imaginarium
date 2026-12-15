@@ -43,23 +43,30 @@ impl Kind {
     }
 
     pub(super) fn list_url(self) -> String {
+        match self {
+            Self::Article => crate::content::STUDIO_URL.to_owned(),
+            Self::Short => self.draft_base(),
+        }
+    }
+
+    pub(super) fn draft_base(self) -> String {
         format!("/studio/{}", self.segment())
     }
 
     pub(super) fn new_url(self) -> String {
-        format!("{}/new", self.list_url())
+        format!("{}/new", self.draft_base())
     }
 
     pub(super) fn edit_url(self, id: &str) -> String {
-        format!("{}/{id}/edit", self.list_url())
+        format!("{}/{id}/edit", self.draft_base())
     }
 
     pub(super) fn preview_url(self, id: &str) -> String {
-        format!("{}/{id}/preview", self.list_url())
+        format!("{}/{id}/preview", self.draft_base())
     }
 
     pub(super) fn publication_url(self, id: &str) -> String {
-        format!("{}/{id}/publication", self.list_url())
+        format!("{}/{id}/publication", self.draft_base())
     }
 }
 

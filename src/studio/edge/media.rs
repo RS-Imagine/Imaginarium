@@ -175,11 +175,18 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             .prefix(IMAGE_PREFIX.to_owned())
             .limit(12)
             .include(vec![Include::CustomMetadata]);
+        let continued = after.is_some();
         if let Some(value) = after.take() {
             list = list.cursor(value);
         }
         let gallery = list.execute().await?;
+        // A marker can precede its image in R2 even though its key is longer.
+        // Join by exact key within this page; never assume a neighbour's order.
         let objects = gallery.objects();
+        let by_key: HashMap<_, _> = objects
+            .iter()
+            .map(|object| (object.key(), object))
+            .collect();
         for (i, object) in objects.iter().enumerate() {
             let key = object.key();
             let Some(file) = key.strip_prefix(IMAGE_PREFIX) else {
@@ -216,13 +223,17 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 }
                 details.push_str(&format!(" · {w}×{h}"));
             }
-            // R2 lists lexicographically; the optional marker sorts directly
-            // after its image. Only a split pair at a page boundary needs HEAD.
+            // The fixed-width ID groups an image and its optional marker.
+            // Either page boundary can split the pair; only then issue a HEAD.
             let marker = membership_key(&key);
-            let (version, state) = match objects.get(i + 1) {
-                Some(next) if next.key() == marker => membership(Some(next))?,
-                None if gallery.truncated() => read_membership(studio, &marker).await?,
-                _ => Default::default(),
+            let (version, state) = match by_key.get(&marker).copied() {
+                Some(row) => membership(Some(row))?,
+                None if (continued && i == 0)
+                    || (gallery.truncated() && i + 1 == objects.len()) =>
+                {
+                    read_membership(studio, &marker).await?
+                }
+                None => Default::default(),
             };
             // A newer link takes precedence over a bin marker, even if
             // another tab saved it after the last membership check.
@@ -468,6 +479,7 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str) -> Element {
                         button { class: "studio-button", "data-media-move": "{change}", disabled: locked, r#type: "submit", "{label}" }
                     }
                 }
+                small { class: "studio-muted", "data-move-notice": "", hidden: true }
             }
         }
     }
@@ -514,7 +526,7 @@ async fn edit(
         let used = || problem(422, "图片仍在使用，不能删除。请先移除引用。");
         let uncertain = || problem(503, "未能核实全部引用，已暂停删除。请稍后重试。");
         let already = trashed == state.trashed;
-        if (already && !studio.swap) || (!already && version != etag) {
+        if !already && version != etag {
             return conflict();
         }
         let file = image.filename();
@@ -532,12 +544,21 @@ async fn edit(
         }
         // A previous request or another tab may have completed this move.
         // Acknowledge the observed state without replaying a stale write.
-        let receipt = || Response::ok(format!("{action} {}", form.path));
+        let receipt = |status| {
+            if studio.swap {
+                return Ok(Response::ok(format!("{action} {}", form.path))?.with_status(status));
+            }
+            redirect(if trashed {
+                "/studio/media?moved=trash"
+            } else {
+                "/studio/media?trash=1&moved=restore"
+            })
+        };
         if already {
             if read_membership(studio, &marker).await?.0 != etag {
                 return conflict();
             }
-            return Ok(receipt()?.with_status(409));
+            return receipt(409);
         }
         let revision = state.revision.checked_add(1).ok_or_else(invalid_object)?;
         let Some(written) = store_membership(studio, &marker, etag, state, trashed).await? else {
@@ -566,14 +587,7 @@ async fn edit(
                 };
             }
         }
-        if studio.swap {
-            return receipt();
-        }
-        return redirect(if trashed {
-            "/studio/media?moved=trash"
-        } else {
-            "/studio/media?trash=1&moved=restore"
-        });
+        return receipt(200);
     }
     let (Some(raw), None, None) = (form.filename, form.action, form.version) else {
         return invalid_form();

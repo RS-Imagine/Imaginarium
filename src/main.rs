@@ -115,25 +115,82 @@ fn validate_storage(config: &serde_json::Value) -> io::Result<()> {
     ))
 }
 
-fn reader_assets() -> io::Result<()> {
-    let root = Path::new("target/reader-assets");
-    if root.exists() {
-        fs::remove_dir_all(root)?;
+// Replace generated assets only after the complete bundle is ready. Both
+// browser builds retain the previous output if generation or renaming fails.
+fn stage_assets(name: &str, generate: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    let work = target.join(format!("{name}-{}", std::process::id()));
+    let stage = work.join("output");
+    let backup = work.join("previous");
+    let output = target.join(name);
+    fs::create_dir_all(&target)?;
+    fs::create_dir(&work)?;
+    let result = (|| {
+        generate(&stage)?;
+        if output.exists() {
+            fs::rename(&output, &backup)?;
+        }
+        if let Err(error) = fs::rename(&stage, &output) {
+            if backup.exists() {
+                fs::rename(&backup, &output)?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if result.is_ok() || !backup.exists() {
+        fs::remove_dir_all(work)?;
     }
-    fs::create_dir_all(root)?;
-    build_reader_module(root)?;
-    let mut css = theme::stylesheet();
-    theme::article_link_title(&mut css, "h2");
-    fs::write(root.join("theme.css"), css)?;
-    fs::write(
-        root.join(theme::GLASS_FILTER_PATH.trim_start_matches('/')),
-        theme::glass_optics(),
-    )?;
-    fs::write(
-        root.join(theme::LIST_MARKER_PATH.trim_start_matches('/')),
-        theme::list_marker_stylesheet(),
-    )?;
-    Ok(())
+    result
+}
+
+fn reader_assets() -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    stage_assets("reader-assets", |root| {
+        let assets = root.join("assets");
+        let bundle = assets.join("pending");
+        fs::create_dir_all(&bundle)?;
+        build_reader_module(&bundle)?;
+        let mut css = theme::stylesheet();
+        theme::article_link_title(&mut css, "h2");
+        fs::write(bundle.join("theme.css"), css)?;
+        let marker = theme::LIST_MARKER_PATH.trim_start_matches('/');
+        fs::write(bundle.join(marker), theme::list_marker_stylesheet())?;
+        // The filter is shared with the separately served Studio stylesheet.
+        fs::write(
+            root.join(theme::GLASS_FILTER_PATH.trim_start_matches('/')),
+            theme::glass_optics(),
+        )?;
+
+        // Relative imports must resolve within the same version as the loader.
+        // Only these public program files are immutable, never pages or media.
+        let mut digest = Sha256::new();
+        let mut redirects = String::new();
+        let files = [
+            "theme.css",
+            marker,
+            "reader/shell/start.js",
+            "reader/shell/shell.js",
+            "reader/shell/shell_bg.wasm",
+        ];
+        for file in files {
+            let bytes = fs::read(bundle.join(file))?;
+            digest.update(file.as_bytes());
+            digest.update(Sha256::digest(bytes));
+        }
+        let hash = format!("{:x}", digest.finalize());
+        fs::rename(&bundle, assets.join(&hash))?;
+        fs::write(
+            root.join("_headers"),
+            format!("/assets/{hash}/*\n  Cache-Control: public, max-age=31536000, immutable\n"),
+        )?;
+        // Allow stale unversioned references during the rollout.
+        for file in files {
+            redirects.push_str(&format!("/{file} /assets/{hash}/{file} 302\n"));
+        }
+        fs::write(root.join("_redirects"), redirects)
+    })
 }
 
 fn build_reader_module(output: &Path) -> io::Result<()> {

@@ -264,11 +264,39 @@ fn address(window: &Window) -> Result<String> {
     Ok(location.pathname()? + &location.search()?)
 }
 
+// A detail is exactly one segment, never a list, media URL or filter.
+// Legacy aliases can have underscores or mixed case; the server resolves
+// them to a lower-case /articles/<slug>/ (or an older publication ID).
+fn article_detail(path: &str) -> bool {
+    let Some((section, rest)) = path.strip_prefix('/').and_then(|s| s.split_once('/')) else {
+        return false;
+    };
+    match section {
+        "articles" => rest.strip_suffix('/').is_some_and(|key| {
+            (1..=64).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        }),
+        "post" | "posts" => rest
+            .strip_suffix('/')
+            .or_else(|| rest.strip_suffix("/index.html"))
+            .is_some_and(|key| {
+                (1..=100).contains(&key.len())
+                    && key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            }),
+        _ => false,
+    }
+}
+
 // Enhance only public HTML routes. Downloads, media, Studio and
 // other origins retain native link behavior, including modifier clicks.
 fn reader_path(path: &str) -> bool {
     TABS.contains(&path)
         || path == "/search/"
+        || article_detail(path)
         || ((path.starts_with("/articles/")
             || path.starts_with("/shorts/")
             || path.starts_with("/post/author/"))
@@ -644,6 +672,18 @@ impl Shell {
         {
             return Err(JsValue::UNDEFINED);
         }
+        // Only a confirmed article may replace an alias with its validated
+        // canonical path. Keep list/filter state and anchored visits intact.
+        let requested = next.split('?').next().unwrap_or_default();
+        let next = if article_detail(requested) && requested != path {
+            if !path.starts_with("/articles/") || !article_detail(&path) {
+                return Err(JsValue::UNDEFINED);
+            }
+            required(main.query_selector("#article-copy")?)?;
+            path.as_str()
+        } else {
+            next
+        };
         let old = required(self.document.get_element_by_id("main"))?;
         let author = self
             .document

@@ -1,12 +1,36 @@
 use std::{fs, io, path::Path};
 
 fn main() -> io::Result<()> {
+    println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(studio_live_assets)");
     if std::env::var_os("CARGO_FEATURE_STUDIO_LIVE_CLIENT").is_some()
-        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        || std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32")
     {
         return Ok(());
     }
+
+    // The host generator stages one immutable reader bundle before the
+    // Worker build. A bare cargo check can run without generated assets.
+    let assets = Path::new("target/reader-assets/assets");
+    println!("cargo::rerun-if-changed={}", assets.display());
+    let mut base = String::new();
+    if assets.try_exists()? {
+        let mut dirs = fs::read_dir(assets)?;
+        let hash = dirs
+            .next()
+            .ok_or_else(|| io::Error::other("读者资源目录为空"))??
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if dirs.next().is_some() || hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(io::Error::other(
+                "读者资源版本无效，请重新生成 reader-assets",
+            ));
+        }
+        base = format!("/assets/{hash}");
+    }
+    println!("cargo::rustc-env=READER_ASSET_BASE={base}");
 
     let inputs = [
         "Cargo.toml",

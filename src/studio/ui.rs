@@ -74,6 +74,7 @@ fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chro
 #[derive(Clone, Copy, Default)]
 pub(super) struct ReaderView {
     pub(super) theme: &'static str,
+    pub(super) preload_wasm: bool,
     pub(super) list_marker: bool,
     pub(super) swap: bool,
 }
@@ -97,6 +98,7 @@ pub(super) fn reading(
                     canonical: route.to_owned(),
                     rss: true,
                     list_marker: view.list_marker,
+                    preload_wasm: view.preload_wasm,
                     reader_shell: !route.is_empty(),
                     swap: view.swap,
                     share,
@@ -162,7 +164,7 @@ pub(super) fn problem(message: &str) -> String {
                 section { class: "panel glass-surface studio-login-panel glass-lifted",
                     h1 { "无法继续" }
                     p { role: "alert", "{message}" }
-                    a { class: "studio-button", href: "/studio/", "返回 Studio" }
+                    a { class: "studio-button", href: crate::content::STUDIO_URL, "返回 Studio" }
                 }
             }
         },
@@ -258,7 +260,7 @@ pub(super) fn workspace(
             a { class: "skip-link", href: "#main", "跳到工作区" }
             div { class: "studio-shell",
                 aside { class: "masthead studio-rail",
-                    a { class: "wordmark tap-link", href: "/studio/", aria_label: "{SITE_NAME} Studio", lang: "en",
+                    a { class: "wordmark tap-link", href: crate::content::STUDIO_URL, aria_label: "{SITE_NAME} Studio", lang: "en",
                         {brand_mark("brand-mark", chrome.icon, SITE_NAME)}
                         span { class: "site-name", "{SITE_NAME} Studio" }
                     }
@@ -270,7 +272,7 @@ pub(super) fn workspace(
                 }
                 div { class: "studio-workspace",
                     header { class: "workspace-header studio-mobile-bar",
-                        a { class: "tap-link workspace-brand", href: "/studio/", lang: "en",
+                        a { class: "tap-link workspace-brand", href: crate::content::STUDIO_URL, lang: "en",
                             {brand_mark("brand-mark", chrome.icon, SITE_NAME)}
                             "{SITE_NAME} Studio"
                         }

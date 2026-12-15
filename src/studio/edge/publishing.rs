@@ -99,7 +99,7 @@ pub(super) async fn manage(
         (context.list_url(), "返回列表")
     };
     let endpoint = context.publication_url(id);
-    let legacy_endpoint = format!("{}/{id}/legacy-link", kind.list_url());
+    let legacy_endpoint = format!("{}/{id}/legacy-link", kind.draft_base());
     let canonical = detail_path(kind, state.slug.as_deref().unwrap_or(id));
     screen(
         studio,
@@ -333,10 +333,18 @@ pub(super) async fn change(
 
 pub(super) async fn read(studio: &Studio, url: &Url, request: &Request) -> Result<Response> {
     // Same-document requests need fresh content and metadata, never a second dock.
+    let swap = request.headers().get("x-imaginarium-view")?.as_deref() == Some("main");
+    // WebKit downloads a fetch preload twice (webkit.org/b/236009).
+    // This hint is strictly optional; the same module starts in all engines.
+    let preload_wasm = !swap
+        && request.headers().get("user-agent")?.is_some_and(|ua| {
+            !ua.contains("AppleWebKit/") || ua.contains("Chrome/") || ua.contains("Chromium/")
+        });
     let view = ReaderView {
         theme: studio.theme,
+        preload_wasm,
         list_marker: crate::ui::list_marker_for(url.path(), url.query()),
-        swap: request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
+        swap,
     };
     let mut response = match read_page(studio, url, request, view).await {
         Ok(response) => response,
@@ -454,6 +462,9 @@ async fn read_page(
             read_numbered(studio, url, view, kind, page, None, Some(id)).await
         }
         Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id).await,
+        Reader::LegacyPost(Some(key)) if view.swap => {
+            read_detail(studio, view, Kind::Article, key).await
+        }
         Reader::LegacyPost(key) => legacy_redirect(studio, url, key).await,
         Reader::LegacyShort(key) => read_detail(studio, view, Kind::Short, key).await,
         Reader::Missing | Reader::PublishedImage(..) => reading_problem(404, "此内容当前不可见。"),
@@ -1495,7 +1506,10 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
             &site,
         );
     }
-    if id != canonical && !valid_id(id) {
+    // A native visit keeps the permanent redirect. The shell explicitly
+    // refuses redirects: serve the same verified snapshot and canonical link
+    // in one response instead of asking it to follow another location.
+    if !view.swap && id != canonical && !valid_id(id) {
         return permanent_redirect(&detail_path(kind, &canonical));
     }
     let dates = snapshot.dates(kind)?;

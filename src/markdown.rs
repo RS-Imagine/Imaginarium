@@ -334,6 +334,11 @@ fn safe_link(url: &str) -> bool {
         return slug_is_safe(anchor);
     }
     if let Some(path) = url.strip_prefix('/') {
+        let path = match path.split_once('#') {
+            Some((path, anchor)) if slug_is_safe(anchor) => path,
+            Some(_) => return false,
+            None => path,
+        };
         return path.split('/').enumerate().all(|(index, part)| {
             slug_is_safe(part) || (part.is_empty() && (index > 0 || path.is_empty()))
         }) && !path.contains("//")

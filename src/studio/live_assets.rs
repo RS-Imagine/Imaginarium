@@ -57,13 +57,7 @@ pub fn build() -> std::io::Result<()> {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = root.join("target");
-    let work = target.join(format!("studio-live-{}", std::process::id()));
-    let stage = work.join("output");
-    let backup = work.join("previous");
-    let output = target.join("studio-live");
-    fs::create_dir_all(&target)?;
-    fs::create_dir(&work)?;
-    let result = (|| {
+    crate::stage_assets("studio-live", |stage| {
         let build = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .current_dir(root)
             .args([
@@ -95,7 +89,7 @@ pub fn build() -> std::io::Result<()> {
                 "preview",
                 "--out-dir",
             ])
-            .arg(&stage)
+            .arg(stage)
             .status()
             .map_err(|error| {
                 io::Error::new(error.kind(), format!("无法运行 wasm-bindgen：{error}"))
@@ -108,21 +102,8 @@ pub fn build() -> std::io::Result<()> {
             stage.join("start.js"),
             "import init from './preview.js';\nawait init();\n",
         )?;
-        if output.exists() {
-            fs::rename(&output, &backup)?;
-        }
-        if let Err(error) = fs::rename(&stage, &output) {
-            if backup.exists() {
-                fs::rename(&backup, &output)?;
-            }
-            return Err(error);
-        }
         Ok(())
-    })();
-    if result.is_ok() || !backup.exists() {
-        fs::remove_dir_all(work)?;
-    }
-    result?;
+    })?;
     println!("已生成 Studio 实时预览模块（target/studio-live/）");
     Ok(())
 }

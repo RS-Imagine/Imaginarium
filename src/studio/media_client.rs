@@ -31,7 +31,11 @@ impl Shell {
     // A successful move only removes one card. Replacing the gallery here
     // would discard pending files, scroll position and other in-progress edits.
     pub(super) fn move_media(self: &Rc<Self>, form: &HtmlFormElement) -> Result<()> {
+        let card = form.closest(".studio-media-card")?.ok_or("card")?;
+        let notice = card.query_selector("[data-move-notice]")?.ok_or("notice")?;
         if self.posting.get() {
+            notice.set_text_content(Some("正在处理上一项操作，请稍后重试。"));
+            notice.remove_attribute("hidden")?;
             return Ok(());
         }
         let data = UrlSearchParams::new_with_str_sequence_sequence(
@@ -41,12 +45,33 @@ impl Shell {
         private_media(&path).ok_or("media")?;
         let action = data.get("action").ok_or("action")?;
         let url = self.target(PAGE).ok_or("url")?;
-        let card = form.closest(".studio-media-card")?.ok_or("card")?;
+        let button = form.query_selector("[data-media-move]")?.ok_or("button")?;
         let status = self
             .doc
             .get_element_by_id("studio-gallery-status")
             .ok_or("status")?;
+        // Writes are serialized. Keep focus on the current button, but
+        // disable other moves visibly without ever unlocking protected files.
+        let buttons = self.doc.query_selector_all("[data-media-move]:enabled")?;
+        let lock = move |busy| {
+            for i in 0..buttons.length() {
+                if let Some(control) = buttons.item(i).and_then(|n| n.dyn_into::<Element>().ok())
+                    && !control.has_attribute("aria-disabled")
+                {
+                    let _ = control.toggle_attribute_with_force("disabled", busy);
+                }
+            }
+        };
+        notice.set_attribute("hidden", "")?;
         card.set_attribute("aria-busy", "true")?;
+        button.set_attribute("aria-disabled", "true")?;
+        let label = button.text_content();
+        button.set_text_content(Some(if action == "trash" {
+            "删除中"
+        } else {
+            "恢复中"
+        }));
+        lock(true);
         self.invalidate();
         self.error("");
         self.posting.set(true);
@@ -59,6 +84,9 @@ impl Shell {
         spawn_local(async move {
             let response = shell.receive(url, Some(data.into()), true, true).await;
             shell.posting.set(false);
+            lock(false);
+            button.set_text_content(label.as_deref());
+            let _ = button.remove_attribute("aria-disabled");
             let _ = card.remove_attribute("aria-busy");
             if !card.is_connected() {
                 return;
@@ -117,12 +145,16 @@ impl Shell {
                     if code == 422 {
                         "图片仍在使用，不能删除。请刷新图库查看引用。"
                     } else {
-                        "未能核实全部引用，已暂停删除。请稍后重试。"
+                        "未能核实引用或删除结果，请刷新图库并检查回收站。"
                     }
                 }
                 _ => "未能确认结果，请刷新图库后核对。",
             };
             status.set_text_content(Some(message));
+            if card.is_connected() {
+                notice.set_text_content(Some(message));
+                let _ = notice.remove_attribute("hidden");
+            }
         });
         Ok(())
     }

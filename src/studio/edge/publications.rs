@@ -16,8 +16,7 @@ use super::{
 
 const PREFIX: &str = "studio/v1/publication";
 const LIST_PAGE_SIZE: u32 = 20;
-// Control characters in bounded Markdown can expand to six bytes in JSON.
-const SNAPSHOT_LIMIT: u64 = 6 * crate::markdown::MARKDOWN_LIMIT as u64 + 16 * 1024;
+const SEARCH_CACHE_THRESHOLD: usize = 2 * 1024 * 1024;
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Publication {
@@ -61,14 +60,12 @@ impl Snapshot {
     fn encode(mut self) -> Result<Vec<u8>> {
         let mut bytes = encode(&self)?;
         // The search cache duplicates the body. Omit it when it would
-        // overflow a backup record; search already derives missing caches.
-        if bytes.len() > crate::imaginarium_backup::MAX_RECORD_BYTES
-            && self.searchable.take().is_some()
-        {
+        // inflate large snapshots; search already derives missing caches.
+        if bytes.len() > SEARCH_CACHE_THRESHOLD && self.searchable.take().is_some() {
             bytes = encode(&self)?;
         }
         // Never advance a publication gate to an unreadable snapshot.
-        if bytes.len() as u64 > SNAPSHOT_LIMIT {
+        if bytes.len() > crate::studio::SNAPSHOT_LIMIT {
             return Err(invalid_object());
         }
         Ok(bytes)
@@ -378,7 +375,7 @@ impl Repository {
             let snapshot = self
                 .record_at_most::<Snapshot>(
                     &snapshot_key(kind, id, &visible.snapshot)?,
-                    SNAPSHOT_LIMIT,
+                    crate::studio::SNAPSHOT_LIMIT as u64,
                 )
                 .await;
             // A withdrawal or a replacement may have happened during the snapshot read.

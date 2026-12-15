@@ -54,7 +54,7 @@ pub(super) enum Reader<'a> {
 }
 
 pub(super) fn studio(path: &str) -> bool {
-    path == "/studio" || path.starts_with("/studio/")
+    path == crate::content::STUDIO_URL || path.starts_with("/studio/")
 }
 
 pub(super) fn reader(path: &str) -> Reader<'_> {

@@ -5,3 +5,4 @@ pub const SITE_INTRO: &str = "这是我的个人写作空间，收着一些值�
 pub const ABOUT_URL: &str = "/about/";
 pub const ABOUT_TITLE: &str = "关于本站";
 pub const ARTICLES_URL: &str = "/articles/";
+pub const STUDIO_URL: &str = "/studio";

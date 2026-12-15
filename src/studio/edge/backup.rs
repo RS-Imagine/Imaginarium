@@ -1,12 +1,13 @@
 //! Owner-only, pull-driven backup. No staging objects or writes to R2.
 use std::collections::{BTreeMap, BTreeSet};
 
-use futures_util::{TryStreamExt, stream};
+use dioxus::prelude::*;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 use serde_json::Value;
 use worker::{Bucket, Object, Request, Response, Result};
 
-use crate::imaginarium_backup::{Archive, is_record_path, record_limit};
+use crate::imaginarium_backup::{Archive, Volume, is_record_path, record_limit};
 use crate::studio_identifiers::valid_id;
 
 use super::{
@@ -30,17 +31,49 @@ const PREFIXES: &[&str] = &[
 ];
 const SITE_RECORDS: &[&str] = &["studio/v1/site/draft.json", "studio/v1/site/current.json"];
 
+// Budget each request, not the entire site. A sweep uses at most 64 lists
+// and two site HEADs. A volume contains <=80 roots and <=90 revision keys
+// (one per draft/gate or five per site record). Two sweeps + pointer reads
+// + revision HEADs twice + GET/session per entry + 3 session reads <=735.
+// Always put the site pair first so shared icons export once.
+const MAX_LISTS: usize = 64;
+const ROOTS_PER_PART: usize = 80;
+const ROOT_BYTES_PER_PART: usize = 32 * 1024 * 1024;
+
 type VersionSet = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
 struct ExportForm {
     csrf: String,
+    set_id: Option<String>,
+    part: Option<usize>,
 }
 
 enum ExportError {
+    Budget,
     TooLarge,
     Changed,
     Storage,
+}
+
+impl ExportError {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Budget => "目录超出单次核对预算。请暂停编辑，改用离线 R2 备份。",
+            Self::TooLarge => "有记录超出该类型允许的大小，未导出。请检查原始数据。",
+            Self::Changed => "备份内容已变化或不完整，请暂停编辑，重新准备并下载全部分卷。",
+            Self::Storage => "暂时无法完整核对备份数据，请稍后重试。",
+        }
+    }
+
+    fn response(self) -> Result<Response> {
+        let status = match self {
+            Self::Budget | Self::TooLarge => 413,
+            Self::Changed => 409,
+            Self::Storage => 503,
+        };
+        problem(status, self.message())
+    }
 }
 
 impl From<worker::Error> for ExportError {
@@ -65,11 +98,51 @@ fn check_size(object: &Object, path: &str) -> ExportResult<usize> {
     Ok(size)
 }
 
-async fn roots(bucket: &Bucket) -> ExportResult<VersionSet> {
-    let mut roots = BTreeMap::new();
+struct Plan {
+    set_id: String,
+    total: usize,
+    roots: VersionSet,
+}
+
+// selected == 0 returns only a fingerprint and volume count.
+// Revision keys referenced from these mutable roots are immutable in Studio.
+async fn plan(bucket: &Bucket, selected: usize) -> ExportResult<Plan> {
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"imaginarium-volume-v2");
+    let mut total = 1usize;
+    let mut count = 0;
+    let mut bytes = 0;
+    let mut roots = VersionSet::new();
+    let mut add = |key: String, version: String, size: usize| {
+        if count == ROOTS_PER_PART || bytes + size > ROOT_BYTES_PER_PART {
+            total += 1;
+            count = 0;
+            bytes = 0;
+        }
+        count += 1;
+        bytes += size;
+        digest.update(&total.to_le_bytes());
+        for field in [&key, &version] {
+            digest.update(&field.len().to_le_bytes());
+            digest.update(field.as_bytes());
+        }
+        if total == selected {
+            roots.insert(key, version);
+        }
+    };
+    for &key in SITE_RECORDS {
+        if let Some(object) = bucket.head(key).await? {
+            add(key.to_owned(), object.version(), check_size(&object, key)?);
+        }
+    }
+    let mut budget = MAX_LISTS;
     for &prefix in PREFIXES {
         let mut cursor: Option<String> = None;
+        // R2 may return the gallery marker before its original, even across
+        // pages. Canonicalize the entire prefix before assigning volumes.
+        let mut ordered = BTreeMap::new();
         loop {
+            budget = budget.checked_sub(1).ok_or(ExportError::Budget)?;
             let mut query = bucket.list().prefix(prefix.to_owned());
             if let Some(value) = cursor.as_ref() {
                 query = query.cursor(value.clone());
@@ -80,8 +153,8 @@ async fn roots(bucket: &Bucket) -> ExportResult<VersionSet> {
                 if !key.starts_with(prefix) || !is_record_path(&key) {
                     return Err(ExportError::Storage);
                 }
-                check_size(&object, &key)?;
-                if roots.insert(key, object.version()).is_some() {
+                let size = check_size(&object, &key)?;
+                if ordered.insert(key, (object.version(), size)).is_some() {
                     return Err(ExportError::Changed);
                 }
             }
@@ -97,14 +170,59 @@ async fn roots(bucket: &Bucket) -> ExportResult<VersionSet> {
             }
             cursor = Some(next);
         }
-    }
-    for &key in SITE_RECORDS {
-        if let Some(object) = bucket.head(key).await? {
-            check_size(&object, key)?;
-            roots.insert(key.to_owned(), object.version());
+        for (key, (version, size)) in ordered {
+            add(key, version, size);
         }
     }
-    Ok(roots)
+    Ok(Plan {
+        set_id: digest.finalize().to_hex().to_string(),
+        total,
+        roots,
+    })
+}
+
+pub(super) async fn controls(studio: &Studio, grant: &Grant, prepare: bool) -> Element {
+    let prepare_url = "/studio/settings?status=backup#site-backup";
+    if !prepare {
+        return rsx! {
+            a { class: "studio-button", href: prepare_url, "准备私有备份" }
+        };
+    }
+    let plan = match plan(&studio.data.0, 0).await {
+        Ok(plan) => plan,
+        Err(error) => {
+            return rsx! {
+                p { role: "alert", "{error.message()}" }
+                a { class: "studio-button", href: prepare_url, "重新核对" }
+            };
+        }
+    };
+    let total = plan.total;
+    let label = if total == 1 {
+        "下载私有备份 ZIP"
+    } else {
+        "下载本卷 ZIP"
+    };
+    rsx! {
+        form { method: "post", action: EXPORT, class: "studio-setting-actions",
+            input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+            input { r#type: "hidden", name: "set_id", value: "{plan.set_id}" }
+            if total > 1 {
+                label { r#for: "backup-part", "请逐卷下载，同一组共 {total} 卷。" }
+                if total > 100 {
+                    input { id: "backup-part", name: "part", r#type: "number", min: "1", max: "{total}", value: "1", required: true }
+                } else {
+                    select { id: "backup-part", name: "part",
+                        for number in 1..=total {
+                            option { value: "{number}", "第 {number} 卷" }
+                        }
+                    }
+                }
+            }
+            button { class: "studio-button", r#type: "submit", "{label}" }
+        }
+        small { class: "studio-muted", "内容有变动时请整组重下。中断或校验失败的 ZIP 不可用。" }
+    }
 }
 
 fn linked(key: &str, data: &[u8], links: &mut BTreeSet<String>) -> ExportResult<()> {
@@ -160,6 +278,46 @@ fn linked(key: &str, data: &[u8], links: &mut BTreeSet<String>) -> ExportResult<
     Ok(())
 }
 
+// Resolve only the selected volume's small pointers. Check linked sizes and
+// versions before sending HTTP 200; the subsequent GET still pins each one.
+async fn preflight(bucket: &Bucket, roots: &VersionSet) -> ExportResult<VersionSet> {
+    let pointers = roots.iter().filter(|(key, _)| {
+        key.starts_with("studio/v1/drafts/")
+            || key.starts_with("studio/v1/publication/state/")
+            || SITE_RECORDS.contains(&key.as_str())
+    });
+    let links = stream::iter(pointers)
+        .map(|(key, version)| async move {
+            let object = bucket
+                .get(key)
+                .execute()
+                .await?
+                .ok_or(ExportError::Changed)?;
+            if object.version() != *version {
+                return Err(ExportError::Changed);
+            }
+            let bytes = object.body().ok_or(ExportError::Storage)?.bytes().await?;
+            let mut found = BTreeSet::new();
+            linked(key, &bytes, &mut found)?;
+            Ok::<_, ExportError>(found)
+        })
+        .buffer_unordered(4)
+        .try_fold(BTreeSet::new(), |mut all, found| async move {
+            all.extend(found);
+            Ok(all)
+        })
+        .await?;
+    stream::iter(links)
+        .map(|key| async move {
+            let object = bucket.head(&key).await?.ok_or(ExportError::Changed)?;
+            check_size(&object, &key)?;
+            Ok((key, object.version()))
+        })
+        .buffer_unordered(4)
+        .try_collect()
+        .await
+}
+
 struct Download {
     // Keep the per-isolate transfer guard through streaming and cancellation.
     _transfer: Transfer,
@@ -167,9 +325,8 @@ struct Download {
     token: String,
     checked_at: u64,
     archive: Archive,
-    before: VersionSet,
+    before: Plan,
     pending: std::vec::IntoIter<String>,
-    links: BTreeSet<String>,
     linked_versions: VersionSet,
 }
 
@@ -194,19 +351,19 @@ impl Download {
             let size = check_size(&object, key)?;
             let version = object.version();
             let metadata = object.custom_metadata()?;
-            if let Some(expected) = self.before.get(key) {
-                if &version != expected {
-                    return Err(ExportError::Changed);
-                }
-            } else {
-                self.linked_versions.insert(key.to_owned(), version);
+            let expected = self
+                .before
+                .roots
+                .get(key)
+                .or_else(|| self.linked_versions.get(key));
+            if expected != Some(&version) {
+                return Err(ExportError::Changed);
             }
             let bytes = object.body().ok_or(ExportError::Storage)?.bytes().await?;
             if bytes.len() != size {
                 return Err(ExportError::Storage);
             }
-            linked(key, &bytes, &mut self.links)?;
-            let next = self.pending.next().or_else(|| self.links.pop_first());
+            let next = self.pending.next();
             if now_millis().saturating_sub(self.checked_at) >= 1000 {
                 self.check_session().await?;
             }
@@ -223,7 +380,7 @@ impl Download {
                 return Err(ExportError::Changed);
             }
         }
-        if self.before != roots(&self.data.0).await? {
+        if self.before.set_id != plan(&self.data.0, 0).await?.set_id {
             return Err(ExportError::Changed);
         }
         self.check_session().await?;
@@ -247,36 +404,55 @@ pub(super) async fn export(
     let Some(transfer) = Transfer::begin() else {
         return problem(429, "另一张图片或备份正在处理，请稍后重试。");
     };
-    let before = match roots(&studio.data.0).await {
+    let part = form.part.unwrap_or(1);
+    let before = match plan(&studio.data.0, part).await {
+        Ok(plan) => plan,
+        Err(error) => return error.response(),
+    };
+    if part == 0
+        || part > before.total
+        || form.set_id.as_ref().is_some_and(|id| *id != before.set_id)
+        || (before.total > 1 && (form.part.is_none() || form.set_id.is_none()))
+    {
+        return ExportError::Changed.response();
+    }
+    let linked_versions = match preflight(&studio.data.0, &before.roots).await {
         Ok(versions) => versions,
-        Err(ExportError::TooLarge) => {
-            return problem(413, "发现超出单个文件大小限制的记录，无法导出完整备份。");
-        }
-        Err(ExportError::Changed) => {
-            return problem(
-                409,
-                "导出期间资料发生变化，未生成备份。请在停止编辑后重试。",
-            );
-        }
-        Err(ExportError::Storage) => {
-            return problem(503, "暂时无法完整读取备份所需的数据，没有生成备份。");
-        }
+        Err(error) => return error.response(),
     };
     if studio.data.session(token).await?.is_none() {
         return unauthorized(false);
     }
-
-    let mut pending = before.keys().cloned().collect::<Vec<_>>().into_iter();
+    let volume = (before.total > 1).then(|| Volume {
+        set_id: before.set_id.clone(),
+        number: part,
+        total: before.total,
+    });
+    let filename = match &volume {
+        Some(v) => format!(
+            "imaginarium-{}-part-{:03}-of-{:03}.zip",
+            &v.set_id[..12],
+            part,
+            v.total
+        ),
+        None => "imaginarium-private-backup.zip".to_owned(),
+    };
+    let mut pending = before
+        .roots
+        .keys()
+        .chain(linked_versions.keys())
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter();
     let download = Download {
         _transfer: transfer,
         data: Repository(studio.data.0.clone()),
         token: token.to_owned(),
         checked_at: now_millis(),
-        archive: Archive::new(pending.next())?,
+        archive: Archive::new(pending.next(), volume)?,
         before,
         pending,
-        links: BTreeSet::new(),
-        linked_versions: VersionSet::new(),
+        linked_versions,
     };
     // After response headers are sent, propagate an actual stream error rather
     // than EOF on a failed read, changed record or revoked session.
@@ -292,7 +468,7 @@ pub(super) async fn export(
     headers.set("content-type", "application/zip")?;
     headers.set(
         "content-disposition",
-        "attachment; filename=\"imaginarium-private-backup.zip\"",
+        &format!("attachment; filename=\"{filename}\""),
     )?;
     Ok(response)
 }

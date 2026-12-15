@@ -129,6 +129,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
     } else {
         let flag = url.query_pairs().find(|(k, _)| k == "status");
         match flag.as_ref().map(|(_, value)| value.as_ref()) {
+            Some("backup") => ("backup", None),
             Some("saved") => ("", Some("网站信息已保存为草稿，公开站点未改变。")),
             Some("icon") => ("appearance", Some("图标已保存到草稿，发布后读者可见。")),
             Some("icon-reset") => (
@@ -183,6 +184,7 @@ async fn show(
         None => (status, notice, current.settings),
     };
     let manager = authors::manager(studio, grant, &site.default_author, &public_author).await;
+    let backup = backup::controls(studio, grant, open == "backup").await;
     let can_publish = revision > public_revision && status == 200;
     screen_at(
         studio,
@@ -294,15 +296,11 @@ async fn show(
                             {manager}
                         }
                     }
-                    details { id: "site-backup",
+                    details { id: "site-backup", open: open == "backup",
                         {heading(Glyph::Article, "备份与安全")}
                         div { class: "studio-setting-fields",
-                            p { "备份含未发布内容，请妥善保管。导出时请暂停编辑。" }
-                            small { class: "studio-muted", "如果下载中断或 ZIP 校验失败，请重新导出。" }
-                            form { method: "post", action: backup::EXPORT,
-                                input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                                button { class: "studio-button", r#type: "submit", "下载私有备份 ZIP" }
-                            }
+                            p { "ZIP 含草稿和回收站原图，未加密。请暂停编辑并妥善保管。" }
+                            {backup}
                         }
                     }
                 }

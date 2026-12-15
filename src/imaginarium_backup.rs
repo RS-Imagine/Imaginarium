@@ -1,4 +1,4 @@
-//! Native private backup v1: stored entries followed by their manifest.
+//! Native private backup: stored entries followed by their manifest.
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,17 +9,26 @@ use std::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RECORD_METADATA: usize = 4096;
 const MANIFEST_PATH: &str = "manifest.json";
 const RECORDS_PREFIX: &str = "records/";
 const FORMAT: &str = "imaginarium-private-backup";
-const VERSION: u32 = 1;
+/// A volume is a standalone ZIP, but not a complete backup on its own.
+/// Single-file backups retain their original schema and filename.
+#[derive(Serialize)]
+pub struct Volume {
+    pub set_id: String,
+    pub number: usize,
+    pub total: usize,
+}
 
 #[derive(Serialize)]
 struct Manifest {
     format: &'static str,
     schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<Volume>,
     records: Vec<Record>,
 }
 
@@ -36,6 +45,7 @@ struct Record {
 enum RecordKind {
     Draft,
     Gate,
+    Snapshot,
     Media,
     Membership,
     IconOriginal,
@@ -88,7 +98,7 @@ fn classify(path: &str) -> Option<RecordKind> {
         ["publication", "snapshots", kind, owner, rev]
             if section(kind) && id(owner) && encoded_id(rev, ".json") =>
         {
-            Some(RecordKind::Other)
+            Some(RecordKind::Snapshot)
         }
         ["media", key] => {
             let marker = key.strip_suffix(".gallery.json");
@@ -121,10 +131,10 @@ pub fn is_record_path(path: &str) -> bool {
 }
 
 pub fn record_limit(path: &str) -> usize {
-    if matches!(classify(path), Some(RecordKind::Media)) {
-        crate::image_format::MAX_FILE
-    } else {
-        MAX_RECORD_BYTES
+    match classify(path) {
+        Some(RecordKind::Media) => crate::image_format::MAX_FILE,
+        Some(RecordKind::Snapshot) => crate::studio::SNAPSHOT_LIMIT,
+        _ => MAX_RECORD_BYTES,
     }
 }
 
@@ -152,7 +162,7 @@ fn allowed_field(kind: RecordKind, key: &str) -> bool {
         RecordKind::IconOriginal => key == "source",
         RecordKind::Membership => key == "membership",
         RecordKind::Author => key == "profile",
-        RecordKind::Other => false,
+        RecordKind::Snapshot | RecordKind::Other => false,
     }
 }
 
@@ -215,7 +225,7 @@ pub struct Archive {
 }
 
 impl Archive {
-    pub fn new(first: Option<String>) -> io::Result<Self> {
+    pub fn new(first: Option<String>, volume: Option<Volume>) -> io::Result<Self> {
         let window = Window::default();
         let mut archive = Self {
             ready: window.ready.clone(),
@@ -223,7 +233,8 @@ impl Archive {
             current: None,
             manifest: Manifest {
                 format: FORMAT,
-                schema_version: VERSION,
+                schema_version: if volume.is_some() { 2 } else { 1 },
+                volume,
                 records: Vec::new(),
             },
         };

@@ -11,6 +11,7 @@ mod publish_client;
 mod short_client;
 #[path = "split_scroll.rs"]
 mod split_scroll;
+use crate::content::STUDIO_URL;
 use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
 use publish_client::Release;
 use std::{
@@ -280,7 +281,7 @@ impl Shell {
         (url.origin() == self.origin
             && url.username().is_empty()
             && url.password().is_empty()
-            && (path == "/studio" || path.starts_with("/studio/")))
+            && (path == STUDIO_URL || path.starts_with("/studio/")))
         .then_some(url)
     }
 
@@ -902,7 +903,7 @@ impl Shell {
             if !mode.search || results.is_some() {
                 let path = url.pathname();
                 let layout = match path.as_str() {
-                    "/studio/" | "/studio/articles" => "drafts",
+                    STUDIO_URL | "/studio/" | "/studio/articles" => "drafts",
                     "/studio/shorts" => "shorts",
                     "/studio/articles/new" => "editor",
                     path if path.ends_with("/edit") && path.starts_with("/studio/articles/") => {
@@ -912,7 +913,11 @@ impl Shell {
                 };
                 let tab = matches!(
                     path.as_str(),
-                    "/studio/articles" | "/studio/shorts" | "/studio/media" | "/studio/settings"
+                    STUDIO_URL
+                        | "/studio/articles"
+                        | "/studio/shorts"
+                        | "/studio/media"
+                        | "/studio/settings"
                 )
                 .then(|| {
                     self.doc

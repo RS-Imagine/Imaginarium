@@ -46,13 +46,18 @@ const PASSWORD_BINDING: &str = "IMAGINARIUM_STUDIO_PASSWORD";
 const COOKIE_NAME: &str = "__Host-imaginarium-studio";
 const COOKIE_FLAGS: &str = "Secure; HttpOnly; SameSite=Strict; Path=/";
 
+// Shared request context. Rendering published snapshots must not depend on
+// the private sign-in configuration, and never receives the owner's secrets.
 struct Studio {
     origin: String,
-    owner: OwnerLogin,
-    session_scope: String,
     data: Repository,
     swap: bool,
     theme: &'static str,
+}
+
+struct StudioAuth {
+    owner: OwnerLogin,
+    session_scope: String,
 }
 
 #[derive(Deserialize)]
@@ -60,8 +65,8 @@ struct VersionMetadata {
     id: String,
 }
 
-impl Studio {
-    fn configured(env: &Env, origin: String, swap: bool, theme: &'static str) -> Option<Self> {
+impl StudioAuth {
+    fn configured(env: &Env, origin: &str) -> Option<Self> {
         let metadata = env.object_var::<VersionMetadata>(VERSION_BINDING).ok()?;
         if !valid_version_id(&metadata.id) {
             return None;
@@ -70,11 +75,7 @@ impl Studio {
         let password = Zeroizing::new(env.secret(PASSWORD_BINDING).ok()?.to_string());
         Some(Self {
             session_scope: format!("{}\0{}", metadata.id, origin),
-            origin,
             owner: OwnerLogin::configured(&username, &password)?,
-            data: Repository(env.bucket(BUCKET_BINDING).ok()?),
-            swap,
-            theme,
         })
     }
 }
@@ -139,14 +140,17 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
         || !(site_origin(&url) || is_local_https(&url))
     {
         problem(421, "请使用本站的 HTTPS 地址。")
+    } else if let Ok(bucket) = env.bucket(BUCKET_BINDING) {
+        let studio = Studio {
+            origin: url.origin().ascii_serialization(),
+            data: Repository(bucket),
+            swap: routes::studio(url.path())
+                && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
+            theme: appearance::preference(&request.headers().get("cookie")?.unwrap_or_default()),
+        };
+        dispatch(&mut request, &studio, &url, &env).await
     } else {
-        let swap = routes::studio(url.path())
-            && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main");
-        let theme = appearance::preference(&request.headers().get("cookie")?.unwrap_or_default());
-        match Studio::configured(&env, url.origin().ascii_serialization(), swap, theme) {
-            Some(studio) => dispatch(&mut request, &studio, &url).await,
-            None => problem(503, "站点尚未就绪，请检查 Studio 登录配置和私有存储绑定。"),
-        }
+        problem(503, "站点尚未就绪，请检查私有存储绑定。")
     };
     let mut response = match result {
         Ok(response) => response,
@@ -182,7 +186,12 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
     Ok(response)
 }
 
-async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<Response> {
+async fn dispatch(
+    request: &mut Request,
+    studio: &Studio,
+    url: &Url,
+    env: &Env,
+) -> Result<Response> {
     if url.origin().ascii_serialization() != studio.origin || url.scheme() != "https" {
         return problem(421, "请使用 Studio 的专用 HTTPS 地址。");
     }
@@ -195,33 +204,45 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
         return problem(403, "表单来源无效，请在当前 Studio 页面重新提交。");
     }
     let path = url.path();
-    if path.starts_with(site_icons::PREFIX) && read {
-        return site_icons::read(studio, path, method == Method::Head).await;
-    }
-    if read && let routes::Reader::PublishedImage(kind, slug, image) = routes::reader(path) {
-        return media::published_download(studio, kind, slug, image, method == Method::Head).await;
-    }
     if !routes::studio(path) {
-        return if read {
-            publishing::read(studio, url, request).await
-        } else {
-            Response::error("仅支持读取。", 405)
-        };
-    }
-    match (path, read) {
-        (STUDIO_THEME, true) => return studio_theme(request),
-        (LOGIN, true) => return login_page(studio, 200, None).await,
-        (LOGIN, false) => return login(request, studio, url).await,
-        _ => {}
+        if !read {
+            return Response::error("仅支持读取。", 405);
+        }
+        if path.starts_with(site_icons::PREFIX) {
+            return site_icons::read(studio, path, method == Method::Head).await;
+        }
+        if let routes::Reader::PublishedImage(kind, slug, image) = routes::reader(path) {
+            return media::published_download(studio, kind, slug, image, method == Method::Head)
+                .await;
+        }
+        return publishing::read(studio, url, request).await;
     }
 
-    let Some(token_hash) = cookie(request.headers())?
-        .as_deref()
-        .and_then(|raw| session_hash(&studio.session_scope, raw))
-    else {
-        return unauthorized(read);
+    // Fail closed for the entire Studio namespace, including existing sessions.
+    let Some(auth) = StudioAuth::configured(env, &studio.origin) else {
+        return problem(503, "Studio 尚未就绪，请检查登录配置和版本绑定。");
     };
-    let Some(grant) = studio.data.session(&token_hash).await? else {
+    match (path, read) {
+        (STUDIO_THEME, true) => return studio_theme(request),
+        (LOGIN, false) => return login(request, studio, url, &auth).await,
+        _ => {}
+    }
+    let token_hash = cookie(request.headers())?
+        .as_deref()
+        .and_then(|raw| session_hash(&auth.session_scope, raw));
+    drop(auth);
+    let session = match token_hash {
+        Some(hash) => studio.data.session(&hash).await?.map(|grant| (hash, grant)),
+        None => None,
+    };
+    if path == LOGIN {
+        return if session.is_some() {
+            redirect(crate::content::STUDIO_URL)
+        } else {
+            login_page(studio, 200, None).await
+        };
+    }
+    let Some((token_hash, grant)) = session else {
         return unauthorized(read);
     };
     match (path, read) {
@@ -275,8 +296,18 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
                 None => missing(),
             };
         }
-        if matches!(path, "/studio" | "/studio/") {
-            return redirect("/studio/articles");
+        let home = crate::content::STUDIO_URL;
+        if matches!(path, "/studio/" | "/studio/articles") {
+            let mut canonical = home.to_owned();
+            if let Some(query) = url.query() {
+                canonical.push('?');
+                canonical.push_str(query);
+            }
+            return redirect(&canonical);
+        }
+        if path == home {
+            let context = ListContext::parse(Kind::Article, url.query());
+            return list(studio, &grant, context, url, false).await;
         }
     }
     if path == "/studio/logout" && !read {
@@ -692,7 +723,12 @@ struct LoginForm {
     password: String,
 }
 
-async fn login(request: &mut Request, studio: &Studio, url: &Url) -> Result<Response> {
+async fn login(
+    request: &mut Request,
+    studio: &Studio,
+    url: &Url,
+    auth: &StudioAuth,
+) -> Result<Response> {
     // Cloudflare supplies this header for Internet requests. Local TLS has one loopback source.
     let client = request
         .headers()
@@ -721,14 +757,14 @@ async fn login(request: &mut Request, studio: &Studio, url: &Url) -> Result<Resp
             .set("retry-after", &delay.to_string())?;
         return Ok(response);
     }
-    if !studio.owner.accepts(&username, &password) {
+    if !auth.owner.accepts(&username, &password) {
         return login_page(studio, 401, Some("账号或密码不正确。")).await;
     }
     let raw = random_hex::<32>()?;
-    let hash = session_hash(&studio.session_scope, &raw).expect("generated token is valid");
+    let hash = session_hash(&auth.session_scope, &raw).expect("generated token is valid");
     let csrf = random_hex::<32>()?;
     studio.data.start_session(&hash, &csrf).await?;
-    with_cookie(redirect("/studio/articles")?, &raw, SESSION_SECONDS)
+    with_cookie(redirect(crate::content::STUDIO_URL)?, &raw, SESSION_SECONDS)
 }
 
 fn login_group(client: IpAddr) -> u8 {
