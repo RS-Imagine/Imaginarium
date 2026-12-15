@@ -1,7 +1,51 @@
 //! Turns public Markdown into a narrowly controlled HTML fragment and an optional outline.
-use std::collections::HashSet;
+use std::{collections::HashMap, fmt};
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
+
+// Shared by the editor, Worker and R2 reads. Measure UTF-8 after CRLF
+// normalization, independently of form encoding and snapshot JSON escaping.
+pub(crate) const MARKDOWN_LIMIT: usize = 1024 * 1024;
+pub(crate) const TOO_LONG: &str = "正文超过 1 MiB（UTF-8），请拆分后再保存。";
+const TOO_COMPLEX: &str = "Markdown 排版过于复杂，请减少嵌套、表格或标题后重试。";
+
+pub(crate) fn check_source(source: &str) -> Result<(), &'static str> {
+    if source.len() > MARKDOWN_LIMIT {
+        return Err(TOO_LONG);
+    }
+    // Bound the parser's first-pass syntax tree before collecting events.
+    // In particular, unmatched inline delimiters still allocate nodes.
+    const MARKERS: usize = 192 * 1024;
+    if source.len() > MARKERS
+        && source
+            .bytes()
+            .filter(|c| {
+                matches!(
+                    c,
+                    b'[' | b']' | b'<' | b'>' | b'*' | b'_' | b'~' | b'|' | b'`' | b'\\'
+                )
+            })
+            .nth(MARKERS)
+            .is_some()
+    {
+        return Err(TOO_COMPLEX);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct BoundedHtml(String);
+
+impl fmt::Write for BoundedHtml {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        // Refuse expansion while writing, not after allocating the whole page.
+        if self.0.len() + text.len() > 6 * MARKDOWN_LIMIT {
+            return Err(fmt::Error);
+        }
+        self.0.push_str(text);
+        Ok(())
+    }
+}
 
 #[derive(PartialEq, Debug)]
 pub struct Heading {
@@ -15,6 +59,14 @@ pub struct Markdown {
     pub headings: Vec<Heading>,
 }
 
+fn preview_error(message: &'static str) -> Markdown {
+    // Only the renderer's fixed notices are used here, never source HTML.
+    Markdown {
+        html: message.to_owned(),
+        headings: Vec::new(),
+    }
+}
+
 pub fn render(source: &str, heading_prefix: &str) -> Markdown {
     render_markdown(
         source,
@@ -24,13 +76,13 @@ pub fn render(source: &str, heading_prefix: &str) -> Markdown {
         cfg!(target_arch = "wasm32"),
         None,
     )
-    .expect("draft Markdown renders without publication checks")
+    .unwrap_or_else(preview_error)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "studio-live-client"))]
 pub(crate) fn render_live(source: &str, private_media: bool) -> Markdown {
     render_markdown(source, "studio-live-", None, false, private_media, None)
-        .expect("live Markdown renders without publication checks")
+        .unwrap_or_else(preview_error)
 }
 
 #[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
@@ -66,20 +118,26 @@ fn render_markdown(
     private_media: bool,
     mut image_url: Option<&mut dyn FnMut(&str) -> Option<String>>,
 ) -> Result<Markdown, &'static str> {
+    check_source(source)?;
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_HEADING_ATTRIBUTES;
     let mut input = Parser::new_ext(source, options);
     let mut output = Vec::new();
     let mut headings = Vec::new();
-    let mut ids = HashSet::from([
-        "main".to_owned(),
-        "contents-title".to_owned(),
-        "article-info-title".to_owned(),
+    // Remember the next free suffix per base rather than rescanning all
+    // previous duplicates for every explicit heading ID.
+    let mut ids = HashMap::from([
+        ("main".to_owned(), 2usize),
+        ("contents-title".to_owned(), 2),
+        ("article-info-title".to_owned(), 2),
     ]);
     let mut links = Vec::new();
     let mut images = Vec::new();
 
     while let Some(event) = input.next() {
+        if output.len() >= 128 * 1024 {
+            return Err(TOO_COMPLEX);
+        }
         match event {
             Event::Html(_) | Event::InlineHtml(_) => {
                 if publication.is_some() {
@@ -87,6 +145,9 @@ fn render_markdown(
                 }
             }
             Event::Start(Tag::Heading { level, id, .. }) => {
+                if headings.len() >= 4096 {
+                    return Err(TOO_COMPLEX);
+                }
                 let level = level.max(HeadingLevel::H2);
                 let index = headings.len() + 1;
                 let base = id
@@ -96,11 +157,17 @@ fn render_markdown(
                     .unwrap_or_else(|| format!("heading-{index}"));
                 let candidate = format!("{heading_prefix}{base}");
                 let mut id = candidate.clone();
-                let mut suffix = 2;
-                while !ids.insert(id.clone()) {
-                    id = format!("{candidate}-{suffix}");
-                    suffix += 1;
+                if let Some(mut suffix) = ids.get(&candidate).copied() {
+                    loop {
+                        id = format!("{candidate}-{suffix}");
+                        suffix += 1;
+                        if !ids.contains_key(&id) {
+                            break;
+                        }
+                    }
+                    ids.insert(candidate, suffix);
                 }
+                ids.insert(id.clone(), 2);
                 headings.push(Heading {
                     id: id.clone(),
                     label: String::new(),
@@ -232,10 +299,10 @@ fn render_markdown(
             .unwrap_or_else(|| "章节".to_owned());
     }
 
-    let mut result = String::new();
-    html::push_html(&mut result, output.into_iter());
+    let mut result = BoundedHtml::default();
+    html::write_html_fmt(&mut result, output.into_iter()).map_err(|_| TOO_COMPLEX)?;
     Ok(Markdown {
-        html: result,
+        html: result.0,
         headings,
     })
 }

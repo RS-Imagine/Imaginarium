@@ -1,6 +1,8 @@
 //! Same-document Studio navigation. The Rust Worker still owns rendering and authorization.
 #[path = "../content_switch.rs"]
 mod content_switch;
+#[path = "media_client.rs"]
+mod media_client;
 use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
 use std::{
     cell::{Cell, RefCell},
@@ -24,7 +26,6 @@ struct Load {
     draft: bool,
     auto: bool,
     logout: bool,
-    insert_image: bool,
 }
 
 const EDITOR_FIELDS: &[&str] = &[
@@ -42,6 +43,7 @@ struct Shell {
     origin: String,
     request: RefCell<Option<AbortController>>,
     generation: Cell<u64>,
+    picker_generation: Cell<u64>,
     feedback: RefCell<Option<ReadFeedback>>,
     posting: Cell<bool>,
     edited_while_posting: Cell<bool>,
@@ -74,6 +76,7 @@ fn start() -> Result<()> {
         doc,
         request: RefCell::new(None),
         generation: Cell::new(0),
+        picker_generation: Cell::new(0),
         feedback: RefCell::new(None),
         posting: Cell::new(false),
         edited_while_posting: Cell::new(false),
@@ -253,6 +256,31 @@ impl Shell {
         .then_some(url)
     }
 
+    fn select_article(&self, link: &Element, id: &str) -> Result<()> {
+        let panel = self.doc.get_element_by_id(id).ok_or("article")?;
+        if let Some(active) = self
+            .doc
+            .query_selector("[data-select-article][aria-current]")?
+        {
+            active.remove_attribute("aria-current")?;
+        }
+        if let Some(previous) = self
+            .doc
+            .query_selector(".studio-article-selection:not([hidden])")?
+        {
+            previous.set_attribute("hidden", "")?;
+        }
+        link.set_attribute("aria-current", "true")?;
+        panel.remove_attribute("hidden")?;
+        let bounds = panel.get_bounding_client_rect();
+        if bounds.top() > self.win.inner_height()?.as_f64().unwrap_or_default() - 100.
+            || bounds.bottom() < 0.
+        {
+            focus_fragment(&self.doc, &format!("#{id}"));
+        }
+        Ok(())
+    }
+
     fn click(self: &Rc<Self>, event: Event) {
         let Some(mouse) = event.dyn_ref::<MouseEvent>() else {
             return;
@@ -267,6 +295,10 @@ impl Shell {
             return;
         }
         let Some(element) = node(&event) else { return };
+        if self.media_click(&element) {
+            event.prevent_default();
+            return;
+        }
         if let Ok(Some(button)) = element.closest("#studio-show-writing, #studio-show-preview") {
             event.prevent_default();
             self.editor_mode(button.id() == "studio-show-preview");
@@ -295,6 +327,12 @@ impl Shell {
         let Some(href) = link.get_attribute("href") else {
             return;
         };
+        if let Some(id) = link.get_attribute("data-select-article")
+            && self.select_article(&link, &id).is_ok()
+        {
+            event.prevent_default();
+            return;
+        }
         if href.starts_with('#') {
             event.prevent_default();
             if !self.posting.get() {
@@ -358,8 +396,47 @@ impl Shell {
         if event.default_prevented() || form.closest(".studio-shell").ok().flatten().is_none() {
             return;
         }
+        if form.id() == "studio-media-upload"
+            && self
+                .doc
+                .get_element_by_id("studio-image")
+                .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                .and_then(|el| el.files())
+                .and_then(|files| files.item(0))
+                .is_some_and(|file| file.size() > crate::image_format::MAX_FILE as f64)
+        {
+            event.prevent_default();
+            let message = "图片超过 10 MiB，请缩小后重试。";
+            if self.doc.get_element_by_id("studio-picker-status").is_some() {
+                self.picker_status(message);
+            } else {
+                self.error(message);
+            }
+            return;
+        }
+        if form
+            .closest("#studio-media-picker")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            event.prevent_default();
+            self.picker_submit(&form);
+            return;
+        }
         if self.posting.get() {
             event.prevent_default();
+            return;
+        }
+        // Validate after opening the disclosure so native feedback can focus
+        // the invalid field. Without Wasm the server returns the expanded form.
+        if form.id() == "site-form"
+            && let Ok(Some(field)) = self.doc.query_selector("[form=site-form]:invalid")
+            && let Ok(Some(group)) = field.closest("details")
+        {
+            event.prevent_default();
+            let _ = group.set_attribute("open", "");
+            form.report_validity();
             return;
         }
         let action = form.get_attribute("action").unwrap_or_default();
@@ -371,9 +448,7 @@ impl Shell {
             return;
         }
         event.prevent_default();
-        if self.composing.get()
-            || (form.id() != "studio-short-upload" && !self.may_navigate(Some(&form)))
-        {
+        if self.composing.get() || !self.may_navigate(Some(&form)) {
             return;
         }
         let submitter = event
@@ -433,7 +508,6 @@ impl Shell {
                 posting,
                 search,
                 draft: form.id() == "studio-edit-form",
-                insert_image: form.id() == "studio-short-upload",
                 auto,
                 logout,
             },
@@ -443,6 +517,14 @@ impl Shell {
 
     fn input(self: &Rc<Self>, event: Event) {
         let Some(element) = node(&event) else { return };
+        if element
+            .closest("#studio-media-picker")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
         // Cancel stale reads even before IME text is committed. Never replace
         // the control or run search/autosave partway through composition.
         if !self.posting.get() && self.request.borrow().is_some() {
@@ -462,16 +544,15 @@ impl Shell {
             self.cancel_autosave();
             return;
         }
-        // Publication slugs are associated with the header form by its ID,
-        // not by ancestry. Treat them like fields inside the form.
+        // The publication slug and settings across multiple disclosures
+        // share a form by ID, including select and textarea controls.
         let form = element
-            .dyn_ref::<HtmlInputElement>()
-            .and_then(HtmlInputElement::form)
-            .map(Element::from)
+            .get_attribute("form")
+            .and_then(|id| self.doc.get_element_by_id(&id))
             .or_else(|| element.closest("form").ok().flatten());
         if let Some(form) = form
             && form
-                .matches("#main form[method=post]:not(#studio-edit-form, #studio-short-upload)")
+                .matches("#main form[method=post]:not(#studio-edit-form)")
                 .unwrap_or(false)
         {
             let _ = form.set_attribute("data-im-changed", "");
@@ -601,7 +682,13 @@ impl Shell {
         };
         if !form.check_validity() {
             if auto {
-                self.autosave_status("请补齐必填项后再自动保存。");
+                let reason = self
+                    .doc
+                    .get_element_by_id("draft-markdown")
+                    .and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
+                    .and_then(|body| body.validation_message().ok())
+                    .filter(|s| !s.is_empty());
+                self.autosave_status(reason.as_deref().unwrap_or("请补齐必填项后再自动保存。"));
             } else {
                 form.report_validity();
             }
@@ -667,7 +754,7 @@ impl Shell {
         }
         let before = self.editor_values();
         spawn_local(async move {
-            let result = s.receive(url, body, mode.posting).await;
+            let result = s.receive(url, body, mode.posting, false).await;
             if version != s.generation.get() {
                 return;
             }
@@ -691,12 +778,7 @@ impl Shell {
                 return;
             }
             // A slow settings / upload response must not erase subsequent edits.
-            if mode.posting
-                && !mode.draft
-                && !mode.logout
-                && !mode.insert_image
-                && s.edited_while_posting.get()
-            {
+            if mode.posting && !mode.draft && !mode.logout && s.edited_while_posting.get() {
                 s.status("");
                 s.error("提交期间有新输入，已保留在当前页面。请核对保存结果。");
                 return;
@@ -894,6 +976,7 @@ impl Shell {
         url: Url,
         body: Option<JsValue>,
         posting: bool,
+        picker: bool,
     ) -> Result<(String, String, u16)> {
         let controller = AbortController::new()?;
         let options = RequestInit::new();
@@ -907,7 +990,10 @@ impl Shell {
         }
         url.set_hash("");
         let request = Request::new_with_str_and_init(&url.href(), &options)?;
-        *self.request.borrow_mut() = Some(controller.clone());
+        // A picker must not abort or take over an in-flight draft save.
+        if !picker {
+            *self.request.borrow_mut() = Some(controller.clone());
+        }
         let receive = async {
             let response: Response = JsFuture::from(self.win.fetch_with_request(&request))
                 .await?
@@ -974,52 +1060,6 @@ impl Shell {
         {
             return Err(error());
         }
-        if mode.insert_image {
-            let added = url.search_params().get("added").ok_or_else(error)?;
-            let path = format!("/studio/media/{added}");
-            if url.pathname() != "/studio/media"
-                || crate::studio_identifiers::private_media(&path).is_none()
-            {
-                return Err(error());
-            }
-            // Insert at the current caret; never replace a user's selection
-            // or any text typed while the image was uploading.
-            let source = self
-                .doc
-                .get_element_by_id("draft-markdown")
-                .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
-                .ok_or_else(error)?;
-            let end = source
-                .selection_end()
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| source.value().encode_utf16().count() as u32);
-            source
-                .set_range_text_with_start_and_end(
-                    &format!(
-                        "
-![图片描述]({path})
-"
-                    ),
-                    end,
-                    end,
-                )
-                .map_err(|_| "图片已上传，请从私有图片库复制引用。".to_owned())?;
-            if let Some(form) = self
-                .doc
-                .get_element_by_id("studio-short-upload")
-                .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
-            {
-                form.reset();
-            }
-            if let Some(panel) = self.doc.get_element_by_id("studio-short-media") {
-                let _ = panel.remove_attribute("open");
-            }
-            self.editor_mode(false);
-            self.hints();
-            let _ = source.focus();
-            return Ok(());
-        }
         if mode.draft {
             self.update_editor(&incoming, newer)
                 .map_err(|_| "保存响应不能确认，当前输入已保留。".to_owned())?;
@@ -1034,24 +1074,34 @@ impl Shell {
             let _ = incoming.set_attribute("data-im-enter", "");
         }
         let current = self.doc.get_element_by_id("main").ok_or_else(error)?;
+        if mode.posting
+            && let Ok(groups) = current.query_selector_all(".studio-settings details[open]")
+        {
+            for i in 0..groups.length() {
+                if let Some(group) = groups.item(i).and_then(|n| n.dyn_into::<Element>().ok())
+                    && let Some(next) = parsed.get_element_by_id(&group.id())
+                {
+                    let _ = next.set_attribute("open", "");
+                }
+            }
+        }
         current
             .parent_node()
             .ok_or_else(error)?
             .replace_child(&incoming, &current)
             .map_err(|_| error())?;
-        // Keep the shell and browser URL stable. Only update the active rail state and main region.
+        // Use the server's section, not the URL: /studio/authors lives in Settings.
+        let selected = parsed
+            .query_selector(".studio-nav a[aria-current]")
+            .ok()
+            .flatten()
+            .and_then(|link| link.get_attribute("href"));
         if let Ok(menu) = self.doc.query_selector_all(".studio-nav a[href]") {
             for i in 0..menu.length() {
                 let Some(link) = menu.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
                     continue;
                 };
-                let active = link.get_attribute("href").is_some_and(|path| {
-                    self.target(&href).is_some_and(|current| {
-                        let actual = current.pathname();
-                        actual == path || actual.starts_with(&format!("{path}/"))
-                    })
-                });
-                if active {
+                if link.get_attribute("href") == selected {
                     let _ = link.set_attribute("aria-current", "location");
                 } else {
                     let _ = link.remove_attribute("aria-current");
@@ -1077,13 +1127,12 @@ impl Shell {
     }
 
     fn mounted(&self) {
+        if let Some(trigger) = self.doc.get_element_by_id("studio-choose-image") {
+            let _ = trigger.remove_attribute("hidden");
+        }
         if self.doc.get_element_by_id("studio-edit-form").is_some() {
             self.editor_mode(false);
-            for id in [
-                "studio-live-page",
-                "studio-live-switch",
-                "studio-short-media",
-            ] {
+            for id in ["studio-live-page", "studio-live-switch"] {
                 if let Some(e) = self
                     .doc
                     .get_element_by_id(id)
@@ -1136,13 +1185,14 @@ impl Shell {
             let length = markdown.chars().filter(|c| !c.is_whitespace()).count();
             count.set_text_content(Some(&format!("{length} 字")));
         }
-        let message = if markdown.len() > 128 * 1024 {
-            Some("正文超过 128 KiB。")
-        } else if markdown.trim().is_empty() {
-            Some("输入 Markdown 后在这里预览。")
-        } else {
-            None
-        };
+        let error = crate::markdown::check_source(&markdown).err();
+        source.set_custom_validity(error.unwrap_or_default());
+        let message = error.or_else(|| {
+            markdown
+                .trim()
+                .is_empty()
+                .then_some("输入 Markdown 后在这里预览。")
+        });
         hint.set_hidden(message.is_none());
         if let Some(message) = message {
             hint.set_text_content(Some(message));

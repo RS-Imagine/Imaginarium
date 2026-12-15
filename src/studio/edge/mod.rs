@@ -239,7 +239,7 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     }
     if path == authors::PAGE {
         return if read {
-            authors::page(&grant, url)
+            site::page(studio, &grant, url).await
         } else {
             authors::save(request, studio, &grant, &token_hash).await
         };
@@ -390,6 +390,7 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
     let mut next = cursor.map(|value| value.into_owned());
     let mut rows = Vec::new();
     let mut inspected = 0;
+    let mut counts = Some([0usize; 3]);
     let needle = filter.keyword.to_lowercase();
     // R2 cursors represent all candidates, not just matches. Bound the scan
     // and preserve the first unscanned cursor, even on a page with no hits.
@@ -407,13 +408,32 @@ async fn list(studio: &Studio, grant: &Grant, context: ListContext, url: &Url) -
             .try_filter_map(|draft| async move { Ok(draft) })
             .try_collect()
             .await?;
-        rows.extend(found);
+        for row in found {
+            if kind == Kind::Article {
+                if let Some(live) = row.publication.visible() {
+                    if let Some(counts) = counts.as_mut() {
+                        counts[0] += 1;
+                        counts[if live { 1 } else { 2 }] += 1;
+                    }
+                    if !filter.publication.matches(live) {
+                        continue;
+                    }
+                } else {
+                    counts = None;
+                    if filter.publication != PublicationFilter::All {
+                        continue;
+                    }
+                }
+            }
+            rows.push(row);
+        }
         if next.is_none() || rows.len() == DRAFT_PAGE_SIZE as usize {
             break;
         }
     }
     let total = (first && next.is_none()).then_some(inspected);
-    let listing = ui::draft_list(context, &rows, total, filter, &grant.csrf);
+    let counts = counts.filter(|_| kind == Kind::Article && total.is_some());
+    let listing = ui::draft_list(context, &rows, total, filter, counts, &grant.csrf);
     let location = kind.list_url();
     let mut destination = url.clone();
     destination.set_query(None);
@@ -464,7 +484,9 @@ async fn private_list_row(
     mut draft: Draft,
 ) -> Result<Option<DraftListRow>> {
     let state = match studio.data.publication(kind, &draft.id).await {
-        Ok(state) if filter.matches(state.visible.is_some()) => Some(state),
+        Ok(state) if kind == Kind::Article || filter.matches(state.visible.is_some()) => {
+            Some(state)
+        }
         Ok(_) => return Ok(None),
         Err(_) if filter == PublicationFilter::All && needle.is_empty() => None,
         Err(error) => return Err(error),
@@ -512,6 +534,8 @@ async fn private_list_row(
                 };
                 draft.fields.summary = snippet;
             }
+            // Cards only need the excerpt, not a page of full-size bodies.
+            draft.fields.markdown = String::new();
         }
         let publication = match &state {
             None => PublicationStatus::Unknown,
@@ -534,56 +558,62 @@ async fn private_list_row(
             draft,
             publication,
             publish_generation,
+            article_path: None,
         }));
     }
-    let slug = state
+    let article_path = state
         .as_ref()
-        .and_then(|state| state.slug.as_deref())
-        .unwrap_or_default();
-    let live = state
-        .as_ref()
-        .and_then(|state| state.visible.as_ref())
-        .map(|visible| visible.revision);
-    // List metadata contains a summary excerpt. Read the full summary when
-    // title and canonical slug alone cannot settle a keyword match.
-    let needs_full_summary = !needle.is_empty()
-        && !draft.fields.title.to_lowercase().contains(needle)
-        && !slug.to_lowercase().contains(needle);
-    let header = if needs_full_summary {
+        .filter(|s| s.generation > 0)
+        .map(|s| routes::detail_path(kind, s.slug.as_deref().unwrap_or(&draft.id)));
+    let path = article_path.as_deref().unwrap_or_default();
+    // Older list entries lack a revision. A metadata summary may also be
+    // truncated, so check the full header before rejecting a keyword.
+    if draft.revision == 0
+        || (!needle.is_empty()
+            && !matches_article_keyword(&draft.fields.title, &draft.fields.summary, path, needle))
+    {
         let Some(header) = studio.data.draft_header(kind, &draft.id).await? else {
             return Ok(None);
         };
-        Some(header)
-    } else if live.is_some() {
-        studio
-            .data
-            .draft_header(kind, &draft.id)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    let publication = match (state.is_some(), live, header.as_ref().map(|h| h.revision)) {
-        (true, None, _) => PublicationStatus::Draft,
-        (true, Some(live), Some(rev)) if live != 0 && live == rev => PublicationStatus::Published,
-        (true, Some(live), Some(rev)) if live != 0 && rev > live => PublicationStatus::Changed,
-        _ => PublicationStatus::Unknown,
-    };
-    if let Some(header) = header {
+        draft.revision = header.revision;
+        draft.fields.dates = header.dates();
         draft.fields.title = header.title;
         draft.fields.summary = header.summary;
+        draft.fields.authors = header.authors;
+        draft.fields.author_names = header.author_names;
         draft.updated_at = header.updated_at;
     }
     if !needle.is_empty()
-        && !matches_article_keyword(&draft.fields.title, &draft.fields.summary, slug, needle)
+        && !matches_article_keyword(&draft.fields.title, &draft.fields.summary, path, needle)
     {
         return Ok(None);
     }
+    if draft.fields.dates.date.is_none()
+        && let Some(original) = state.as_ref().and_then(|s| s.original.as_ref())
+    {
+        draft.fields.dates.date = original.date.clone().or_else(|| {
+            ui::beijing_time(original.first_at).map(|day| day.date_naive().to_string())
+        });
+    }
+    let publication = match &state {
+        Some(s) => match &s.visible {
+            None if s.generation > 0 => PublicationStatus::Withdrawn,
+            None => PublicationStatus::Draft,
+            Some(live) if live.revision > 0 && live.revision == draft.revision => {
+                PublicationStatus::Published
+            }
+            Some(live) if live.revision > 0 && live.revision < draft.revision => {
+                PublicationStatus::Changed
+            }
+            _ => PublicationStatus::Unknown,
+        },
+        None => PublicationStatus::Unknown,
+    };
     Ok(Some(DraftListRow {
         draft,
         publication,
         publish_generation: None,
+        article_path,
     }))
 }
 
@@ -675,12 +705,30 @@ async fn save(
     token_hash: &str,
 ) -> Result<Response> {
     let kind = context.kind;
-    let form: DraftForm = match read_form(request, 48 * 1024).await {
+    // Native form posts turn LF into %0D%0A. Other UTF-8 bytes take at
+    // most three wire bytes each. Keep this allowance local to draft saves.
+    const FORM_LIMIT: usize = 6 * crate::markdown::MARKDOWN_LIMIT + 24 * 1024;
+    let form: DraftForm = match read_form(request, FORM_LIMIT).await {
         Ok(form) => form,
         Err(rejection) => return rejection.response(),
     };
     if !accepts_csrf(grant, &form.csrf) {
         return invalid_form();
+    }
+    // Do not feed a body-sized author list into deduplication or echo
+    // unbounded fields back into the HTML error page.
+    if [
+        form.title.as_str(),
+        &form.summary,
+        &form.authors,
+        form.author_names.as_deref().unwrap_or_default(),
+        form.date.as_deref().unwrap_or_default(),
+        form.updated.as_deref().unwrap_or_default(),
+    ]
+    .iter()
+    .any(|field| field.len() > 4096)
+    {
+        return problem(413, "标题、摘要、署名或日期过长，请检查后再保存。");
     }
     let (id, revision) = match (id, form.draft_id.as_deref(), form.revision) {
         (None, Some(id), None) if valid_id(id) => (id, None),
@@ -731,6 +779,9 @@ async fn save(
         markdown: form.markdown,
     };
     fields.normalize(kind);
+    if fields.markdown.len() > crate::markdown::MARKDOWN_LIMIT {
+        return problem(413, crate::markdown::TOO_LONG);
+    }
     let validation = if let Some(prior) = prior_dates
         && prior.date != fields.dates.date
         && studio.data.publication(kind, id).await?.generation != 0

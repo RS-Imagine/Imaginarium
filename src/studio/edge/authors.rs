@@ -1,11 +1,11 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
-use worker::{Request, Response, Result, Url};
+use worker::{Request, Response, Result};
 
 use super::{
     Studio, accepts_csrf, invalid_form, media, missing, problem, read_form, redirect,
     repository::{Grant, absent, encode, matching},
-    screen_at, unauthorized,
+    unauthorized,
 };
 use crate::studio::{model::Kind, private_image_id, routes};
 
@@ -72,38 +72,28 @@ pub(super) fn links<'a>(
     }
 }
 
-pub(super) fn page(grant: &Grant, url: &Url) -> Result<Response> {
-    let saved = url
-        .query_pairs()
-        .any(|(key, value)| key == "saved" && value == "1");
-    screen_at(
-        200,
-        grant,
-        None,
-        "作者头像",
-        rsx! {
-            header { class: "studio-page-heading", h1 { "作者头像" } }
-            section { class: "panel glass-surface studio-editor glass-reading", aria_label: "设置作者头像",
-                if saved { p { role: "status", "头像设置已保存。" } }
-                form { class: "studio-login-form", action: PAGE, method: "post",
-                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                    div { class: "studio-field",
-                        label { r#for: "author-name", "署名姓名" }
-                        input { id: "author-name", name: "name", required: true, maxlength: "80" }
-                    }
-                    div { class: "studio-field",
-                        label { r#for: "author-image", "私有 PNG 图片地址（可留空恢复首字）" }
-                        input { id: "author-image", name: "image_url", maxlength: "80", placeholder: "/studio/media/….png" }
-                    }
-                    p { class: "studio-muted", "先上传 PNG，然后粘贴 /studio/media/ 开头的图片路径。作者姓名要和稿件署名一致。只有出现在已发布稿件中的作者头像才可公开读取。" }
-                    div { class: "studio-actions",
-                        button { class: "studio-button is-primary", r#type: "submit", "保存头像设置" }
-                        a { class: "studio-button", href: media::PAGE, "上传私有图片" }
-                    }
-                }
+pub(super) fn avatar_form(grant: &Grant) -> Element {
+    rsx! {
+        form { class: "studio-setting-fields", action: PAGE, method: "post", aria_label: "作者头像",
+            input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+            h3 { "作者头像" }
+            div { class: "studio-field",
+                label { r#for: "author-name", "署名姓名" }
+                input { id: "author-name", name: "name", required: true, maxlength: "80" }
             }
-        },
-    )
+            div { class: "studio-field",
+                label { r#for: "author-image", "私有 PNG 图片地址（可留空恢复首字）" }
+                input { id: "author-image", name: "image_url", maxlength: "80", placeholder: "/studio/media/….png" }
+            }
+            p { class: "studio-muted", "姓名须与稿件署名一致。单独保存头像后，已发布稿件中的该作者头像会立即更新。" }
+            div { class: "studio-setting-actions",
+                button { id: "studio-choose-image", class: "studio-button", r#type: "button", hidden: true,
+                    aria_controls: "studio-media-picker", "从图库选择" }
+                a { class: "studio-button", href: media::PAGE, "上传私有图片" }
+                button { class: "studio-button is-primary", r#type: "submit", "保存头像设置" }
+            }
+        }
+    }
 }
 
 pub(super) async fn save(

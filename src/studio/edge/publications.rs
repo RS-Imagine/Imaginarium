@@ -17,7 +17,7 @@ use super::{
 const PREFIX: &str = "studio/v1/publication";
 const LIST_PAGE_SIZE: u32 = 20;
 // Control characters in bounded Markdown can expand to six bytes in JSON.
-const SNAPSHOT_LIMIT: u64 = 64 * 1024;
+const SNAPSHOT_LIMIT: u64 = 6 * crate::markdown::MARKDOWN_LIMIT as u64 + 16 * 1024;
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Publication {
@@ -51,6 +51,29 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn characters(&self) -> usize {
+        self.searchable.as_ref().map_or_else(
+            || SearchText::from_public_markdown(&self.fields.markdown).characters(),
+            SearchText::characters,
+        )
+    }
+
+    fn encode(mut self) -> Result<Vec<u8>> {
+        let mut bytes = encode(&self)?;
+        // The search cache duplicates the body. Omit it when it would
+        // overflow a backup record; search already derives missing caches.
+        if bytes.len() > crate::imaginarium_backup::MAX_RECORD_BYTES
+            && self.searchable.take().is_some()
+        {
+            bytes = encode(&self)?;
+        }
+        // Never advance a publication gate to an unreadable snapshot.
+        if bytes.len() as u64 > SNAPSHOT_LIMIT {
+            return Err(invalid_object());
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn dates(&self, kind: Kind) -> Result<PublishedDates> {
         self.fields
             .dates
@@ -69,6 +92,7 @@ pub(super) struct PublishedEntry {
     pub(super) title: String,
     pub(super) summary: String,
     pub(super) dates: PublishedDates,
+    pub(super) characters: Option<usize>,
     /// Older releases omitted byline metadata. Their published snapshots are still readable.
     pub(super) authors: Option<Vec<String>>,
 }
@@ -196,6 +220,9 @@ impl Repository {
                     original.first_at.to_string(),
                 ),
             ]);
+            if kind == Kind::Article {
+                metadata.insert("characters".into(), snapshot.characters().to_string());
+            }
             if let Some(value) = &original.date {
                 metadata.insert("date".to_owned(), value.clone());
             }
@@ -215,7 +242,7 @@ impl Repository {
                 metadata.insert("summary".to_owned(), excerpt);
             }
             self.0
-                .put(&body_key, encode(&snapshot)?)
+                .put(&body_key, snapshot.encode()?)
                 .only_if(absent())
                 .execute()
                 .await?
@@ -397,6 +424,7 @@ impl Repository {
                     None => id.to_owned(),
                     _ => return Err(invalid_object()),
                 },
+                characters: meta.remove("characters").and_then(|n| n.parse().ok()),
                 authors: meta
                     .remove("authors")
                     .map(|value| serde_json::from_str(&value).map_err(|_| invalid_object()))
@@ -457,15 +485,17 @@ fn snapshot_key(kind: Kind, id: &str, snapshot: &str) -> Result<String> {
 }
 
 pub(super) fn short_excerpt(markdown: &str) -> String {
-    pulldown_cmark::Parser::new(markdown)
-        .filter_map(|event| match event {
-            pulldown_cmark::Event::Text(text) | pulldown_cmark::Event::Code(text) => Some(text),
-            _ => None,
-        })
-        .map(|text| text.to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(144)
-        .collect()
+    let mut excerpt = String::new();
+    for event in pulldown_cmark::Parser::new(markdown) {
+        if let pulldown_cmark::Event::Text(text) | pulldown_cmark::Event::Code(text) = event {
+            if !excerpt.is_empty() {
+                excerpt.push(' ');
+            }
+            excerpt.extend(text.chars().take(144 - excerpt.chars().count()));
+            if excerpt.chars().count() == 144 {
+                break;
+            }
+        }
+    }
+    excerpt
 }

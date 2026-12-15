@@ -193,13 +193,6 @@ pub(super) fn workspace(
             title == "私有图片",
         ),
         (
-            "/studio/authors",
-            Glyph::About,
-            "作者",
-            "作者头像",
-            title == "作者头像",
-        ),
-        (
             "/studio/settings",
             Glyph::Settings,
             "设置",
@@ -214,10 +207,14 @@ pub(super) fn workspace(
         name,
         current: selected.then_some("location"),
     });
-    let items = if local {
-        &destinations[..2]
+    let (class, items, actions) = if local {
+        ("studio-nav", &destinations[..2], &[][..])
     } else {
-        &destinations[..]
+        (
+            "studio-nav reader-dock",
+            &destinations[..3],
+            &destinations[3..],
+        )
     };
     render(
         title,
@@ -229,7 +226,7 @@ pub(super) fn workspace(
                         span { class: "brand-mark", aria_hidden: "true", "I" }
                         span { class: "site-name", "{SITE_NAME} Studio" }
                     }
-                    {navigation("写作空间导航", "studio-nav", items, false)}
+                    {navigation("写作空间导航", class, items, actions, false)}
                     div { class: "studio-rail-footer", StudioTools { csrf: csrf.to_owned(), local } }
                 }
                 div { class: "studio-workspace",
@@ -280,6 +277,7 @@ pub(super) fn draft_list(
     rows: &[DraftListRow],
     total: Option<usize>,
     filter: DraftFilter<'_>,
+    counts: Option<[usize; 3]>,
     csrf: &str,
 ) -> Element {
     let kind = context.kind;
@@ -360,7 +358,7 @@ pub(super) fn draft_list(
                         form { class: "studio-title-filter", role: "search", aria_label: "{kind.label()}筛选",
                             method: "get", action: "{list_url}", "data-current-filter": filter.publication.value(),
                             label { r#for: "{query_id}",
-                                if short { "按正文、作者或时间筛选" } else { "按标题或摘要筛选" }
+                                if short { "按正文、作者或时间筛选" } else { "按标题、摘要或地址筛选" }
                             }
                             div { class: "studio-title-filter-controls",
                                 input { id: "{query_id}", name: "q", r#type: "search",
@@ -373,12 +371,13 @@ pub(super) fn draft_list(
                                 if filtering && !rows.is_empty() { {clear_filter()} }
                             }
                             div { class: "studio-publication-filters", role: "group", aria_label: "发布状态",
-                                for option in PublicationFilter::OPTIONS {
+                                for (i, option) in PublicationFilter::OPTIONS.into_iter().enumerate() {
                                     button {
                                         class: if option == filter.publication { "studio-button is-primary" } else { "studio-button" },
                                         r#type: "submit", name: "filter", value: option.value(),
                                         aria_pressed: (option == filter.publication).to_string(),
                                         "{option.label()}"
+                                        if let Some(totals) = counts { span { " {totals[i]}" } }
                                     }
                                 }
                             }
@@ -400,7 +399,7 @@ pub(super) fn draft_list(
                                 } else if cfg!(not(target_arch = "wasm32")) && filter.publication == PublicationFilter::Published {
                                     "本机 Studio 的文章都是私有草稿。"
                                 } else {
-                                    "可调整标题或摘要关键词，或更改发布状态。"
+                                    "可调整标题、摘要或地址关键词，或更改发布状态。"
                                 }
                             }
                             {clear_filter()}
@@ -417,43 +416,84 @@ pub(super) fn draft_list(
                         }
                     } else {
                         div { class: "studio-list-caption", aria_hidden: "true",
-                            span { "标题" }
+                            span { "标题 / 地址" }
                             span { "发布状态" }
-                            span { "最近保存" }
+                            span { "文章日期" }
                             span { "操作" }
                         }
                         ul { class: "studio-draft-list",
-                            for row in rows {
+                            for (i, row) in rows.iter().enumerate() {
                                 li { class: "studio-draft-row", key: "{row.draft.id}",
                                     div { class: "studio-draft-name",
-                                        h3 { a { href: context.edit_url(&row.draft.id), "{row.draft.fields.display_title(kind)}" } }
+                                        h3 {
+                                            a { href: context.preview_url(&row.draft.id),
+                                                "data-select-article": "studio-selection-{row.draft.id}",
+                                                aria_controls: "studio-selection-{row.draft.id}",
+                                                aria_current: (i == 0).then_some("true"),
+                                                "{row.draft.fields.title}"
+                                            }
+                                        }
+                                        if let Some(path) = &row.article_path {
+                                            small { class: "studio-muted", "{path}" }
+                                        }
                                     }
-                                    { let (tone, label) = row.publication.badge(); rsx! {
-                                        span { class: "studio-saved-badge studio-publication-badge", "data-tone": tone, "{label}" }
-                                    } }
-                                    span { class: "studio-row-time studio-muted",
-                                        SavedTime { at: row.draft.updated_at }
-                                    }
+                                    {article_badge(row)}
+                                    span { class: "studio-row-time studio-muted", {article_date(row)} }
                                     a { class: "studio-button", href: context.edit_url(&row.draft.id),
-                                        aria_label: format!("编辑 {}", row.draft.fields.display_title(kind)), "编辑"
+                                        aria_label: format!("编辑 {}", row.draft.fields.title), "编辑"
                                     }
+                                }
+                            }
+                        }
+                        p { class: "studio-muted", "保存草稿不会更新公开版本。" }
+                    }
+                }
+            }
+            if !short && !rows.is_empty() {
+                aside { class: "panel glass-surface studio-list-context", aria_label: "所选文章", aria_live: "polite",
+                    for (i, row) in rows.iter().enumerate() {
+                        section { class: "studio-article-selection", id: "studio-selection-{row.draft.id}",
+                            hidden: i != 0, tabindex: "-1", key: "{row.draft.id}",
+                            p { class: "studio-muted", "所选文章" }
+                            h2 { "{row.draft.fields.title}" }
+                            {article_badge(row)}
+                            if !row.draft.fields.summary.is_empty() {
+                                p { class: "studio-muted", "{row.draft.fields.summary}" }
+                            }
+                            if !row.draft.fields.byline().is_empty() {
+                                p { class: "studio-muted", {row.draft.fields.byline().join("、")} }
+                            }
+                            p { class: "studio-muted", "文章日期 · " {article_date(row)} }
+                            p { class: "studio-muted", "上次保存 · " SavedTime { at: row.draft.updated_at } }
+                            a { class: "studio-button is-primary", href: context.edit_url(&row.draft.id), "编辑这篇文章" }
+                            a { class: "studio-button", href: context.preview_url(&row.draft.id), "预览已保存版本" }
+                            a { class: "studio-button", href: context.publication_url(&row.draft.id), "管理发布" }
+                            if row.publication.visible() == Some(true) {
+                                if let Some(path) = &row.article_path {
+                                    a { class: "studio-back", href: "{path}", "查看公开版本" }
                                 }
                             }
                         }
                     }
                 }
             }
-            if let Some(row) = rows.first().filter(|_| !short) {
-                aside { class: "panel glass-surface studio-list-context", aria_labelledby: "studio-first-draft",
-                    p { class: "studio-muted", "本页第一项" }
-                    h2 { id: "studio-first-draft", "{row.draft.fields.display_title(kind)}" }
-                    if !row.draft.fields.summary.is_empty() {
-                        p { class: "studio-muted", "{row.draft.fields.summary}" }
-                    }
-                    a { class: "studio-button", href: context.preview_url(&row.draft.id), "预览已保存版本" }
-                }
-            }
         }
+    }
+}
+
+fn article_date(row: &DraftListRow) -> Element {
+    rsx! {
+        if let Some(day) = &row.draft.fields.dates.date {
+            time { datetime: "{day}", "{day}" }
+        } else if row.article_path.is_some() { "日期待确认" }
+        else { "首次发布时确定" }
+    }
+}
+
+fn article_badge(row: &DraftListRow) -> Element {
+    let (tone, label) = row.publication.badge();
+    rsx! {
+        span { class: "studio-saved-badge studio-publication-badge", "data-tone": tone, "{label}" }
     }
 }
 
@@ -564,6 +604,9 @@ pub(super) fn editor(
     let choices = draft_choices(drafts, kind, id, fields, revision.is_some(), saved);
     let choices_unavailable = drafts.is_none();
     let saved_message = match kind {
+        Kind::Article if live_revision.is_some() && live_revision != revision => {
+            "草稿已保存，公开版本未变。"
+        }
         Kind::Article if cfg!(target_arch = "wasm32") => "草稿已保存到云端。",
         Kind::Article => "草稿已保存到本机。",
         Kind::Short if revision.is_some() && revision == live_revision => "短记已发布。",
@@ -578,7 +621,7 @@ pub(super) fn editor(
             }
             textarea {
                 id: "draft-authors", name: "author_names", rows: if short { "2" } else { "3" }, maxlength: "600",
-                placeholder: short.then_some("留空使用站点作者"),
+                placeholder: "留空使用站点作者",
                 aria_describedby: (!short).then_some("draft-authors-hint"),
                 "{fields.author_input()}"
             }
@@ -664,7 +707,16 @@ pub(super) fn editor(
                 }
                 div { class: "studio-save-state", role: "status",
                     span { class: "studio-state-dot", aria_hidden: "true" }
-                    if short && generation.is_none() {
+                    if !short {
+                        span { class: "studio-muted",
+                            if let Some(live) = live_revision {
+                                if Some(live) == revision { "已保存版本与公开版本一致" }
+                                else { "公开版本 {live} · 有未发布修改" }
+                            } else if generation == Some(0) { "私有草稿 · 保存后需确认发布" }
+                            else if generation.is_some() { "已撤回 · 仅自己可见" }
+                        }
+                    }
+                    if generation.is_none() {
                         span { class: "studio-save-error", role: "alert", "发布状态暂时不可用，可先保存草稿。" }
                     }
                     match saved {
@@ -700,6 +752,11 @@ pub(super) fn editor(
                     }
                     if live_assets::AVAILABLE {
                         div { class: "studio-live-toolbar",
+                            button { id: "studio-choose-image", class: "studio-button", r#type: "button",
+                                aria_controls: "studio-media-picker", aria_haspopup: "dialog", hidden: true,
+                                OutlineIcon { icon: Glyph::Image }
+                                "插入图片"
+                            }
                             div { id: "studio-live-switch", class: "studio-live-switch", role: "group", aria_label: "编辑视图", hidden: true,
                                 button { id: "studio-show-writing", r#type: "button", aria_controls: "studio-writing", aria_pressed: "true", "写作" }
                                 button { id: "studio-show-preview", r#type: "button", aria_controls: "studio-live-page", aria_pressed: "false", "预览" }
@@ -715,15 +772,12 @@ pub(super) fn editor(
                             textarea {
                                 id: "draft-markdown", name: "markdown", rows: if short { "8" } else { "14" },
                                 required: short, placeholder: short.then_some("记下此刻的想法…"), spellcheck: "false", autocomplete: "off",
-                                aria_describedby: cfg!(target_arch = "wasm32").then_some("studio-preview-length"),
+                                aria_describedby: short.then_some("studio-short-count"),
                                 "\n{fields.markdown}"
                             }
-                            if cfg!(target_arch = "wasm32") {
+                            if short {
                                 p { id: "studio-preview-length", class: "studio-muted",
-                                    if short {
-                                        span { id: "studio-short-count", "{fields.markdown.chars().filter(|c| !c.is_whitespace()).count()} 字" }
-                                        " · 正文上限 8 KiB"
-                                    } else { "线上试用正文上限 8 KiB。" }
+                                    span { id: "studio-short-count", "{fields.markdown.chars().filter(|c| !c.is_whitespace()).count()} 字" }
                                 }
                             }
                         }
@@ -738,18 +792,7 @@ pub(super) fn editor(
                             }
                         }
                     }
-                    if short && live_assets::AVAILABLE {
-                        details { id: "studio-short-media", hidden: true,
-                            summary { class: "studio-button", "插入图片" }
-                            div { class: "studio-field",
-                                label { r#for: "studio-short-image", "上传到私有图片库并插入正文" }
-                                input { id: "studio-short-image", form: "studio-short-upload", name: "image",
-                                    r#type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", required: true }
-                                small { class: "studio-muted", "PNG、JPEG、GIF 或静态 WebP，最大 2 MiB、2048 × 2048。原图可能包含拍摄信息。" }
-                                button { class: "studio-button", r#type: "submit", form: "studio-short-upload", "上传并插入" }
-                            }
-                        }
-                    }
+
                 }
                 if !short {
                     aside { class: "studio-editor-context", aria_label: "稿件与文档信息",
@@ -765,10 +808,20 @@ pub(super) fn editor(
                 }
             }
         }
-        if short && live_assets::AVAILABLE {
-            form { id: "studio-short-upload", method: "post", action: "/studio/media", enctype: "multipart/form-data", hidden: true,
-                input { r#type: "hidden", name: "csrf", value: "{csrf}" }
+        if live_assets::AVAILABLE { {media_picker()} }
+    }
+}
+
+pub(super) fn media_picker() -> Element {
+    rsx! {
+        dialog { id: "studio-media-picker", class: "panel glass-surface studio-media-picker glass-floating",
+            aria_labelledby: "studio-picker-title",
+            header { class: "studio-picker-head",
+                h2 { id: "studio-picker-title", "选择图片" }
+                button { id: "studio-picker-close", class: "studio-button", r#type: "button", "关闭" }
             }
+            p { id: "studio-picker-status", class: "studio-muted", role: "status" }
+            div { id: "studio-picker-panel" }
         }
     }
 }

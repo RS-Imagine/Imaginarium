@@ -314,21 +314,21 @@ impl Repository {
             "updated".to_owned(),
             header.updated_at.to_string(),
         )]);
+        // The list can show the exact revision, byline and date without opening
+        // every draft body. Pre-index headers are still resolved on demand.
+        metadata.insert("revision".into(), header.revision.to_string());
+        metadata.insert(
+            "authors".into(),
+            serde_json::to_string(&fields.byline()).map_err(|_| invalid_object())?,
+        );
+        if let Some(date) = &fields.dates.date {
+            metadata.insert("date".into(), date.clone());
+        }
         if kind == Kind::Short {
-            // The list can render a card and submit its exact revision without
-            // fetching the body. Older headers have no revision in metadata.
-            metadata.insert("revision".into(), header.revision.to_string());
             metadata.insert(
                 "summary".into(),
                 super::publications::short_excerpt(&fields.markdown),
             );
-            metadata.insert(
-                "authors".into(),
-                serde_json::to_string(&fields.byline()).map_err(|_| invalid_object())?,
-            );
-            if let Some(date) = &fields.dates.date {
-                metadata.insert("date".into(), date.clone());
-            }
         } else {
             metadata.insert("title".into(), fields.title.clone());
             metadata.insert("summary".into(), fields.summary.chars().take(144).collect());
@@ -434,14 +434,16 @@ impl Repository {
         &self,
         file: MediaRef<'_>,
         name: String,
+        size: (u32, u32),
         bytes: Vec<u8>,
     ) -> Result<()> {
         self.0
             .put(image_key(file), bytes)
-            .custom_metadata(std::collections::HashMap::from([(
-                "filename".to_owned(),
-                name,
-            )]))
+            .custom_metadata(std::collections::HashMap::from([
+                ("filename".to_owned(), name),
+                ("width".to_owned(), size.0.to_string()),
+                ("height".to_owned(), size.1.to_string()),
+            ]))
             .only_if(absent())
             .execute()
             .await?

@@ -16,6 +16,7 @@ pub(super) fn stylesheet() -> String {
     // Reuse the reader’s light/dark palette without a Studio override.
     let mut css = theme::stylesheet();
     layout(&mut css);
+    preferences(&mut css);
     controls(&mut css);
     content(&mut css);
 
@@ -133,11 +134,6 @@ fn short_notes(css: &mut String) {
     );
     rule(
         css,
-        "#studio-short-media .studio-field",
-        &[("margin-top", ".75rem"), ("justify-items", "start")],
-    );
-    rule(
-        css,
         ".studio-short-editor .studio-field small, .studio-short-editor #studio-preview-length",
         &[("color", "var(--muted)"), ("font-size", ".8125rem")],
     );
@@ -197,6 +193,17 @@ fn article_status(css: &mut String) {
 }
 
 fn article_filters(css: &mut String) {
+    css.push_str(
+        r#"
+.studio-draft-name { min-width: 0; overflow-wrap: anywhere; }
+.studio-draft-name small { display: block; padding-bottom: .35rem; font-size: .75rem; }
+.studio-article-selection:not([hidden]) { display: grid; gap: .65rem; scroll-margin-block: 5rem; }
+.studio-article-selection p { font-size: .85rem; }
+@media (min-width: 68rem) {
+  .studio-list-context { position: sticky; top: 1rem; }
+}
+"#,
+    );
     rule(
         css,
         ".studio-publication-filters",
@@ -411,7 +418,7 @@ fn live_editor(css: &mut String) {
         &[("min-width", "0"), ("font-size", ".95rem")],
     );
     css.push_str("@container (min-width: 40rem) {\n");
-    rule(css, ".studio-live-toolbar", &[("display", "none")]);
+
     rule(
         css,
         ".studio-editor-panes[data-live-view]",
@@ -568,6 +575,61 @@ fn draft_navigation(css: &mut String) {
     rule(css, ".studio-picker-mobile", &[("display", "none")]);
     rule(css, ".studio-picker-desktop", &[("display", "block")]);
     css.push_str("}\n");
+}
+
+fn preferences(css: &mut String) {
+    css.push_str(r#"
+@supports not selector(:popover-open) {
+  .studio-nav .dock-more { display: contents; }
+}
+@supports selector(:popover-open) {
+  .studio-nav .dock-more > a {
+    display: grid; place-content: center; place-self: stretch; min-block-size: 0;
+    width: auto; margin: -1px; padding: 0; border-radius: 50%;
+  }
+}
+.studio-nav .dock-more > a[aria-current]:not(:focus-visible) {
+  color: var(--accent); background-color: var(--selected);
+  outline: 1px solid var(--accent); outline-offset: -5px;
+}
+.studio-settings {
+  display: grid; gap: 1rem; grid-template-columns: minmax(0,1fr);
+  max-width: 44rem; margin-inline: auto; padding-top: clamp(0px,2vw,1rem);
+}
+.studio-settings header p { margin-top: .35rem; }
+.studio-setting-notice { color: var(--accent); font-weight: 600; }
+.studio-settings .studio-setting-list { padding: .25rem .5rem; }
+.studio-setting-list > details + details { border-top: 1px solid var(--line); }
+.studio-setting-list summary {
+  display: grid; grid-template-columns: auto 1fr auto; gap: .875rem; align-items: center;
+  list-style: none; cursor: pointer; padding: .875rem clamp(.5rem,2vw,1rem);
+  border-radius: 1rem; outline-offset: -3px;
+}
+.studio-setting-list summary::-webkit-details-marker { display: none; }
+.studio-setting-list summary > .ui-icon { color: var(--accent); }
+.studio-setting-list summary strong { display: block; font-size: 1rem; font-weight: 640; }
+.studio-setting-list summary small { font-size: .8125rem; }
+.studio-setting-list summary::after {
+  content: ""; width: .46rem; height: .46rem; margin-right: .25rem;
+  border: solid var(--muted); border-width: 2px 2px 0 0; rotate: 45deg;
+}
+.studio-setting-list [open] > summary::after { rotate: 135deg; }
+.studio-setting-list [open] > summary { color: var(--accent); }
+.studio-setting-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 1rem; }
+details > .studio-setting-fields { padding: .5rem clamp(.5rem,2vw,1rem) 1.25rem; }
+.studio-setting-fields h3 {
+  border-top: 1px solid var(--line); padding-top: 1rem; font-size: 1rem;
+}
+.studio-setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .625rem; }
+.studio-setting-actions [hidden] { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .studio-setting-list summary:hover { background: var(--wash); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio-setting-list summary::after { transition: rotate .25s var(--im-release); }
+  .studio-setting-list details[open] > .studio-setting-fields { animation: im-surface-in .18s var(--im-ease); }
+}
+"#);
 }
 
 fn mobile_workspace(css: &mut String) {
@@ -847,9 +909,101 @@ fn controls(css: &mut String) {
     #[cfg(target_arch = "wasm32")]
     rule(
         css,
-        ".studio-media-reference",
-        &[("overflow-wrap", "anywhere")],
+        ".studio-media-picker",
+        &[
+            ("width", "min(95vw, 53rem)"),
+            ("max-width", "calc(100vw - 1rem)"),
+            ("max-height", "88dvh"),
+            ("padding", "0 clamp(.75rem, 2vw, 1.375rem) 1rem"),
+            ("color", "var(--ink)"),
+            ("background", "var(--paper)"),
+            ("overscroll-behavior", "contain"),
+            ("overflow", "auto"),
+        ],
     );
+    rule(
+        css,
+        ".studio-picker-head",
+        &[
+            ("position", "sticky"),
+            ("top", "0"),
+            ("z-index", "2"),
+            ("display", "flex"),
+            ("align-items", "center"),
+            ("justify-content", "space-between"),
+            ("padding-block", ".75rem"),
+            ("background", "var(--paper)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-picker-head h2",
+        &[("font-size", "1.125rem"), ("margin", "0")],
+    );
+    rule(
+        css,
+        ".studio-media-picker:not([open]), #studio-choose-image[hidden]",
+        &[("display", "none")],
+    );
+    rule(css, ".studio-media-picker[open]", &[("display", "block")]);
+    rule(
+        css,
+        "#studio-media-library, #studio-media-upload",
+        &[
+            ("display", "grid"),
+            ("min-width", "0"),
+            ("grid-template-columns", "minmax(0,1fr)"),
+            ("gap", ".875rem"),
+        ],
+    );
+    rule(css, "#studio-media-upload", &[("gap", ".5rem")]);
+    rule(
+        css,
+        ".studio-media-row, .studio-media-reference",
+        &[
+            ("display", "flex"),
+            ("gap", ".5rem"),
+            ("align-items", "center"),
+            ("flex-wrap", "wrap"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-media-row > input:not([type=hidden]), .studio-media-reference > input",
+        &[("flex", "1 1 10rem")],
+    );
+    rule(css, ".studio-media-row > button", &[("flex", "0 1 auto")]);
+    rule(
+        css,
+        ".studio-media-row > input[type=file]:not([type=hidden])",
+        &[("flex-basis", "14rem")],
+    );
+    rule(
+        css,
+        "#studio-media-upload .studio-media-row > button",
+        &[("flex-grow", "1")],
+    );
+    rule(
+        css,
+        ".studio-media-card > strong",
+        &[
+            ("white-space", "nowrap"),
+            ("text-overflow", "ellipsis"),
+            ("overflow", "hidden"),
+        ],
+    );
+    rule(css, ".studio-media-card > small", &[("font-size", ".8rem")]);
+    rule(
+        css,
+        "#studio-picker-status:not(:empty)",
+        &[("margin-bottom", ".75rem"), ("overflow-wrap", "anywhere")],
+    );
+    rule(
+        css,
+        "#studio-picker-panel[aria-busy=true]",
+        &[("opacity", ".6")],
+    );
+    rule(css, ".studio-media-card > details", &[("min-width", "0")]);
     rule(
         css,
         ".studio-media-grid",
@@ -857,7 +1011,7 @@ fn controls(css: &mut String) {
             ("display", "grid"),
             (
                 "grid-template-columns",
-                "repeat(auto-fit,minmax(min(100%,13rem),1fr))",
+                "repeat(auto-fill,minmax(min(100%,12rem),1fr))",
             ),
             ("gap", ".75rem"),
             ("margin", "0"),
@@ -870,6 +1024,7 @@ fn controls(css: &mut String) {
         ".studio-media-card",
         &[
             ("display", "grid"),
+            ("grid-template-columns", "minmax(0,1fr)"),
             ("gap", ".375rem"),
             ("align-content", "start"),
             ("min-width", "0"),
@@ -913,7 +1068,7 @@ fn controls(css: &mut String) {
     );
     rule(
         css,
-        ".studio-image-dialog::backdrop",
+        ".studio-image-dialog::backdrop, .studio-media-picker::backdrop",
         &[("background", "rgba(24,18,14,.50)")],
     );
     rule(
@@ -1042,7 +1197,7 @@ fn content(css: &mut String) {
         css,
         ".studio-list-context",
         &[
-            ("display", "none"),
+            ("display", "grid"),
             ("gap", ".5rem"),
             ("overflow-wrap", "anywhere"),
         ],
@@ -1070,7 +1225,7 @@ fn content(css: &mut String) {
     );
     rule(
         css,
-        ".studio-list-panel .studio-draft-row:first-child",
+        ".studio-list-panel .studio-draft-row:has([data-select-article][aria-current])",
         &[
             ("background", "var(--selected)"),
             ("border-radius", "1.125rem"),
@@ -1078,7 +1233,7 @@ fn content(css: &mut String) {
     );
     rule(
         css,
-        ".studio-list-panel .studio-draft-row:nth-child(2)",
+        ".studio-list-panel .studio-draft-row:has([data-select-article][aria-current]) + .studio-draft-row",
         &[("border-top-color", "transparent")],
     );
     rule(

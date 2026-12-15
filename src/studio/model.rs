@@ -3,11 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub(super) use crate::studio_identifiers::valid_id;
 
-pub(super) const MARKDOWN_LIMIT: usize = if cfg!(target_arch = "wasm32") {
-    8 * 1024
-} else {
-    128 * 1024
-};
+pub(super) use crate::markdown::MARKDOWN_LIMIT;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -158,7 +154,9 @@ impl Fields {
             String::new()
         };
         self.authors = self.authors.trim().to_owned();
-        self.markdown = self.markdown.replace("\r\n", "\n");
+        if self.markdown.contains('\r') {
+            self.markdown = self.markdown.replace("\r\n", "\n");
+        }
     }
 
     pub(super) fn byline(&self) -> Vec<&str> {
@@ -209,14 +207,7 @@ impl Fields {
                 return Err("署名名单过长，请减少署名或缩短姓名。");
             }
         }
-        if self.markdown.len() > MARKDOWN_LIMIT {
-            return Err(if cfg!(target_arch = "wasm32") {
-                "正文超过线上试用的 8 KiB 上限，请缩短后重试。"
-            } else {
-                "正文超过 128 KiB，请缩短后重试。"
-            });
-        }
-        Ok(())
+        crate::markdown::check_source(&self.markdown)
     }
 
     // Old snapshots may contain a title without a body. They must still
@@ -246,10 +237,12 @@ pub(super) struct DraftListRow {
     pub(super) draft: Draft,
     pub(super) publication: PublicationStatus,
     pub(super) publish_generation: Option<u64>,
+    pub(super) article_path: Option<String>,
 }
 
 pub(super) enum PublicationStatus {
     Draft,
+    Withdrawn,
     #[cfg(target_arch = "wasm32")]
     Published,
     #[cfg(target_arch = "wasm32")]
@@ -259,9 +252,18 @@ pub(super) enum PublicationStatus {
 }
 
 impl PublicationStatus {
+    pub(super) fn visible(&self) -> Option<bool> {
+        match self {
+            Self::Published | Self::Changed => Some(true),
+            Self::Draft | Self::Withdrawn => Some(false),
+            Self::Unknown => None,
+        }
+    }
+
     pub(super) fn badge(&self) -> (&'static str, &'static str) {
         match self {
             Self::Draft => ("draft", "草稿"),
+            Self::Withdrawn => ("draft", "已撤回"),
             #[cfg(target_arch = "wasm32")]
             Self::Published => ("published", "已发布"),
             #[cfg(target_arch = "wasm32")]

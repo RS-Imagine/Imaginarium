@@ -1,27 +1,41 @@
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 use dioxus::prelude::*;
+use futures_util::TryStreamExt;
 use worker::{
-    FormEntry, Headers, Include, Method, Request, RequestInit, Response, Result, Url,
-    js_sys::Uint8Array,
+    FormEntry, Headers, Include, Method, Request, RequestInit, Response, ResponseBody, Result, Url,
 };
 
-use super::super::{model::Kind, routes};
-use super::repository::{Grant, IMAGE_PREFIX, invalid_object};
+use super::super::{model::Kind, routes, ui::SavedTime};
+use super::repository::{Grant, IMAGE_PREFIX, invalid_object, matching};
 use super::{
-    FormRejection, Studio, accepts_csrf, invalid_form, missing, problem, random_hex, read_body,
-    redirect, screen_at, unauthorized,
+    Studio, accepts_csrf, invalid_form, missing, problem, random_hex, read_form, redirect,
+    screen_at, unauthorized,
 };
 use crate::markdown::{self, Markdown};
 use crate::{
-    image_format::{ImageFormat, MAX_FILE, inspect},
+    image_format::{ACCEPT, ImageFormat, MAX_FILE, RULES, inspect},
     studio_identifiers::{MediaRef, private_media},
 };
 
 pub(super) const PAGE: &str = "/studio/media";
-const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif";
 const MAX_FORM: usize = MAX_FILE + 4096;
 const MAX_IMAGES_PER_PUBLICATION: usize = 12;
+
+// Worker memory is shared by all requests on one isolate. Don't buffer another
+// upload while a backup (or another upload) is already using that budget.
+thread_local! { static BUSY: Cell<bool> = const { Cell::new(false) }; }
+pub(super) struct Transfer;
+impl Transfer {
+    pub(super) fn begin() -> Option<Self> {
+        if BUSY.replace(true) { None } else { Some(Self) }
+    }
+}
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        BUSY.set(false);
+    }
+}
 
 fn filename(name: &str) -> String {
     name.rsplit(['/', '\\'])
@@ -34,59 +48,186 @@ fn filename(name: &str) -> String {
         .collect()
 }
 
+fn file_size(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1_048_576 {
+        format!("{:.1} KiB", size as f64 / 1024.)
+    } else {
+        format!("{:.1} MiB", size as f64 / 1_048_576.)
+    }
+}
+
 pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Response> {
-    let cursor = url
-        .query_pairs()
-        .find(|(key, _)| key == "cursor")
-        .map(|(_, value)| value.into_owned());
-    if cursor.as_ref().is_some_and(|value| {
-        value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control)
-    }) {
-        return problem(400, "图库分页无效，请返回第一页。");
+    let param = |key: &str| {
+        url.query_pairs()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+    };
+    let cursor = param("cursor");
+    let query = param("q").unwrap_or_default();
+    let text = query.trim().to_lowercase();
+    let pick = param("pick").unwrap_or_default();
+    let avatar = pick == "avatar";
+    let picking = avatar || pick == "editor";
+    if query.chars().count() > 100
+        || query.chars().any(char::is_control)
+        || cursor.as_ref().is_some_and(|value| {
+            value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control)
+        })
+    {
+        return problem(400, "图片搜索词或分页无效，请返回第一页。");
     }
-    let mut query = studio
-        .data
-        .0
-        .list()
-        .prefix(IMAGE_PREFIX.to_owned())
-        .limit(18)
-        .include(vec![Include::CustomMetadata]);
-    if let Some(cursor) = cursor.as_ref() {
-        query = query.cursor(cursor.clone());
-    }
-    let gallery = query.execute().await?;
+    let mut after = cursor.clone();
     let mut pictures = Vec::new();
-    for object in gallery.objects() {
-        let key = object.key();
-        let Some(file) = key.strip_prefix(IMAGE_PREFIX) else {
-            continue;
-        };
-        let path = format!("{PAGE}/{file}");
-        if private_media(&path).is_none() || !(1..=MAX_FILE as u64).contains(&object.size()) {
-            continue;
+    // Read metadata only. Bound sparse searches and preserve the exact R2
+    // cursor for the next batch; never report a partial scan as a global miss.
+    for _ in 0..8 {
+        let mut list = studio
+            .data
+            .0
+            .list()
+            .prefix(IMAGE_PREFIX.to_owned())
+            .limit(12)
+            .include(vec![Include::CustomMetadata]);
+        if let Some(value) = after.take() {
+            list = list.cursor(value);
         }
-        let name = object
-            .custom_metadata()?
-            .get("filename")
-            .map(|name| filename(name))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "未命名图片".into());
-        let size = object.size();
-        pictures.push((path, name, size));
+        let gallery = list.execute().await?;
+        for object in gallery.objects() {
+            let key = object.key();
+            let Some(file) = key.strip_prefix(IMAGE_PREFIX) else {
+                continue;
+            };
+            let Some(image) = MediaRef::parse(file) else {
+                continue;
+            };
+            if (avatar && image.format != ImageFormat::Png)
+                || !(1..=MAX_FILE as u64).contains(&object.size())
+            {
+                continue;
+            }
+            let metadata = object.custom_metadata()?;
+            let name = metadata
+                .get("filename")
+                .map(|name| filename(name))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "未命名图片".into());
+            if !text.is_empty()
+                && !name.to_lowercase().contains(&text)
+                && !file.contains(&text)
+                && !image.format.mime().contains(&text)
+            {
+                continue;
+            }
+            let size = file_size(object.size());
+            let mut details = format!("{} · {size}", image.format.ext().to_ascii_uppercase());
+            if let (Some(w), Some(h)) = (metadata.get("width"), metadata.get("height"))
+                && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
+            {
+                details.push_str(&format!(" · {w} × {h}"));
+            }
+            let at = object.uploaded().as_millis() as i64;
+            pictures.push((at, format!("{PAGE}/{file}"), name, details));
+        }
+        after = gallery.cursor().filter(|_| gallery.truncated());
+        if after.is_none() || !pictures.is_empty() {
+            break;
+        }
     }
-    let next = gallery
-        .cursor()
-        .filter(|_| gallery.truncated())
-        .and_then(|cursor| {
-            serde_urlencoded::to_string([("cursor", cursor)])
-                .ok()
-                .map(|query| format!("{PAGE}?{query}"))
-        });
-    let added = url
-        .query_pairs()
-        .find(|(name, _)| name == "added")
-        .map(|(_, value)| format!("{PAGE}/{value}"))
+    pictures.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let page_link = |after: Option<&str>| {
+        let mut values = vec![("pick", pick.as_str()), ("q", query.as_str())];
+        if let Some(after) = after {
+            values.push(("cursor", after));
+        }
+        format!(
+            "{PAGE}?{}",
+            serde_urlencoded::to_string(values).unwrap_or_default()
+        )
+    };
+    let first = page_link(None);
+    let next = after.as_deref().map(|s| page_link(Some(s)));
+    let added = param("added")
+        .map(|value| format!("{PAGE}/{value}"))
         .filter(|path| private_media(path).is_some());
+    let accept = if avatar { "image/png" } else { ACCEPT };
+    let rules = if avatar {
+        "头像请选择 PNG，最大 10 MiB。头像会随作者已发布的稿件公开。"
+    } else {
+        RULES
+    };
+    let content = rsx! {
+        div { id: "studio-media-library",
+            form { id: "studio-media-upload", method: "post", action: PAGE, enctype: "multipart/form-data",
+                input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+                input { r#type: "hidden", name: "pick", value: "{pick}" }
+                div { class: "studio-media-row",
+                    input { id: "studio-image", name: "image", r#type: "file", accept, required: true,
+                        aria_label: "选择本地图片", aria_describedby: "studio-image-rules" }
+                    button { class: "studio-button is-primary", r#type: "submit",
+                        if avatar { "上传并选用" } else if picking { "上传并插入" } else { "上传图片" }
+                    }
+                }
+                small { id: "studio-image-rules", class: "studio-muted", "{rules}" }
+            }
+            if let Some(path) = added {
+                div { class: "studio-media-reference",
+                    a { class: "studio-button", href: "{path}", "查看新图片" }
+                    input { r#type: "text", readonly: true, value: "![图片描述]({path})", aria_label: "新图片的 Markdown 引用" }
+                    button { class: "studio-button", r#type: "button", "data-copy-media": "true", "复制引用" }
+                }
+            }
+            form { id: "studio-media-search", class: "studio-media-row", role: "search", method: "get", action: PAGE,
+                input { r#type: "hidden", name: "pick", value: "{pick}" }
+                input { name: "q", r#type: "search", value: "{query}", maxlength: "100",
+                    aria_label: "搜索图片", placeholder: "按名称、格式或图片 ID 搜索" }
+                button { class: "studio-button", r#type: "submit", "搜索" }
+            }
+            if pictures.is_empty() {
+                p { class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
+                    else if avatar { "没有匹配的 PNG 头像。" }
+                    else { "没有匹配的图片。" }
+                }
+            }
+            ul { class: "studio-media-grid", role: "list",
+                for (at, path, name, details) in &pictures {
+                    li { class: "glass-surface glass-reading studio-media-card", key: "{path}",
+                        a { href: "{path}", aria_label: "查看原图：{name}",
+                            img { src: "{path}", alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
+                        }
+                        strong { title: "{name}", "{name}" }
+                        small { class: "studio-muted", "{details}" }
+                        small { class: "studio-muted", SavedTime { at: *at } }
+                        if picking {
+                            button { class: "studio-button", r#type: "button", "data-insert-media": "{path}",
+                                if avatar { "用作头像" } else { "插入正文" }
+                            }
+                        } else {
+                            input { r#type: "text", readonly: true, value: "![图片描述]({path})", aria_label: "{name} 的 Markdown 引用" }
+                            button { class: "studio-button", r#type: "button", "data-copy-media": "true", "复制引用" }
+                            details {
+                                summary { class: "studio-button", "重命名" }
+                                form { class: "studio-login-form", action: PAGE, method: "post",
+                                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
+                                    input { r#type: "hidden", name: "path", value: "{path}" }
+                                    input { name: "filename", value: "{name}", maxlength: "100", required: true, aria_label: "图片新名称" }
+                                    button { class: "studio-button", r#type: "submit", "保存名称" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            nav { class: "studio-actions", aria_label: "图库分页",
+                if cursor.is_some() { a { class: "studio-button", href: "{first}", "第一页" } }
+                if let Some(next) = next { a { class: "studio-button", href: "{next}", "下一页" } }
+            }
+        }
+    };
+    if picking {
+        return Response::from_html(dioxus_ssr::render_element(content));
+    }
     screen_at(
         200,
         grant,
@@ -94,49 +235,72 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
         "私有图片",
         rsx! {
             header { class: "studio-page-heading", h1 { "私有图片" } }
-            section { class: "panel glass-surface studio-editor glass-reading", aria_label: "上传私有图片",
-                form { method: "post", action: PAGE, enctype: "multipart/form-data", class: "studio-login-form",
-                    input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
-                    div { class: "studio-field",
-                        label { r#for: "studio-image", "选择 PNG、JPEG、GIF 或静态 WebP" }
-                        input { id: "studio-image", name: "image", r#type: "file", accept: ACCEPT,
-                            required: true, aria_describedby: "studio-image-rules" }
-                    }
-                    p { id: "studio-image-rules", class: "studio-muted", "最大 2 MiB，宽和高各不超过 2048 像素。发布时保留原始字节，照片可能包含拍摄信息。" }
-                    button { class: "studio-button is-primary", r#type: "submit", "上传图片" }
-                }
-                if let Some(path) = added {
-                    p { role: "status", "图片已上传。复制下面一行到草稿正文，替换图片描述。" }
-                    p { class: "studio-media-reference", code { "![图片描述]({path})" } }
-                    a { class: "studio-button", href: "{path}", "查看图片" }
-                }
-            }
-            section { class: "panel glass-surface studio-editor glass-frosted", aria_labelledby: "private-gallery",
-                h2 { id: "private-gallery", "图片库" }
-                p { class: "studio-muted", "仅 Studio 可浏览。复制 Markdown 到稿件正文后，发布时只会公开该稿件实际引用的图片。" }
-                if pictures.is_empty() {
-                    p { class: "studio-muted", "本页没有图片。" }
-                }
-                ul { class: "studio-media-grid", role: "list",
-                    for (path, name, size) in &pictures {
-                        li { class: "glass-surface glass-reading studio-media-card", key: "{path}",
-                            a { href: "{path}", aria_label: "查看图片：{name}",
-                                img { src: "{path}", alt: "{name}", loading: "lazy", decoding: "async" }
-                            }
-                            strong { "{name}" }
-                            small { class: "studio-muted", "{size} 字节" }
-                            input { r#type: "text", readonly: true, value: "![图片描述]({path})",
-                                aria_label: "{name} 的 Markdown 引用" }
-                        }
-                    }
-                }
-                nav { class: "studio-actions", aria_label: "图库分页",
-                    if cursor.is_some() { a { class: "studio-button", href: PAGE, "第一页" } }
-                    if let Some(next) = next { a { class: "studio-button", href: "{next}", "下一页" } }
-                }
+            section { class: "panel glass-surface studio-editor glass-reading", aria_label: "私有图片库",
+                p { class: "studio-muted", "在文章或短记里点「插入图片」即可复用。仅随稿件公开实际引用的图片，重命名不改变引用。" }
+                if param("renamed").is_some() { p { role: "status", "图片名称已保存。" } }
+                {content}
             }
         },
     )
+}
+
+#[derive(serde::Deserialize)]
+struct Rename {
+    csrf: String,
+    path: String,
+    filename: String,
+}
+
+async fn rename(
+    request: &mut Request,
+    studio: &Studio,
+    grant: &Grant,
+    token_hash: &str,
+) -> Result<Response> {
+    let form: Rename = match read_form(request, 4096).await {
+        Ok(form) => form,
+        Err(rejection) => return rejection.response(),
+    };
+    if !accepts_csrf(grant, &form.csrf) {
+        return invalid_form();
+    }
+    let Some(image) = private_media(&form.path) else {
+        return missing();
+    };
+    let name = filename(&form.filename);
+    if name.is_empty() || name != form.filename.trim() {
+        return problem(400, "请使用不含斜线和控制字符的图片名称，最多 100 字。");
+    }
+    let Some(object) = studio.data.media(image, false).await? else {
+        return missing();
+    };
+    if !(1..=MAX_FILE as u64).contains(&object.size()) {
+        return Err(invalid_object());
+    }
+    let mut metadata = object.custom_metadata()?;
+    metadata.insert("filename".into(), name);
+    let ResponseBody::Stream(stream) = object.body().ok_or_else(invalid_object)?.response_body()?
+    else {
+        return Err(invalid_object());
+    };
+    if studio.data.session(token_hash).await?.is_none() {
+        return unauthorized(false);
+    }
+    // Use the original R2 object stream, not a round trip through Wasm. The
+    // key and bytes remain unchanged, even for an already published image.
+    if studio
+        .data
+        .0
+        .put(object.key(), stream)
+        .custom_metadata(metadata)
+        .only_if(matching(object.etag()))
+        .execute()
+        .await?
+        .is_none()
+    {
+        return problem(409, "图片已更新，请刷新图库后重试。");
+    }
+    redirect(&format!("{PAGE}?renamed=1"))
 }
 
 pub(super) async fn upload(
@@ -145,26 +309,52 @@ pub(super) async fn upload(
     grant: &Grant,
     token_hash: &str,
 ) -> Result<Response> {
-    let Some(tag) = request
-        .headers()
-        .get("content-type")?
-        .filter(|tag| tag.len() < 512 && tag.split(';').next() == Some("multipart/form-data"))
-    else {
+    let tag = request.headers().get("content-type")?.unwrap_or_default();
+    if tag.starts_with("application/x-www-form-urlencoded") {
+        return rename(request, studio, grant, token_hash).await;
+    }
+    if tag.len() >= 512 || tag.split(';').next() != Some("multipart/form-data") {
         return problem(415, "请通过 Studio 的图片上传表单提交。");
+    }
+    if request
+        .headers()
+        .get("content-length")?
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_FORM as u64)
+    {
+        return too_large();
+    }
+    let Some(_transfer) = Transfer::begin() else {
+        return problem(429, "另一张图片或备份正在处理，请稍后重试。");
     };
-    let bytes = match read_body(request, MAX_FORM).await {
-        Ok(bytes) => bytes,
-        Err(FormRejection::TooLarge) => return too_large(),
-        Err(other) => return other.response(),
+    // Bound actual bytes, including chunked uploads. Feed the native multipart
+    // parser a capped stream rather than copying the whole request twice.
+    let received = Rc::new(Cell::new(0usize));
+    let total = received.clone();
+    let stream = request.stream()?.and_then(move |chunk| {
+        let size = total.get().saturating_add(chunk.len());
+        total.set(size);
+        std::future::ready(if size > MAX_FORM {
+            Err(worker::Error::from("file too large"))
+        } else {
+            Ok(chunk)
+        })
+    });
+    let ResponseBody::Stream(stream) = Response::from_stream(stream)?.into_parts().1 else {
+        return Err(invalid_object());
     };
     let headers = Headers::new();
     headers.set("content-type", &tag)?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
-        .with_body(Some(Uint8Array::from(bytes.as_slice()).into()));
+        .with_body(Some(stream.into()));
     let mut bounded = Request::new_with_init(request.url()?.as_str(), &init)?;
-    let Ok(form) = bounded.form_data().await else {
+    let form = bounded.form_data().await;
+    if received.get() > MAX_FORM {
+        return too_large();
+    }
+    let Ok(form) = form else {
         return problem(400, "无法读取上传表单。");
     };
     let csrf = form.get_all("csrf").unwrap_or_default();
@@ -179,12 +369,20 @@ pub(super) async fn upload(
         return too_large();
     }
     let bytes = file.bytes().await?;
-    let Some(format) = inspect(&bytes).filter(|format| format.accepts(&file.type_())) else {
+    let Some((format, size)) = inspect(&bytes).filter(|(format, _)| format.accepts(&file.type_()))
+    else {
         return problem(
             415,
-            "请选择格式与内容一致、尺寸符合要求的 PNG、JPEG、GIF 或静态 WebP。",
+            "无法识别图片、类型与内容不符或尺寸超限。请选择 PNG、JPEG、GIF、WebP 或静态 AVIF，不支持 SVG、HEIC 和动态 AVIF。",
         );
     };
+    let pick = match form.get("pick") {
+        Some(FormEntry::Field(value)) => value,
+        _ => String::new(),
+    };
+    if pick == "avatar" && format != ImageFormat::Png {
+        return problem(415, "头像只支持 PNG 图片。");
+    }
     if studio.data.session(token_hash).await?.is_none() {
         return unauthorized(false);
     }
@@ -192,8 +390,11 @@ pub(super) async fn upload(
     let image = MediaRef { id: &id, format };
     studio
         .data
-        .put_image(image, filename(&file.name()), bytes)
+        .put_image(image, filename(&file.name()), size, bytes)
         .await?;
+    if matches!(pick.as_str(), "editor" | "avatar") {
+        return Response::ok(format!("{PAGE}/{}", image.filename()));
+    }
     redirect(&format!("{PAGE}?added={}", image.filename()))
 }
 
@@ -208,13 +409,19 @@ pub(super) async fn validate_public_images(
 ) -> Result<std::result::Result<Vec<String>, &'static str>> {
     let base = Url::parse(&studio.origin)?;
     let mut ids = BTreeSet::new();
-    if let Err(message) =
-        markdown::render_public_media(source, "", &|link| private_link(&base, link), &mut |path| {
+    // Validate against the longest rendered paths, not a short placeholder:
+    // adding the reader's slug/prefix later must not exceed the HTML budget.
+    let prefix = "x".repeat(80);
+    if let Err(message) = markdown::render_public_media(
+        source,
+        &prefix,
+        &|link| private_link(&base, link),
+        &mut |path| {
             let file = private_media(path)?;
             ids.insert(file.snapshot_key());
-            (ids.len() <= MAX_IMAGES_PER_PUBLICATION).then(|| "/media.png".to_owned())
-        })
-    {
+            (ids.len() <= MAX_IMAGES_PER_PUBLICATION).then(|| "x".repeat(128))
+        },
+    ) {
         return Ok(Err(message));
     }
     for id in &ids {
@@ -303,6 +510,11 @@ pub(super) async fn serve(studio: &Studio, file: MediaRef<'_>, head: bool) -> Re
     };
     let headers = response.headers_mut();
     headers.set("content-type", file.format.mime())?;
+    headers.set(
+        "content-security-policy",
+        "sandbox; default-src 'none'; frame-ancestors 'none'",
+    )?;
+    headers.set("cross-origin-resource-policy", "same-origin")?;
     headers.set("content-length", &object.size().to_string())?;
     headers.set(
         "content-disposition",
@@ -312,5 +524,5 @@ pub(super) async fn serve(studio: &Studio, file: MediaRef<'_>, head: bool) -> Re
 }
 
 fn too_large() -> Result<Response> {
-    problem(413, "图片超过 2 MiB，请缩小后重试。")
+    problem(413, "图片超过 10 MiB，请缩小后重试。")
 }

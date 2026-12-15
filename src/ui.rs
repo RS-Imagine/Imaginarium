@@ -170,7 +170,9 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
     let item = |(href, icon, label)| {
         let current = if route == href {
             Some("page")
-        } else if href != "/" && route.starts_with(href) {
+        } else if (href != "/" && route.starts_with(href))
+            || (href == ARTICLES_URL && route.starts_with("/post/author/"))
+        {
             Some("location")
         } else {
             None
@@ -200,7 +202,7 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
                 span { class: "brand-mark", aria_hidden: "true", "{initial}" }
                 span { class: "site-name", "{site.title}" }
             }
-            {grouped_navigation("主导航", "reader-dock", &items, &actions, list_marker)}
+            {navigation("主导航", "reader-dock", &items, &actions, list_marker)}
             if reader_shell { SearchEntry {} }
             {sidebar_intro(&route, &site)}
         }
@@ -234,15 +236,6 @@ pub(crate) fn navigation(
     label: &str,
     class: &str,
     items: &[NavItem<'_>],
-    list_marker: bool,
-) -> Element {
-    grouped_navigation(label, class, items, &[], list_marker)
-}
-
-fn grouped_navigation(
-    label: &str,
-    class: &str,
-    items: &[NavItem<'_>],
     actions: &[NavItem<'_>],
     list_marker: bool,
 ) -> Element {
@@ -267,7 +260,16 @@ fn grouped_navigation(
             for item in items {
                 {link(item)}
             }
-            if !actions.is_empty() {
+            if let [action] = actions {
+                // Keep the shortcut outside the direct-child lens track.
+                div { class: "dock-more glass-surface glass-lifted glass-glint-track",
+                    a {
+                        class: "tap-link", href: "{action.href}", aria_label: "{action.label}",
+                        title: "{action.name}", aria_current: action.current,
+                        OutlineIcon { icon: action.icon }
+                    }
+                }
+            } else if !actions.is_empty() {
                 button {
                     class: "dock-more glass-surface glass-lifted glass-glint-track",
                     r#type: "button", aria_label: "更多", title: "更多",
@@ -509,6 +511,7 @@ pub(crate) fn article_layout(
     headings: &[markdown::Heading],
     authors: &str,
     published: Element,
+    characters: &str,
 ) -> Element {
     rsx! {
         div { class: "reader-columns article-layout",
@@ -532,6 +535,14 @@ pub(crate) fn article_layout(
                         div {
                             dt { "发布日期" }
                             dd { {published} }
+                        }
+                        div {
+                            dt { "字数" }
+                            dd { "{characters}" }
+                        }
+                        div { id: "article-progress", hidden: true,
+                            dt { "阅读进度" }
+                            dd { "0%" }
                         }
                     }
                 }

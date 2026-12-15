@@ -107,6 +107,11 @@ pub fn start() -> Result<()> {
         loading: RefCell::new(None),
     });
     install_dock(&shell.window, &shell.nav)?;
+    shell.article_controls();
+    for event in ["scroll", "resize"] {
+        let s = shell.clone();
+        listen(&shell.window, event, move |_| s.reading_progress())?;
+    }
     let calendar_document = shell.document.clone();
     listen(&shell.window, "resize", move |_| {
         if let Ok(Some(trigger)) = calendar_document.query_selector(".calendar-trigger")
@@ -244,6 +249,59 @@ impl Shell {
         self.status.set_text_content(None);
     }
 
+    fn article_controls(&self) {
+        if let Some(button) = self.document.get_element_by_id("article-copy") {
+            let _ = button.remove_attribute("hidden");
+            self.reading_progress();
+        }
+    }
+
+    fn reading_progress(&self) {
+        let Some(progress) = self.document.get_element_by_id("article-progress") else {
+            return;
+        };
+        let Some(root) = self.document.document_element() else {
+            return;
+        };
+        let Some(value) = progress.last_element_child() else {
+            return;
+        };
+        let range = root.scroll_height() - root.client_height();
+        let percent = if range > 0 {
+            (self.window.scroll_y().unwrap_or_default() * 100. / f64::from(range))
+                .round()
+                .clamp(0., 100.) as u8
+        } else {
+            100
+        };
+        let label = format!("{percent}%");
+        if value.text_content().as_ref() != Some(&label) {
+            value.set_text_content(Some(&label));
+        }
+        if progress.has_attribute("hidden") {
+            let _ = progress.remove_attribute("hidden");
+        }
+    }
+
+    fn copy_article(&self) -> Result<()> {
+        // Always copy the canonical permalink, not the current shell URL or anchor.
+        let canonical = required(self.document.query_selector("head link[rel=canonical]")?)?;
+        let path = required(canonical.get_attribute("href"))?;
+        let link = self.window.location().origin()? + &path;
+        let result = required(self.document.get_element_by_id("article-copy-result"))?;
+        let clipboard = self.window.navigator().clipboard();
+        if clipboard.is_null() || clipboard.is_undefined() {
+            result.set_text_content(Some(&link));
+            return Ok(());
+        }
+        let write = clipboard.write_text(&link);
+        spawn_local(async move {
+            let copied = JsFuture::from(write).await.is_ok();
+            result.set_text_content(Some(if copied { "已复制" } else { &link }));
+        });
+        Ok(())
+    }
+
     fn click(self: &Rc<Self>, event: &MouseEvent, search: Option<&Rc<Search>>) {
         if event.default_prevented()
             || event.button() != 0
@@ -252,6 +310,10 @@ impl Shell {
             || event.meta_key()
             || event.shift_key()
         {
+            return;
+        }
+        if target(event, "#article-copy").is_some() {
+            let _ = self.copy_article();
             return;
         }
         if let Some(search) = search
@@ -525,7 +587,9 @@ impl Shell {
                 if let Some(marker) = &marker {
                     link.append_child(marker)?;
                 }
-            } else if tab != "/" && path.starts_with(tab) {
+            } else if (tab != "/" && path.starts_with(tab))
+                || (tab == "/articles/" && path.starts_with("/post/author/"))
+            {
                 link.set_attribute("aria-current", "location")?;
             } else {
                 link.remove_attribute("aria-current")?;
@@ -535,6 +599,7 @@ impl Shell {
             let _ = main.unchecked_ref::<HtmlElement>().focus();
         }
         self.position(hash);
+        self.article_controls();
         Ok(())
     }
 }

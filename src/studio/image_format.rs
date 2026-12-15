@@ -1,8 +1,11 @@
 //! Bounded container inspection, not a replacement for the browser's pixel decoder.
+pub(crate) const MAX_FILE: usize = 10 * 1024 * 1024;
 #[cfg(not(feature = "studio-live-client"))]
-pub(crate) const MAX_FILE: usize = 2 * 1024 * 1024;
+const MAX_SIDE: u32 = 12_288;
 #[cfg(not(feature = "studio-live-client"))]
-const MAX_SIDE: u32 = 2048;
+pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/avif";
+#[cfg(not(feature = "studio-live-client"))]
+pub(crate) const RULES: &str = "PNG、JPEG、GIF、WebP 或静态 AVIF。单张 ≤ 10 MiB，长边 ≤ 12,288 像素且 ≤ 5,000 万像素。动图最多 240 帧，画布累计 ≤ 1 亿像素。原图可能包含拍摄位置。";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageFormat {
@@ -10,6 +13,7 @@ pub(crate) enum ImageFormat {
     Jpeg,
     Webp,
     Gif,
+    Avif,
 }
 
 impl ImageFormat {
@@ -20,6 +24,7 @@ impl ImageFormat {
             Self::Jpeg => "jpg",
             Self::Webp => "webp",
             Self::Gif => "gif",
+            Self::Avif => "avif",
         }
     }
 
@@ -30,6 +35,7 @@ impl ImageFormat {
             Self::Jpeg => "image/jpeg",
             Self::Webp => "image/webp",
             Self::Gif => "image/gif",
+            Self::Avif => "image/avif",
         }
     }
 
@@ -39,6 +45,7 @@ impl ImageFormat {
             "jpg" => Some(Self::Jpeg),
             "webp" => Some(Self::Webp),
             "gif" => Some(Self::Gif),
+            "avif" => Some(Self::Avif),
             _ => None,
         }
     }
@@ -52,7 +59,7 @@ impl ImageFormat {
 }
 
 #[cfg(not(feature = "studio-live-client"))]
-pub(crate) fn inspect(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn inspect(bytes: &[u8]) -> Option<(ImageFormat, (u32, u32))> {
     if bytes.len() > MAX_FILE {
         return None;
     }
@@ -64,15 +71,26 @@ pub(crate) fn inspect(bytes: &[u8]) -> Option<ImageFormat> {
         (ImageFormat::Webp, webp(bytes)?)
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         (ImageFormat::Gif, gif(bytes)?)
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        (ImageFormat::Avif, avif(bytes)?)
     } else {
         return None;
     };
-    bounded(dimensions).then_some(format)
+    bounded(dimensions).then_some((format, dimensions))
 }
 
 #[cfg(not(feature = "studio-live-client"))]
 fn bounded((width, height): (u32, u32)) -> bool {
-    (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
+    (1..=MAX_SIDE).contains(&width)
+        && (1..=MAX_SIDE).contains(&height)
+        && u64::from(width) * u64::from(height) <= 50_000_000
+}
+
+#[cfg(not(feature = "studio-live-client"))]
+fn animation((w, h): (u32, u32), frames: u32) -> bool {
+    bounded((w, h))
+        && (1..=240).contains(&frames)
+        && u64::from(w) * u64::from(h) * u64::from(frames) <= 100_000_000
 }
 
 #[cfg(not(feature = "studio-live-client"))]
@@ -84,13 +102,30 @@ fn png(bytes: &[u8]) -> Option<(u32, u32)> {
     let width = u32::from_be_bytes(chunks.get(8..12)?.try_into().ok()?);
     let height = u32::from_be_bytes(chunks.get(12..16)?.try_into().ok()?);
     let mut data = false;
-    for _ in 0..256 {
+    let mut animated = None;
+    let mut frames = 0;
+    for _ in 0..4096 {
         let len = u32::from_be_bytes(chunks.get(..4)?.try_into().ok()?) as usize;
         let tag = chunks.get(4..8)?;
         let span = len.checked_add(12)?;
         let remainder = chunks.get(span..)?;
         if tag == b"IEND" {
-            return (data && chunks == b"\0\0\0\0IEND\xaeB\x60\x82").then_some((width, height));
+            return (data
+                && animated.unwrap_or(0) == frames
+                && chunks == b"\0\0\0\0IEND\xaeB\x60\x82")
+                .then_some((width, height));
+        }
+        if tag == b"acTL" {
+            let count = u32::from_be_bytes(chunks.get(8..12)?.try_into().ok()?);
+            if data || len != 8 || animated.is_some() || !animation((width, height), count) {
+                return None;
+            }
+            animated = Some(count);
+        } else if tag == b"fcTL" {
+            frames += 1;
+            if len != 26 || frames > animated? {
+                return None;
+            }
         }
         data |= tag == b"IDAT" && len > 0;
         chunks = remainder;
@@ -162,11 +197,20 @@ fn webp(bytes: &[u8]) -> Option<(u32, u32)> {
     if length.checked_add(8)? != bytes.len() || bytes.get(8..12)? != b"WEBP" {
         return None;
     }
-    let mut chunks = bytes.get(12..)?;
+    webp_frame(bytes.get(12..)?, true)
+}
+
+#[cfg(not(feature = "studio-live-client"))]
+fn webp_frame(mut chunks: &[u8], outer: bool) -> Option<(u32, u32)> {
+    let u24 = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], 0]);
     let mut canvas = None;
     let mut bitstream = None;
-    for index in 0..64 {
+    let (mut animated, mut settings, mut frames) = (false, false, 0);
+    for index in 0..512 {
         if chunks.is_empty() {
+            if animated {
+                return (settings && frames != 0).then_some(canvas?);
+            }
             let dimensions = bitstream?;
             return canvas
                 .is_none_or(|value| value == dimensions)
@@ -181,16 +225,41 @@ fn webp(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         chunks = chunks.get(end.checked_add(len % 2)?..)?;
         match tag {
-            b"ANIM" | b"ANMF" => return None,
-            b"VP8X" => {
-                if index != 0 || len != 10 || body[0] & 0xc3 != 0 || body[1..4] != [0, 0, 0] {
+            b"ANIM" => {
+                if !animated || settings || len != 6 {
                     return None;
                 }
-                let size = |s: &[u8]| 1 + u32::from_le_bytes([s[0], s[1], s[2], 0]);
-                canvas = Some((size(&body[4..7]), size(&body[7..10])));
+                settings = true;
+            }
+            b"ANMF" => {
+                if !settings || len < 16 || body[15] & 0xfc != 0 {
+                    return None;
+                }
+                let (w, h) = canvas?;
+                let frame = (1 + u24(&body[6..9]), 1 + u24(&body[9..12]));
+                frames += 1;
+                if !animation((w, h), frames)
+                    || 2 * u24(&body[..3]) + frame.0 > w
+                    || 2 * u24(&body[3..6]) + frame.1 > h
+                    || webp_frame(&body[16..], false)? != frame
+                {
+                    return None;
+                }
+            }
+            b"VP8X" => {
+                if !outer
+                    || index != 0
+                    || len != 10
+                    || body[0] & 0xc1 != 0
+                    || body[1..4] != [0, 0, 0]
+                {
+                    return None;
+                }
+                animated = body[0] & 2 != 0;
+                canvas = Some((1 + u24(&body[4..7]), 1 + u24(&body[7..10])));
             }
             b"VP8 " | b"VP8L" => {
-                if bitstream.is_some() {
+                if animated || bitstream.is_some() {
                     return None;
                 }
                 bitstream = Some(if tag == b"VP8 " {
@@ -281,7 +350,7 @@ fn gif(bytes: &[u8]) -> Option<(u32, u32)> {
                 }
                 let (tail, nonempty) = sub_blocks(rest)?;
                 frames += 1;
-                if !nonempty || frames > 60 || frames * width * height > 32_000_000 {
+                if !nonempty || !animation((width, height), frames) {
                     return None;
                 }
                 input = tail;
@@ -290,4 +359,79 @@ fn gif(bytes: &[u8]) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+// Static AV1 image items only. Parse bounded ISO BMFF box boundaries instead
+// of searching the payload for magic strings or trusting a file extension.
+// Sequences, grids, external references and uncommon large-size boxes are not
+// accepted. This verifies the container, not the AV1 compressed pixel stream.
+#[cfg(not(feature = "studio-live-client"))]
+fn avif(bytes: &[u8]) -> Option<(u32, u32)> {
+    fn number(input: &[u8]) -> Option<u32> {
+        Some(u32::from_be_bytes(input.get(..4)?.try_into().ok()?))
+    }
+    fn boxes(mut input: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+        let mut result = Vec::new();
+        while !input.is_empty() {
+            if result.len() == 128 {
+                return None;
+            }
+            let end = number(input)? as usize;
+            result.push((input.get(4..8)?, input.get(8..end)?));
+            input = input.get(end..)?;
+        }
+        Some(result)
+    }
+    fn one<'a>(items: &[(&[u8], &'a [u8])], name: &[u8]) -> Option<&'a [u8]> {
+        let mut values = items.iter().filter(|(tag, _)| *tag == name);
+        let value = values.next()?.1;
+        values.next().is_none().then_some(value)
+    }
+    let top = boxes(bytes)?;
+    let brand = one(&top, b"ftyp")?;
+    if brand.get(..4)? != b"avif"
+        || brand.len() < 12
+        || !brand.len().is_multiple_of(4)
+        || brand[8..].chunks_exact(4).any(|tag| tag == b"avis")
+        || top.iter().any(|(tag, _)| *tag == b"moov")
+        || one(&top, b"mdat")?.len() < 4
+    {
+        return None;
+    }
+    let meta = boxes(one(&top, b"meta")?.get(4..)?)?;
+    if one(&meta, b"hdlr")?.get(8..12)? != b"pict"
+        || one(&meta, b"iloc")?.len() < 8
+        || meta.iter().any(|(tag, _)| *tag == b"dinf")
+    {
+        return None;
+    }
+    let primary = one(&meta, b"pitm")?;
+    let info = one(&meta, b"iinf")?;
+    let entries = boxes(info.get(if *info.first()? == 0 { 6 } else { 8 }..)?)?;
+    if !entries.iter().any(|(tag, item)| {
+        *tag == b"infe"
+            && item.first() == Some(&2)
+            && item
+                .get(4..6)
+                .is_some_and(|id| primary.get(4..6) == Some(id))
+            && item.get(8..12) == Some(b"av01")
+    }) {
+        return None;
+    }
+    let properties = boxes(one(&meta, b"iprp")?)?;
+    one(&properties, b"ipma")?;
+    let mut dimensions = None;
+    let mut has_config = false;
+    for (tag, body) in boxes(one(&properties, b"ipco")?)? {
+        if tag == b"ispe" {
+            let size = (number(body.get(4..)?)?, number(body.get(8..)?)?);
+            if !bounded(size) || dimensions.is_some_and(|s| s != size) {
+                return None;
+            }
+            dimensions = Some(size);
+        } else if tag == b"av1C" {
+            has_config |= body.len() >= 4 && body[0] == 0x81;
+        }
+    }
+    has_config.then_some(dimensions?)
 }

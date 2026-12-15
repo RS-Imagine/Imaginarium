@@ -8,7 +8,7 @@ use std::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-pub const MAX_BACKUP_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BACKUP_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_RECORDS: usize = 192;
 pub const MAX_ARCHIVE_BYTES: usize = MAX_BACKUP_BYTES + 1024 * 1024;
@@ -123,7 +123,7 @@ fn classify(path: &str) -> Option<RecordKind> {
         }
         ["media", key]
             if key.split_once('.').is_some_and(|(key, ext)| {
-                id(key) && matches!(ext, "png" | "jpg" | "webp" | "gif")
+                id(key) && crate::image_format::ImageFormat::from_ext(ext).is_some()
             }) =>
         {
             Some(RecordKind::Media)
@@ -145,6 +145,14 @@ pub fn is_record_path(path: &str) -> bool {
     classify(path).is_some()
 }
 
+pub fn record_limit(path: &str) -> usize {
+    if matches!(classify(path), Some(RecordKind::Media)) {
+        crate::image_format::MAX_FILE
+    } else {
+        MAX_RECORD_BYTES
+    }
+}
+
 fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
     fields.iter().all(|(key, _)| match kind {
         RecordKind::Draft => matches!(
@@ -154,6 +162,7 @@ fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
         RecordKind::Gate => matches!(
             key.as_str(),
             "visible"
+                | "characters"
                 | "title"
                 | "summary"
                 | "slug"
@@ -163,7 +172,7 @@ fn valid_metadata(kind: RecordKind, fields: &BTreeMap<String, String>) -> bool {
                 | "date"
                 | "updated"
         ),
-        RecordKind::Media => key == "filename",
+        RecordKind::Media => matches!(key.as_str(), "filename" | "width" | "height"),
         RecordKind::Other => false,
     }) && fields.iter().fold(0usize, |size, (key, text)| {
         size.saturating_add(key.len()).saturating_add(text.len())
@@ -188,7 +197,7 @@ pub fn encode_with_metadata(
             return Err(BackupError::Invalid("备份含有未允许的对象元数据。"));
         }
         payload = payload.saturating_add(raw.len());
-        if raw.len() > MAX_RECORD_BYTES || payload > MAX_BACKUP_BYTES {
+        if raw.len() > record_limit(path) || payload > MAX_BACKUP_BYTES {
             return Err(BackupError::Invalid("备份超出文件或总载荷上限。"));
         }
         descriptors.push(Record {

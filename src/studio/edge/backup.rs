@@ -6,7 +6,7 @@ use serde_json::Value;
 use worker::{Request, Response, Result};
 
 use crate::imaginarium_backup::{
-    MAX_BACKUP_BYTES, MAX_RECORD_BYTES, MAX_RECORDS, encode_with_metadata, is_record_path,
+    MAX_BACKUP_BYTES, MAX_RECORDS, encode_with_metadata, is_record_path, record_limit,
 };
 use crate::studio_identifiers::valid_id;
 
@@ -79,11 +79,11 @@ impl Backup {
             .execute()
             .await?
             .ok_or(ExportError::Changed)?;
-        if expected.is_some_and(|etag| object.etag() != etag) {
+        if expected.is_some_and(|version| object.version() != version) {
             return Err(ExportError::Changed);
         }
         let size = usize::try_from(object.size()).map_err(|_| ExportError::TooLarge)?;
-        if size > MAX_RECORD_BYTES || self.bytes.saturating_add(size) > MAX_BACKUP_BYTES {
+        if size > record_limit(key) || self.bytes.saturating_add(size) > MAX_BACKUP_BYTES {
             return Err(ExportError::TooLarge);
         }
         let selected = backup_metadata(key, object.custom_metadata()?);
@@ -109,6 +109,7 @@ fn backup_metadata(
     } else if key.starts_with("studio/v1/publication/state/") {
         &[
             "visible",
+            "characters",
             "title",
             "summary",
             "published_at",
@@ -119,7 +120,7 @@ fn backup_metadata(
             "slug",
         ]
     } else if key.starts_with("studio/v1/media/") {
-        &["filename"]
+        &["filename", "width", "height"]
     } else {
         &[]
     };
@@ -148,7 +149,7 @@ async fn roots(studio: &Studio) -> ExportResult<VersionSet> {
             if !is_record_path(&key) {
                 return Err(ExportError::Storage);
             }
-            roots.insert(key, object.etag());
+            roots.insert(key, object.version());
             if roots.len() > MAX_RECORDS {
                 return Err(ExportError::TooLarge);
             }
@@ -156,7 +157,7 @@ async fn roots(studio: &Studio) -> ExportResult<VersionSet> {
     }
     for &key in SITE_RECORDS {
         if let Some(object) = studio.data.0.head(key).await? {
-            roots.insert(key.to_owned(), object.etag());
+            roots.insert(key.to_owned(), object.version());
         }
     }
     Ok(roots)
@@ -220,8 +221,8 @@ fn linked(backup: &Backup) -> ExportResult<BTreeSet<String>> {
 async fn collect(studio: &Studio) -> ExportResult<Backup> {
     let before = roots(studio).await?;
     let mut backup = Backup::default();
-    for (key, etag) in &before {
-        backup.read(studio, key, Some(etag)).await?;
+    for (key, version) in &before {
+        backup.read(studio, key, Some(version)).await?;
     }
     for path in linked(&backup)? {
         backup.read(studio, &path, None).await?;
@@ -245,12 +246,15 @@ pub(super) async fn export(
     if !accepts_csrf(grant, &form.csrf) {
         return invalid_form();
     }
+    let Some(_transfer) = super::media::Transfer::begin() else {
+        return problem(429, "另一张图片或备份正在处理，请稍后重试。");
+    };
     let backup = match collect(studio).await {
         Ok(archive) => archive,
         Err(ExportError::TooLarge) => {
             return problem(
                 413,
-                "完整站点数据超过本次导出的 8 MiB 或 192 个记录限制。没有生成不完整的备份。",
+                "完整站点数据超过本次导出的 24 MiB 或 192 个记录限制。没有生成不完整的备份。",
             );
         }
         Err(ExportError::Changed) => {

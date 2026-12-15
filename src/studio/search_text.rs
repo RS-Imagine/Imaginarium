@@ -57,6 +57,11 @@ impl SearchText {
         Self(out.value)
     }
 
+    /// Count visible Unicode characters, excluding whitespace, link targets and image metadata.
+    pub(crate) fn characters(&self) -> usize {
+        self.0.chars().filter(|c| !c.is_whitespace()).count()
+    }
+
     /// Up to 36 chars before and 76 chars after the first match, preserving
     /// the public text's case. Render this as text, never as HTML.
     pub(crate) fn snippet(&self, query: &Query) -> Option<String> {

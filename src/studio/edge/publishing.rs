@@ -161,7 +161,17 @@ pub(super) async fn manage(
                     } else {
                         p { "公开地址 " code { "{canonical}" } }
                     }
-                    p { class: "studio-muted", "正文可引用私有图片库里的 PNG、JPEG、GIF 和 WebP。图片只有在稿件发布且引用时可见。" }
+                    div { class: "studio-actions",
+                        if revision.is_some() {
+                            a { class: "studio-button", href: context.edit_url(id), "继续编辑" }
+                        }
+                        a { class: "studio-button", href: context.list_url(), "返回文章列表" }
+                        if live.is_some() {
+                            a { class: "studio-button", href: "{canonical}", "查看公开版本" }
+                        }
+                    }
+                    details {
+                    summary { class: "studio-back", "登记旧链接" }
                     form { class: "studio-login-form", method: "post", action: "{legacy_endpoint}",
                         input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                         div { class: "studio-field",
@@ -171,10 +181,6 @@ pub(super) async fn manage(
                         }
                         button { class: "studio-button", r#type: "submit", "登记旧链接" }
                     }
-                    if live.is_some() {
-                        p {
-                            a { class: "studio-back", href: "{canonical}", "查看公开版本" }
-                        }
                     }
                 }
             }
@@ -697,7 +703,7 @@ fn home(
                                 a { href: detail_path(Kind::Article,&article.key), "{article.title}" }
                             }
                             if !article.summary.is_empty() { p { class: "feature-summary", "{article.summary}" } }
-                            {article_byline(article.dates)}
+                            {article_byline(article.dates, article.characters)}
                             {authors::links(Kind::Article, &article.key, listed_authors(article, site))}
                             a { class: "tap-link feature-read", href: detail_path(Kind::Article,&article.key),
                                 "阅读全文" span { aria_hidden: "true", "→" }
@@ -742,7 +748,8 @@ fn article_cards(entries: &[PublishedEntry], index: bool, site: &SiteSettings) -
                 li { key: "{entry.key}",
                     {crate::ui::article_card_link(
                         &detail_path(Kind::Article, &entry.key),
-                        &entry.title, &entry.summary, article_byline(entry.dates), index,
+                        &entry.title, if index { "" } else { &entry.summary },
+                        article_byline(entry.dates, entry.characters), index,
                     )}
                     {authors::links(Kind::Article, &entry.key, listed_authors(entry, site))}
                 }
@@ -807,6 +814,10 @@ async fn author_page(
                     );
                 }
             }
+            if kind == Kind::Article {
+                matches.push(row);
+                continue;
+            }
             if let Some(author) = listed_authors(&row, site)
                 .into_iter()
                 .find(|author| authors::id(author) == id)
@@ -823,10 +834,21 @@ async fn author_page(
     if cursor.is_some() {
         return reading_problem(503, "公开内容超出当前作者筛选范围，需先建立完整作者索引。");
     }
+    if kind == Kind::Article {
+        return article_index(
+            studio,
+            ReaderView::default(),
+            matches,
+            number,
+            false,
+            Some(id),
+            site,
+        )
+        .await;
+    }
     let Some(name) = name else {
         return reading_problem(404, "此作者没有公开内容。");
     };
-    let size = ARTICLE_PAGE_SIZE;
     matches.sort_by(|left, right| {
         right
             .dates
@@ -834,52 +856,18 @@ async fn author_page(
             .cmp(&left.dates.at)
             .then_with(|| right.key.cmp(&left.key))
     });
-    if kind == Kind::Short {
-        return shorts_page(
-            studio,
-            ReaderView::default(),
-            matches,
-            ShortScope {
-                page: number,
-                author: Some((id, &name)),
-                ..Default::default()
-            },
-            site,
-        )
-        .await;
-    }
-    let offset = (number - 1) * size;
-    if offset >= matches.len() {
-        return reading_problem(404, "此作者没有这一页公开内容。");
-    }
-    let rows = &matches[offset..matches.len().min(offset + size)];
-    let title = format!("{}的{}", name, kind.label());
-    let route = authors::list_url(kind, id, number);
-    reading(
-        &title,
-        &route,
-        rsx! {
-            div { class: "reader-columns",
-                section { class: "panel glass-surface shorts-stream glass-frosted",
-                    header { class: "timeline-heading",
-                        h1 { "{title}" }
-                        a { class: "tap-link", href: list_path(kind), "查看全部{kind.label()}" }
-                    }
-                    {article_cards(rows, true, site)}
-                    nav { class: "panel-heading", aria_label: "作者筛选分页",
-                        if number > 1 {
-                            a { class: "tap-link", href: authors::list_url(kind, id, number - 1), "上一页" }
-                        }
-                        if offset + size < matches.len() {
-                            a { class: "tap-link", href: authors::list_url(kind, id, number + 1), "下一页" }
-                        }
-                    }
-                }
-                crate::ui::SiteContext { about_link: true }
-            }
+    shorts_page(
+        studio,
+        ReaderView::default(),
+        matches,
+        ShortScope {
+            page: number,
+            author: Some((id, &name)),
+            ..Default::default()
         },
         site,
     )
+    .await
 }
 
 const ARTICLE_PAGE_SIZE: usize = 10;
@@ -944,35 +932,132 @@ async fn read_numbered(
         )
         .await;
     }
-    let pages = catalog.len().div_ceil(ARTICLE_PAGE_SIZE).max(1);
+    article_index(studio, view, catalog, page, partial, None, &site).await
+}
+
+async fn article_index(
+    studio: &Studio,
+    view: ReaderView,
+    mut entries: Vec<PublishedEntry>,
+    page: usize,
+    partial: bool,
+    author: Option<&str>,
+    site: &SiteSettings,
+) -> Result<Response> {
+    let kind = Kind::Article;
+    let mut names = std::collections::BTreeSet::<String>::new();
+    let mut selected = None;
+    // Build the switcher from all visible bylines, not just this page or this author.
+    entries.retain(|row| {
+        let mut keep = author.is_none();
+        for name in listed_authors(row, site) {
+            if names.len() <= 24 {
+                names.insert(name.to_owned());
+            }
+            if author.is_some_and(|id| authors::id(name) == id) {
+                selected.get_or_insert_with(|| name.to_owned());
+                keep = true;
+            }
+        }
+        keep
+    });
+    if author.is_some() {
+        if selected.is_none() {
+            return reading_problem(404, "此作者没有公开文章。");
+        }
+        entries
+            .sort_unstable_by(|a, b| b.dates.at.cmp(&a.dates.at).then_with(|| a.key.cmp(&b.key)));
+    }
+    let total = entries.len();
+    let pages = total.div_ceil(ARTICLE_PAGE_SIZE).max(1);
     if page > pages {
-        return reading_problem(404, "找不到这一页公开内容。");
+        return reading_problem(404, "找不到这一页公开文章。");
     }
     let offset = (page - 1) * ARTICLE_PAGE_SIZE;
-    let rows = &catalog[offset..catalog.len().min(offset + ARTICLE_PAGE_SIZE)];
-    let location = numbered_path(kind, page);
+    let end = total.min(offset + ARTICLE_PAGE_SIZE);
+    let rows = &mut entries[offset..end];
+    // Older native gates have no count. Resolve only this page, from the visible
+    // snapshots (never a private draft), without writing anything back on a read.
+    stream::iter(rows.iter_mut().filter(|row| row.characters.is_none()))
+        .for_each_concurrent(4, |row| async move {
+            if let Ok(Some((canonical, snapshot))) = studio.data.published(kind, &row.id).await
+                && canonical == row.key
+            {
+                row.characters = Some(snapshot.characters());
+                if row.authors.is_none() {
+                    row.authors = Some(
+                        snapshot
+                            .fields
+                            .byline()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    );
+                }
+            }
+        })
+        .await;
+    let location = |p| {
+        author.map_or_else(
+            || numbered_path(kind, p),
+            |id| authors::list_url(kind, id, p),
+        )
+    };
+    let title = selected
+        .as_ref()
+        .map_or_else(|| "文章".to_owned(), |name| format!("文章 · {name}"));
     reader_document(
         view,
-        "文章",
-        &location,
+        &title,
+        &location(page),
         rsx! {
             div { class: "reader-columns",
-                section { class: "panel glass-surface shorts-stream glass-frosted",
+                section { class: "panel glass-surface shorts-stream article-catalog glass-frosted",
                     header { class: "timeline-heading",
-                        h1 { "文章" }
-                        a { class: "tap-link", href: "/archive/", "按月份浏览归档 →" }
+                        div { class: "panel-heading",
+                            h1 { "文章" }
+                            span { class: "item-count",
+                                if partial { "已加载 {total} 篇" } else { "共 {total} 篇" }
+                            }
+                        }
+                        if !names.is_empty() && names.len() <= 24 {
+                            nav { class: "article-filters byline", aria_label: "按文章作者筛选",
+                                "作者"
+                                for name in names {
+                                    {
+                                        let active = selected.as_deref() == Some(name.as_str());
+                                        let href = if active { list_path(kind).to_owned() } else { authors::list_url(kind, &authors::id(&name), 1) };
+                                        rsx! {
+                                            a { class: "tap-link author-chip", href, aria_current: active.then_some("true"),
+                                                title: active.then_some("清除作者筛选"), "{name}"
+                                                if active { span { aria_hidden: "true", " ×" } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(name) = selected {
+                            a { class: "tap-link", href: list_path(kind), "{name} · 查看全部文章" }
+                        }
                         if partial {
-                            p { class: "timeline-intro", "公开索引超出当前读取范围，分页可能不完整。" }
+                            p { class: "timeline-intro", "当前仅显示部分公开索引。" }
                         }
                     }
                     if rows.is_empty() { p { class: "empty-notes", "还没有已发布文章。" } }
-                    else { {article_cards(rows,true,&site)} }
-                    {pagination(page, pages, |p| numbered_path(kind, p))}
+                    else {
+                        {article_cards(rows, true, site)}
+                        p { class: "timeline-intro", role: "status",
+                            if partial { "已显示第 {offset + 1}–{end} 篇。" }
+                            else { "已显示第 {offset + 1}–{end} 篇，共 {total} 篇。" }
+                        }
+                    }
+                    {pagination(page, pages, location)}
+                    a { class: "tap-link", href: "/archive/", "按时间归档 →" }
                 }
                 crate::ui::SiteContext { about_link: true }
             }
         },
-        &site,
+        site,
     )
 }
 
@@ -1292,17 +1377,27 @@ fn public_time(dates: PublishedDates) -> Element {
     rsx! { SavedTime { at: dates.at } }
 }
 
-fn article_byline(dates: PublishedDates) -> Element {
+fn count_label(n: usize) -> String {
+    let digits = n.to_string();
+    let mut label = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            label.push(',');
+        }
+        label.push(c);
+    }
+    format!("{label} 字")
+}
+
+fn article_byline(dates: PublishedDates, count: Option<usize>) -> Element {
     rsx! {
         div { class: "byline",
-            span {
-                "发布于 "
-                {public_time(dates)}
-                if dates.article_day.is_none() { "（北京时间）" }
-                if let Some(updated) = dates.updated.filter(|d| Some(*d) != dates.article_day) {
-                    " · 更新于 "
-                    time { datetime: "{updated}", "{updated}" }
-                }
+            {public_time(dates)}
+            if let Some(n) = count {
+                span { "全文 " {count_label(n)} }
+            }
+            if let Some(updated) = dates.updated.filter(|d| Some(*d) != dates.article_day) {
+                span { "更新于 " time { datetime: "{updated}", "{updated}" } }
             }
         }
     }
@@ -1368,12 +1463,17 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
             &site,
         ))
     };
+    let count = snapshot.characters();
     let article = crate::ui::article_reading(
         title,
         &snapshot.fields.summary,
         rsx! {
             {authors::links(kind, &canonical, authors.iter().copied())}
-            {article_byline(dates)}
+            {article_byline(dates, Some(count))}
+            div { class: "article-tools byline",
+                button { r#type: "button", class: "tap-link reader-button", id: "article-copy", hidden: true, "复制链接" }
+                span { id: "article-copy-result", role: "status" }
+            }
         },
         &rendered,
         list_path(kind),
@@ -1384,6 +1484,7 @@ async fn read_detail(studio: &Studio, kind: Kind, id: &str) -> Result<Response> 
         &rendered.headings,
         &authors.join("、"),
         public_time(dates),
+        &count_label(count),
     );
     detail(layout)
 }

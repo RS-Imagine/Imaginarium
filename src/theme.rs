@@ -1326,6 +1326,18 @@ fn page_styles(css: &mut String) {
 }
 
 fn article_index_styles(css: &mut String) {
+    css.push_str(
+        r#"
+.article-filters { padding-block: 8px; gap: 6px; }
+.article-filters .author-chip, .article-catalog .author-chip { gap: 6px; text-decoration: none; }
+.article-filters [aria-current] { background: var(--selected); color: var(--accent); }
+.article-catalog .article-list .published-authors { padding-bottom: 10px; gap: 4px 8px; }
+.article-catalog .article-link h2 { font-size: clamp(1.12rem, 2vw, 1.4rem); }
+.article-tools button { border: none; cursor: pointer; font: inherit; color: var(--accent); }
+.article-tools button[hidden], .article-info #article-progress[hidden] { display: none; }
+#article-copy-result { overflow-wrap: anywhere; user-select: all; }
+"#,
+    );
     rule(css, ".article-index", &[("max-inline-size", "54rem")]);
     rule(
         css,
