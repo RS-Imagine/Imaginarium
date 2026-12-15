@@ -92,10 +92,12 @@ pub(crate) fn Document(
                 a { class: "skip-link", href: "#main", "跳到正文" }
                 header { class: "frame workspace-header",
                     a { class: "tap-link workspace-brand", lang: language, href: "/", "{site.title}" }
+                    if reader_shell { SearchEntry {} }
                 }
-                Masthead { route, list_marker, site: site.clone() }
+                Masthead { route, list_marker, reader_shell, site: site.clone() }
                 if reader_shell {
                     div { id: "view-status", role: "status", aria_atomic: "true" }
+                    SearchDialog {}
                 }
                 main { id: "main", class: "frame", tabindex: "-1", {children} }
                 if !site.footer.is_empty() {
@@ -107,16 +109,54 @@ pub(crate) fn Document(
 }
 
 #[component]
-fn Masthead(route: String, list_marker: bool, site: SiteSettings) -> Element {
+fn SearchEntry() -> Element {
+    rsx! {
+        a {
+            href: "/search/", class: "tap-link search-entry", "data-reader-search-open": "",
+            aria_label: "搜索文章", aria_haspopup: "dialog", aria_controls: "reader-search-dialog",
+            aria_keyshortcuts: "Control+k Meta+k",
+            OutlineIcon { icon: Glyph::Search }
+            span { "搜索" }
+        }
+    }
+}
+
+// Keep this outside the replaceable reader content. The real search URL is
+// still available to readers without Wasm and to modified link clicks.
+#[component]
+fn SearchDialog() -> Element {
+    rsx! {
+        dialog {
+            id: "reader-search-dialog", aria_label: "搜索文章",
+            class: "glass-surface glass-floating glass-glint-track",
+            form { id: "reader-search-form", role: "search", method: "get", action: "/search/",
+                button { r#type: "submit", aria_label: "搜索", OutlineIcon { icon: Glyph::Search } }
+                input {
+                    id: "reader-search-input", name: "q", r#type: "search", maxlength: "64",
+                    aria_label: "搜索文章标题、摘要或正文", aria_controls: "reader-search-results",
+                    placeholder: "搜索文章", autocomplete: "off", autocapitalize: "none",
+                    autofocus: true, enterkeyhint: "search",
+                }
+                button { r#type: "button", "data-reader-search-clear": "", aria_label: "清空搜索",
+                    OutlineIcon { icon: Glyph::Clear }
+                }
+                button { r#type: "button", "data-reader-search-close": "", "取消" }
+            }
+            div { class: "search-tray",
+                div { class: "search-scroll",
+                    p { id: "reader-search-status", role: "status", aria_live: "polite", aria_atomic: "true" }
+                    div { id: "reader-search-results", role: "region", aria_label: "搜索结果" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSettings) -> Element {
     let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
     let initial = site.title.chars().next().unwrap_or('I');
-    let items = [
-        ("/", Glyph::Home, "首页"),
-        (ARTICLES_URL, Glyph::Article, "文章"),
-        (SHORTS_URL, Glyph::Notes, "短记"),
-        (ABOUT_URL, Glyph::About, "关于"),
-    ]
-    .map(|(href, icon, label)| {
+    let item = |(href, icon, label)| {
         let current = if route == href {
             Some("page")
         } else if href != "/" && route.starts_with(href) {
@@ -131,14 +171,27 @@ fn Masthead(route: String, list_marker: bool, site: SiteSettings) -> Element {
             name: label,
             current,
         }
-    });
+    };
+    let items = [
+        ("/", Glyph::Home, "首页"),
+        (ARTICLES_URL, Glyph::Article, "文章"),
+        (SHORTS_URL, Glyph::Notes, "短记"),
+    ]
+    .map(item);
+    // The first secondary item is also the final stop on the desktop rail.
+    let actions = [
+        (ABOUT_URL, Glyph::About, "关于"),
+        ("/archive/", Glyph::Calendar, "归档"),
+    ]
+    .map(item);
     rsx! {
         header { class: "masthead",
             a { class: "wordmark tap-link", lang: language, href: "/", aria_label: "{site.title}",
                 span { class: "brand-mark", aria_hidden: "true", "{initial}" }
                 span { class: "site-name", "{site.title}" }
             }
-            {navigation("主导航", "", &items, list_marker)}
+            {grouped_navigation("主导航", "reader-dock", &items, &actions, list_marker)}
+            if reader_shell { SearchEntry {} }
             if !matches!(route.as_str(), "/" | ARTICLES_URL | ABOUT_URL) {
                 p { class: "sidebar-intro", "{site.description}" }
             }
@@ -162,19 +215,49 @@ pub(crate) fn navigation(
     items: &[NavItem<'_>],
     list_marker: bool,
 ) -> Element {
-    let count = items.len();
+    grouped_navigation(label, class, items, &[], list_marker)
+}
+
+fn grouped_navigation(
+    label: &str,
+    class: &str,
+    items: &[NavItem<'_>],
+    actions: &[NavItem<'_>],
+    list_marker: bool,
+) -> Element {
+    let count = items.len() + usize::from(!actions.is_empty());
+    let link = |item: &NavItem<'_>| {
+        rsx! {
+            a {
+                class: "tap-link", href: "{item.href}", aria_label: "{item.name}", title: "{item.name}",
+                aria_current: item.current,
+                if list_marker && item.current == Some("page") {
+                    span { class: "list-marker", hidden: true, aria_hidden: "true" }
+                }
+                OutlineIcon { icon: item.icon }
+                span { class: "nav-label", "{item.label}" }
+            }
+        }
+    };
     rsx! {
         nav { class: "primary-nav reader-glass-nav {class}", aria_label: "{label}", "data-items": "{count}",
             span { class: "glass-track", hidden: true, aria_hidden: "true" }
             for item in items {
-                a {
-                    class: "tap-link", href: "{item.href}", aria_label: "{item.name}", title: "{item.name}",
-                    aria_current: item.current,
-                    if list_marker && item.current == Some("page") {
-                        span { class: "list-marker", hidden: true, aria_hidden: "true" }
+                {link(item)}
+            }
+            if !actions.is_empty() {
+                button {
+                    class: "dock-more glass-surface glass-lifted glass-glint-track",
+                    r#type: "button", aria_label: "更多", title: "更多",
+                    "popovertarget": "dock-actions",
+                    span { aria_hidden: "true" }
+                }
+                div {
+                    class: "dock-actions glass-surface glass-floating glass-glint-track",
+                    id: "dock-actions", "popover": "auto",
+                    for action in actions {
+                        {link(action)}
                     }
-                    OutlineIcon { icon: item.icon }
-                    span { class: "nav-label", "{item.label}" }
                 }
             }
         }
@@ -184,6 +267,8 @@ pub(crate) fn navigation(
 #[derive(Clone, Copy, PartialEq)]
 pub enum Glyph {
     Home,
+    Search,
+    Clear,
     Article,
     Notes,
     About,
@@ -207,6 +292,14 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
                     rect { x: "14", y: "3.5", width: "6.5", height: "6.5", rx: "1.5" }
                     rect { x: "3.5", y: "14", width: "6.5", height: "6.5", rx: "1.5" }
                     rect { x: "14", y: "14", width: "6.5", height: "6.5", rx: "1.5" }
+                },
+                Glyph::Search => rsx! {
+                    circle { cx: "10.5", cy: "10.5", r: "6.75" }
+                    path { d: "M15.5 15.5 21 21" }
+                },
+                Glyph::Clear => rsx! {
+                    circle { cx: "12", cy: "12", r: "9" }
+                    path { d: "m9 9 6 6m0-6-6 6" }
                 },
                 Glyph::Article => rsx! {
                     path { d: "M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 2-1.5Z" }

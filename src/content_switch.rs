@@ -23,6 +23,22 @@ pub fn install_dock(window: &Window, nav: &Element) -> Result<(), JsValue> {
     let Some(dock) = nav.dyn_ref::<HtmlElement>() else {
         return Ok(());
     };
+    // Native popovers handle Escape and light dismissal. Same-document
+    // navigation and switching back to the desktop rail must dismiss too.
+    if let Some(actions) = nav.query_selector("#dock-actions")? {
+        for (target, event) in [
+            (actions.as_ref() as &EventTarget, "click"),
+            (window, "popstate"),
+            (window, "resize"),
+        ] {
+            let menu = actions.clone();
+            listen(target, event, move |_| {
+                if menu.matches(":popover-open").unwrap_or(false) {
+                    let _ = menu.unchecked_ref::<HtmlElement>().hide_popover();
+                }
+            })?;
+        }
+    }
     // Coalesce fast pointer streams to a single geometry read and paint
     // per frame. There is no frame scheduled unless the pointer moves.
     let position = Rc::new(Cell::new(None::<(i32, i32)>));

@@ -230,15 +230,15 @@ pub(super) async fn change(
     }
 }
 
-pub(super) async fn read(studio: &Studio, url: &Url) -> Result<Response> {
-    let response = read_page(studio, url).await;
+pub(super) async fn read(studio: &Studio, url: &Url, search_pane: bool) -> Result<Response> {
+    let response = read_page(studio, url, search_pane).await;
     match response {
         Ok(response) => Ok(response),
         Err(_) => reading_problem(503, "暂时无法读取发布内容，请稍后重试。"),
     }
 }
 
-async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
+async fn read_page(studio: &Studio, url: &Url, search_pane: bool) -> Result<Response> {
     // Static/error routes need no settings read. On data-heavy pages, poll
     // settings alongside the first R2 request instead of serialising both.
     match routes::reader(url.path()) {
@@ -261,7 +261,7 @@ async fn read_page(studio: &Studio, url: &Url) -> Result<Response> {
                 "application/xml; charset=utf-8",
             )
         }
-        Reader::Search => search(studio, url).await,
+        Reader::Search => search(studio, url, search_pane).await,
         Reader::Archive => archive(studio).await,
         Reader::Home => {
             // Find the featured entries by original date, not draft insertion order.
@@ -461,7 +461,7 @@ fn search_link(keyword: &str, start: usize) -> String {
     format!("/search/?{}", query.query().unwrap_or_default())
 }
 
-async fn search(studio: &Studio, url: &Url) -> Result<Response> {
+async fn search(studio: &Studio, url: &Url, pane: bool) -> Result<Response> {
     use super::super::search_text::{Query, SearchText};
     let parsed = feed::query(url.query().unwrap_or_default());
     let keyword = parsed.as_ref().map_or("", |r| r.keyword.as_str());
@@ -470,13 +470,22 @@ async fn search(studio: &Studio, url: &Url) -> Result<Response> {
     let mut matches = Vec::new();
     let mut partial = false;
     let mut next = None;
-    let (site, (articles, incomplete)) = try_join!(site::published(studio), async {
-        if needle.is_some() {
-            catalog(studio, Kind::Article).await
-        } else {
-            Ok((Vec::new(), false))
+    let (site, (articles, incomplete)) = try_join!(
+        async {
+            if pane {
+                Ok(None)
+            } else {
+                site::published(studio).await.map(Some)
+            }
+        },
+        async {
+            if needle.is_some() {
+                catalog(studio, Kind::Article).await
+            } else {
+                Ok((Vec::new(), false))
+            }
         }
-    })?;
+    )?;
     if let Some(ref needle) = needle {
         partial = incomplete;
         let end = (start + SEARCH_WINDOW).min(articles.len());
@@ -513,56 +522,84 @@ async fn search(studio: &Studio, url: &Url) -> Result<Response> {
     }
     let previous = (start > 0 && needle.is_some())
         .then(|| search_link(keyword, start.saturating_sub(SEARCH_WINDOW)));
-    let page = rsx! {
-        div { class: "reader-columns",
-            section { class: "panel glass-surface shorts-stream glass-frosted",
-                header { class: "timeline-heading",
-                    h1 { "搜索文章" }
-                    form { role: "search", class: "reader-search", method: "get", action: "/search/",
-                        label { r#for: "query", "标题、摘要或正文" }
-                        div {
-                            input { id:"query", name:"q", r#type:"search", maxlength:"64", value:"{keyword}", autocomplete:"off", enterkeyhint:"search", aria_describedby:"search-scope" }
-                            button { r#type:"submit", "搜索" }
-                        }
+    let summary = if parsed.is_err() {
+        Some("关键词或搜索页无效，请重新搜索。".to_owned())
+    } else if needle.is_some() {
+        Some(if matches.is_empty() {
+            "这批文章没有匹配结果。".to_owned()
+        } else {
+            format!("本批匹配 {} 篇", matches.len())
+        })
+    } else {
+        None
+    };
+    let result_view = rsx! {
+        div { id: "reader-search-response",
+            if partial {
+                p { class: "timeline-intro", "公开索引超出当前读取范围，搜索可能不完整。" }
+            }
+            if let Some(summary) = &summary {
+                div { class: "panel-heading",
+                    p { role: "status", "data-reader-search-summary": "", "{summary}" }
+                    if !pane {
+                        a { class: "tap-link", href: "/search/#query", "清除搜索" }
                     }
-                    p { id:"search-scope",class:"timeline-intro", "只搜索已发布的文章，按原公开日期从近到远，每批检索 10 篇。关键词最多 64 个字符。" }
-                    if partial { p { class:"timeline-intro", "公开索引超出当前读取范围，搜索可能不完整。" } }
-                    if needle.is_some() || parsed.is_err() {
-                        div { class:"panel-heading",
-                            p { role:"status",
-                                if parsed.is_err() { "关键词或搜索页无效，请重新搜索。" }
-                                else if matches.is_empty() { "这批文章没有匹配结果。" }
-                                else { "本批匹配 {matches.len()} 篇" }
-                            }
-                            a { class:"tap-link", href:"/search/#query", "清除搜索" }
-                        }
-                    }
-                }
-                for item in matches {
-                    article { class:"note-card",
-                        div { class:"byline", {public_time(item.dates)} }
-                        h2 { class:"note-title",
-                            a { class:"tap-link", href:detail_path(Kind::Article,&item.key), "{item.title}" }
-                        }
-                        if !item.summary.is_empty() { p { class:"prose", "{item.summary}" } }
-                    }
-                }
-                nav { class:"panel-heading", aria_label:"继续浏览",
-                    if let Some(previous) = previous { a { class:"tap-link", href:"{previous}", "搜索前一批" } }
-                    if let Some(next) = next { a { class:"tap-link", href:"{next}", "继续搜索较早文章" } }
-                    a { class:"tap-link", href:crate::content::ARTICLES_URL,"浏览文章" }
                 }
             }
-            crate::ui::SiteContext { about_link:true }
+            for item in matches {
+                article { class: "note-card", key: "{item.key}",
+                    div { class: "byline", {public_time(item.dates)} }
+                    h2 { class: "note-title",
+                        a { class: "tap-link", href: detail_path(Kind::Article, &item.key),
+                            "data-reader-search-result": "", "{item.title}" }
+                    }
+                    if !item.summary.is_empty() { p { class: "prose", "{item.summary}" } }
+                }
+            }
+            if previous.is_some() || next.is_some() || !pane {
+                nav { class: "panel-heading", aria_label: "继续浏览",
+                    if let Some(previous) = previous {
+                        a { class: "tap-link", href: "{previous}", "data-reader-search-page": "", "搜索前一批" }
+                    }
+                    if let Some(next) = next {
+                        a { class: "tap-link", href: "{next}", "data-reader-search-page": "", "继续搜索较早文章" }
+                    }
+                    if !pane {
+                        a { class: "tap-link", href: crate::content::ARTICLES_URL, "浏览文章" }
+                    }
+                }
+            }
         }
     };
-    Ok(
-        reading("搜索", "/search/", page, &site)?.with_status(if parsed.is_err() {
-            400
-        } else {
-            200
-        }),
-    )
+    let status = if parsed.is_err() { 400 } else { 200 };
+    let mut response = if let Some(site) = site {
+        let page = rsx! {
+            div { class: "reader-columns",
+                section { class: "panel glass-surface shorts-stream glass-frosted",
+                    header { class: "timeline-heading",
+                        h1 { "搜索文章" }
+                        form { role: "search", class: "reader-search", method: "get", action: "/search/",
+                            label { r#for: "query", "标题、摘要或正文" }
+                            div {
+                                input { id: "query", name: "q", r#type: "search", maxlength: "64",
+                                    value: "{keyword}", autocomplete: "off", enterkeyhint: "search", aria_describedby: "search-scope" }
+                                button { r#type: "submit", "搜索" }
+                            }
+                        }
+                        p { id: "search-scope", class: "timeline-intro",
+                            "只搜索已发布的文章，按原公开日期从近到远，每批检索 10 篇。关键词最多 64 个字符。" }
+                    }
+                    {result_view}
+                }
+                crate::ui::SiteContext { about_link: true }
+            }
+        };
+        reading("搜索", "/search/", page, &site)?
+    } else {
+        Response::from_html(dioxus_ssr::render_element(result_view))?
+    };
+    response.headers_mut().set("vary", "X-Imaginarium-Search")?;
+    Ok(response.with_status(status))
 }
 
 fn publication_xml(xml: Option<String>, mime: &str) -> Result<Response> {
@@ -594,8 +631,6 @@ fn home(
                 aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
                     h2 { "{ABOUT_TITLE}" }
                     p { class: "page-summary", "{site.description}" }
-                    a { class:"tap-link about-entry", href:"/search/", "搜索" }
-                    span { aria_hidden:"true", " · " }
                     AboutEntry {}
                     span { aria_hidden: "true", " · " }
                     a { class: "tap-link about-entry", href: "/feed.xml", "订阅 RSS" }

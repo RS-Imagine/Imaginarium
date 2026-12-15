@@ -1,5 +1,6 @@
 mod content_motion;
 pub(crate) mod liquid_glass;
+mod search;
 pub use liquid_glass::{FILTER_PATH as GLASS_FILTER_PATH, optics as glass_optics};
 use std::fmt::{Display, Write};
 
@@ -403,6 +404,7 @@ pub fn stylesheet() -> String {
     css.push_str("}\n");
     liquid_glass::append(&mut css, SHELL.tablet_min_rem);
     content_motion::append(&mut css);
+    search::append(&mut css, SHELL.full_rail_min_rem);
     css
 }
 

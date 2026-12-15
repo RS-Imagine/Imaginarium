@@ -191,7 +191,9 @@ async fn dispatch(request: &mut Request, studio: &Studio, url: &Url) -> Result<R
     }
     if !routes::studio(path) {
         return if read {
-            publishing::read(studio, url).await
+            let search_pane = matches!(routes::reader(path), routes::Reader::Search)
+                && request.headers().get("x-imaginarium-search")?.as_deref() == Some("pane");
+            publishing::read(studio, url, search_pane).await
         } else {
             Response::error("仅支持读取。", 405)
         };

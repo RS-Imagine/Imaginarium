@@ -69,6 +69,7 @@ fn uri(svg: &str) -> String {
 
 pub fn append(css: &mut String, breakpoint: u8) {
     system(css);
+    reader_actions(css, breakpoint);
     css.push_str(
         r#"
 @media (forced-colors: none) {
@@ -214,7 +215,8 @@ pub fn append(css: &mut String, breakpoint: u8) {
   }
   @supports selector(.reader-glass-nav:has(a)) {
     .primary-nav.reader-glass-nav { position: relative; inset: auto; width: 100%; }
-    .primary-nav.reader-glass-nav:has(> a[aria-current]) > .glass-track[hidden] {
+    .reader-dock:has(.dock-actions > a:first-child[aria-current]) { --glass-selection: 3; }
+    .primary-nav.reader-glass-nav:has(> a[aria-current], .dock-actions > a:first-child[aria-current]) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 0 0 auto;
       height: calc((100% + var(--rail-gap)) / var(--nav-count) - var(--rail-gap));
       translate: 0 calc(var(--glass-selection) * (100% + var(--rail-gap)));
@@ -222,14 +224,14 @@ pub fn append(css: &mut String, breakpoint: u8) {
       background: linear-gradient(145deg,var(--glass-lens),color-mix(in srgb,var(--accent) 10%,transparent));
       box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 1px var(--glass-edge), 0 2px 10px var(--glass-edge);
     }
-    .reader-glass-nav > a[aria-current]:not(:active):not([data-press]) { background: transparent; }
+    .reader-glass-nav a[aria-current]:not(:active):not([data-press]) { background: transparent; }
     @supports (backdrop-filter: saturate(1.2)) {
       .reader-glass-nav > .glass-track[hidden] { backdrop-filter: saturate(1.22) blur(6px); }
     }
     @supports (backdrop-filter: url("/reader-glass.svg#lens")) and (app-region: drag) {
       .reader-glass-nav > .glass-track[hidden] { backdrop-filter: blur(4px) url("/reader-glass.svg#lens"); }
     }
-    .reader-glass-nav > a[aria-current]::before, .reader-glass-nav .list-marker { display: none; }
+    .reader-glass-nav a[aria-current]::before, .reader-glass-nav .list-marker { display: none; }
     .reader-glass-nav::after {
       content: ''; pointer-events: none; position: absolute; z-index: 1; inset: 0;
       background: radial-gradient(ellipse at left center,var(--glass-gleam),transparent 71%) no-repeat;
@@ -245,6 +247,77 @@ pub fn append(css: &mut String, breakpoint: u8) {
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
       .reader-glass-nav::after { display: none; }
       .reader-glass-nav > .glass-track[hidden] { backdrop-filter: none; }
+    }
+  }
+}
+"#);
+}
+
+/// The rail and older engines keep four working links. Only split the dock
+/// where the browser can open and dismiss a popover without the Wasm shell.
+fn reader_actions(css: &mut String, breakpoint: u8) {
+    css.push_str(
+        r#"
+.dock-more, .dock-actions > a:not(:first-child) { display: none; }
+.dock-actions { display: contents; }
+.dock-actions > a { position: relative; z-index: 2; }
+"#,
+    );
+    writeln!(css, "@media (width < {breakpoint}rem) {{").unwrap();
+    css.push_str(r#"
+  @supports selector(:popover-open) {
+    .primary-nav.reader-dock[data-items] {
+      --nav-count: 3;
+      --split-gap: 12px;
+      --split-width: calc(90px * var(--nav-count) + var(--split-gap) + var(--dock-height));
+      --split-edge: max(var(--dock-edge),env(safe-area-inset-left),env(safe-area-inset-right),(100% - var(--split-width)) / 2);
+      inset-inline: var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height));
+    }
+    .dock-more {
+      position: absolute; top: -1px; left: calc(100% + var(--split-gap) + 1px);
+      width: var(--dock-height); height: var(--dock-height); border-radius: 50%;
+      display: grid; place-items: center; padding: 0; color: var(--accent);
+      cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    }
+    .dock-more span, .dock-more span::before, .dock-more span::after {
+      display: block; width: 5px; height: 5px; border-radius: 5px; background: currentColor;
+    }
+    .dock-more span::before, .dock-more span::after {
+      content: ""; position: absolute; inset: 0; margin: auto; translate: -9px 0;
+    }
+    .dock-more span::after { translate: 9px 0; }
+    .reader-dock:has(.dock-actions a[aria-current], :popover-open) .dock-more:not(:focus-visible) {
+      background-color: var(--selected); outline: 1px solid var(--accent); outline-offset: -5px;
+    }
+    @media (forced-colors: active) {
+      .dock-more span { forced-color-adjust: none; color: ButtonText; }
+    }
+    .reader-dock:has(:popover-open) .dock-more span { background: transparent; }
+    .reader-dock:has(:popover-open) .dock-more span::before,
+    .reader-dock:has(:popover-open) .dock-more span::after {
+      width: 23px; height: 2.5px; translate: 0; rotate: 45deg;
+    }
+    .reader-dock:has(:popover-open) .dock-more span::after { rotate: -45deg; }
+    .dock-actions:not(:popover-open) { display: none; }
+    .dock-actions:popover-open {
+      position: fixed; inset: auto var(--split-edge) calc(var(--dock-bottom) + var(--dock-height) + 10px) auto;
+      display: grid; gap: 2px; padding: 6px; margin: 0; border-radius: 27px;
+      width: min(11rem,calc(100% - var(--split-edge) * 2));
+      max-height: calc(100dvh - var(--dock-space) - env(safe-area-inset-top)); overflow: auto;
+      overscroll-behavior: contain; transform-origin: calc(100% - var(--dock-height) / 2) bottom;
+    }
+    .reader-dock .dock-actions > a {
+      display: flex; flex-direction: row; justify-content: start; gap: .75rem;
+      min-block-size: 46px; padding: 7px 15px; font-size: .94rem; color: var(--ink);
+    }
+    .reader-dock .dock-actions .ui-icon { width: 22px; height: 22px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .dock-more span::before, .dock-more span::after {
+        transition: width 190ms, height 190ms, translate 240ms var(--im-release), rotate 240ms var(--im-release);
+      }
+      .dock-more:active { scale: .94; }
+      .dock-actions:popover-open { animation: dock-reveal 220ms var(--im-release); }
+      @keyframes dock-reveal { from { opacity: 0; transform: translateY(8px) scale(.9); } }
     }
   }
 }

@@ -2,6 +2,10 @@
 //! components remain the single rendering and public-data boundary.
 #[path = "../../../src/content_switch.rs"]
 mod content_switch;
+#[path = "search.rs"]
+mod search;
+
+use search::Search;
 
 use content_switch::{ReadFeedback, install_dock, listen, read_with_timeout};
 use std::{cell::RefCell, rc::Rc};
@@ -21,7 +25,7 @@ struct Shell {
     window: Window,
     document: Document,
     nav: Element,
-    links: Vec<Element>,
+    links: Vec<(&'static str, Element)>,
     status: Element,
     history: History,
     current: RefCell<String>,
@@ -75,7 +79,13 @@ pub fn start() -> Result<()> {
     let nav = required(document.query_selector(".primary-nav")?)?;
     let mut links = Vec::new();
     for path in TABS {
-        links.push(required(nav.query_selector(&format!("a[href='{path}']"))?)?);
+        links.push((
+            path,
+            required(nav.query_selector(&format!("a[href='{path}']"))?)?,
+        ));
+    }
+    if let Some(archive) = nav.query_selector("a[href='/archive/']")? {
+        links.push(("/archive/", archive));
     }
     // Before installing any interception, check for the browser primitives we use.
     DomParser::new()?;
@@ -154,10 +164,12 @@ pub fn start() -> Result<()> {
             }
         })?;
     }
+    // Without native modal support the ordinary GET links and form still work.
+    let search = Search::install(&shell).ok();
     let s = shell.clone();
     listen(&shell.document, "click", move |event| {
         if let Some(mouse) = event.dyn_ref::<MouseEvent>() {
-            s.click(mouse);
+            s.click(mouse, search.as_ref());
         }
     })?;
     let s = shell.clone();
@@ -206,7 +218,7 @@ impl Shell {
         self.status.set_text_content(None);
     }
 
-    fn click(self: &Rc<Self>, event: &MouseEvent) {
+    fn click(self: &Rc<Self>, event: &MouseEvent, search: Option<&Rc<Search>>) {
         if event.default_prevented()
             || event.button() != 0
             || event.alt_key()
@@ -214,6 +226,12 @@ impl Shell {
             || event.meta_key()
             || event.shift_key()
         {
+            return;
+        }
+        if let Some(search) = search
+            && search.control(event)
+        {
+            event.prevent_default();
             return;
         }
         let Some(link) = target(event, "a[href]:not([download]):not([target])") else {
@@ -242,6 +260,11 @@ impl Shell {
             return;
         }
         event.prevent_default();
+        if let Some(search) = search
+            && search.link(&link, &url)
+        {
+            return;
+        }
         self.navigate(path + &url.search(), url.hash(), None);
     }
 
@@ -323,7 +346,7 @@ impl Shell {
         }));
         let shell = self.clone();
         spawn_local(async move {
-            let result = shell.load(&next, controller.clone()).await;
+            let result = shell.load(&next, controller.clone(), false).await;
             if shell
                 .loading
                 .borrow()
@@ -352,8 +375,14 @@ impl Shell {
         });
     }
 
-    async fn load(&self, next: &str, controller: AbortController) -> Result<Document> {
+    async fn load(&self, next: &str, controller: AbortController, pane: bool) -> Result<Document> {
         let options = RequestInit::new();
+        if pane {
+            let headers = web_sys::Headers::new()?;
+            headers.set("X-Imaginarium-Search", "pane")?;
+            options.set_headers_headers(&headers);
+            options.set_cache(web_sys::RequestCache::NoStore);
+        }
         options.set_credentials(RequestCredentials::Omit);
         options.set_mode(RequestMode::SameOrigin);
         options.set_redirect(RequestRedirect::Error);
@@ -448,7 +477,7 @@ impl Shell {
         if let Some(sheet) = self.document.get_element_by_id("reader-list-style") {
             sheet.set_attribute("media", if marker.is_some() { "all" } else { "not all" })?;
         }
-        for (link, tab) in self.links.iter().zip(TABS) {
+        for &(tab, ref link) in &self.links {
             if path == tab {
                 link.set_attribute("aria-current", "page")?;
                 if let Some(marker) = &marker {
