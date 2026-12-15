@@ -659,7 +659,8 @@ fn shell_styles(css: &mut String) {
         css,
         ".workspace-brand",
         &[
-            ("font-size", "1.5rem"),
+            ("gap", ".5rem"),
+            ("font-size", "clamp(1.125rem,6vw,1.5rem)"),
             ("font-weight", "700"),
             ("letter-spacing", "-.025em"),
             ("color", "var(--ink)"),
@@ -695,6 +696,15 @@ fn shell_styles(css: &mut String) {
             ("font-family", DISPLAY_FACE),
             ("font-weight", "700"),
             ("flex", "none"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-brand-mark > img, .brand-mark > img",
+        &[
+            ("width", "100%"),
+            ("height", "100%"),
+            ("border-radius", "inherit"),
         ],
     );
     rule(

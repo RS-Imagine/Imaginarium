@@ -691,6 +691,7 @@ impl Shell {
                 masthead.append_child(&intro)?;
             }
         }
+        let _ = content_switch::sync_site_icon(&self.document, &page);
         self.document.set_title(&page.title());
         let previous = self.document.query_selector_all(META)?;
         for i in 0..previous.length() {

@@ -5,7 +5,7 @@ use http::StatusCode;
 use crate::{
     content::SITE_NAME,
     markdown,
-    ui::{Glyph, NavItem, OutlineIcon, navigation},
+    ui::{Glyph, NavItem, OutlineIcon, brand_mark, navigation},
 };
 
 use super::{
@@ -54,7 +54,7 @@ fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chro
                 meta { name: "robots", content: "noindex, nofollow" }
                 title { "{title} · {SITE_NAME} Studio" }
                 if let Some(id) = icon {
-                    {crate::ui::site_icon_links(id)}
+                    {crate::ui::site_icon_links(id, false)}
                 }
                 link { rel: "stylesheet", href: "/studio/theme.css" }
                 if let Some(src) = script {
@@ -118,7 +118,7 @@ pub(super) fn login(message: Option<&str>, account_login: bool, chrome: Chrome<'
             main { class: "studio-login",
                 div { class: "studio-signin",
                     div { class: "studio-brand",
-                        {brand_mark("studio-brand-mark", chrome.icon)}
+                        {brand_mark("studio-brand-mark", chrome.icon, SITE_NAME)}
                         div {
                             strong { lang: "en", "{SITE_NAME}" }
                             span { lang: "en", "Studio" }
@@ -172,18 +172,6 @@ pub(super) fn problem(message: &str) -> String {
             theme: "system",
         },
     )
-}
-
-fn brand_mark(class: &str, icon: Option<&str>) -> Element {
-    rsx! {
-        span { class, aria_hidden: "true",
-            if let Some(id) = icon {
-                img { src: "/site-icon/180.png?v={id}", alt: "" }
-            } else {
-                "I"
-            }
-        }
-    }
 }
 
 pub(super) fn workspace(
@@ -271,7 +259,7 @@ pub(super) fn workspace(
             div { class: "studio-shell",
                 aside { class: "masthead studio-rail",
                     a { class: "wordmark tap-link", href: "/studio/", aria_label: "{SITE_NAME} Studio", lang: "en",
-                        {brand_mark("brand-mark", chrome.icon)}
+                        {brand_mark("brand-mark", chrome.icon, SITE_NAME)}
                         span { class: "site-name", "{SITE_NAME} Studio" }
                     }
                     {navigation("写作空间导航", class, items, actions, false)}
@@ -283,7 +271,7 @@ pub(super) fn workspace(
                 div { class: "studio-workspace",
                     header { class: "workspace-header studio-mobile-bar",
                         a { class: "tap-link workspace-brand", href: "/studio/", lang: "en",
-                            {brand_mark("brand-mark", chrome.icon)}
+                            {brand_mark("brand-mark", chrome.icon, SITE_NAME)}
                             "{SITE_NAME} Studio"
                         }
                         crate::ui::ThemeToggle {}

@@ -1014,16 +1014,7 @@ fn layout(css: &mut String) {
     rule(
         css,
         ".studio-mobile-bar .workspace-brand",
-        &[("font-size", "1.125rem"), ("gap", ".5rem")],
-    );
-    rule(
-        css,
-        ".studio :is(.studio-brand-mark,.brand-mark) > img",
-        &[
-            ("width", "100%"),
-            ("height", "100%"),
-            ("border-radius", "inherit"),
-        ],
+        &[("font-size", "1.125rem")],
     );
     rule(
         css,

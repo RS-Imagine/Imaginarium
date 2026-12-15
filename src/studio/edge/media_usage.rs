@@ -99,10 +99,19 @@ impl Scan {
         self.files.contains_key(file)
     }
 
-    pub(super) async fn unchanged(&self, studio: &Studio) -> bool {
-        scan(studio, false)
-            .await
-            .is_ok_and(|latest| latest.versions == self.versions)
+    // A save in another tab can change the graph without touching this file.
+    // Only rescan references on drift. Require the same roots on both reads;
+    // a second concurrent change or any incomplete scan fails closed.
+    pub(super) async fn still_free(&self, studio: &Studio, file: &str) -> Result<bool> {
+        let latest = scan(studio, false).await?;
+        if latest.versions == self.versions {
+            return Ok(!self.used(file));
+        }
+        let current = read(studio).await?;
+        if current.versions != latest.versions {
+            return Err(invalid_object());
+        }
+        Ok(!current.used(file))
     }
 }
 

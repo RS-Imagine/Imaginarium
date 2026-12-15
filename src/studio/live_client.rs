@@ -1308,7 +1308,7 @@ impl Shell {
                 if url.pathname() != publish_client::SITE_PUBLISH {
                     return Err(error());
                 }
-                let _ = self.sync_site_icon(&parsed);
+                let _ = content_switch::sync_site_icon(&self.doc, &parsed);
                 if self.edited_while_posting.get() {
                     return release
                         .sync_settings(&self.doc, &incoming)
@@ -1378,7 +1378,7 @@ impl Shell {
             url.pathname().as_str(),
             "/studio/settings" | "/studio/authors"
         ) {
-            let _ = self.sync_site_icon(&parsed);
+            let _ = content_switch::sync_site_icon(&self.doc, &parsed);
         }
         // Use the server's section, not the URL: /studio/authors lives in Settings.
         let selected = parsed
@@ -1415,56 +1415,6 @@ impl Shell {
         }
         if navigate && let Ok(main) = incoming.dyn_into::<HtmlElement>() {
             let _ = main.focus();
-        }
-        Ok(())
-    }
-
-    // Settings is the only in-place view carrying the current public icon.
-    // Rebuild just the known same-origin URLs, never adopt an arbitrary head.
-    fn sync_site_icon(&self, next: &Document) -> Result<()> {
-        let favicon = |doc: &Document| -> Result<Option<String>> {
-            Ok(doc
-                .query_selector("head link[rel=icon]")?
-                .and_then(|e| e.get_attribute("href")))
-        };
-        let href = favicon(next)?;
-        if href == favicon(&self.doc)? {
-            return Ok(());
-        }
-        let id = match href.as_deref() {
-            Some(href) => Some(
-                href.strip_prefix("/site-icon/32.png?v=")
-                    .filter(|id| crate::studio_identifiers::valid_id(id))
-                    .ok_or("icon")?,
-            ),
-            None => None,
-        };
-        let head = self.doc.query_selector("head")?.ok_or("head")?;
-        for (rel, size) in [("icon", "32"), ("apple-touch-icon", "180")] {
-            if let Some(link) = head.query_selector(&format!("link[rel={rel}]"))? {
-                link.remove();
-            }
-            if let Some(id) = id {
-                let link = self.doc.create_element("link")?;
-                link.set_attribute("rel", rel)?;
-                link.set_attribute("type", "image/png")?;
-                link.set_attribute("sizes", &format!("{size}x{size}"))?;
-                link.set_attribute("href", &format!("/site-icon/{size}.png?v={id}"))?;
-                head.append_child(&link)?;
-            }
-        }
-        let marks = self.doc.query_selector_all(".studio-shell .brand-mark")?;
-        for i in 0..marks.length() {
-            let mark = marks.item(i).ok_or("brand")?;
-            if let Some(id) = id {
-                let image = self.doc.create_element("img")?;
-                image.set_attribute("alt", "")?;
-                image.set_attribute("src", &format!("/site-icon/180.png?v={id}"))?;
-                mark.set_text_content(None);
-                mark.append_child(&image)?;
-            } else {
-                mark.set_text_content(Some("I"));
-            }
         }
         Ok(())
     }

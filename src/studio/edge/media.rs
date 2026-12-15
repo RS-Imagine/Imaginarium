@@ -511,16 +511,18 @@ async fn edit(
         let (etag, state) = read_membership(studio, &marker).await?;
         let conflict = || problem(409, "图片状态已变化，请刷新图库。");
         let trashed = action == "trash";
-        if version != etag || trashed == state.trashed {
+        let used = || problem(422, "图片仍在使用，不能删除。请先移除引用。");
+        let uncertain = || problem(503, "未能核实全部引用，已暂停删除。请稍后重试。");
+        let already = trashed == state.trashed;
+        if (already && !studio.swap) || (!already && version != etag) {
             return conflict();
         }
+        let file = image.filename();
         let scan = if trashed {
             match media_usage::read(studio).await {
-                Ok(scan) if scan.used(&image.filename()) => {
-                    return problem(422, "图片仍在使用，不能删除。请先移除引用。");
-                }
+                Ok(scan) if scan.used(&file) => return used(),
                 Ok(scan) => Some(scan),
-                Err(_) => return problem(503, "未能核实全部引用，已暂停删除。请稍后重试。"),
+                Err(_) => return uncertain(),
             }
         } else {
             None
@@ -528,30 +530,44 @@ async fn edit(
         if studio.data.session(token_hash).await?.is_none() {
             return unauthorized(false);
         }
+        // A previous request or another tab may have completed this move.
+        // Acknowledge the observed state without replaying a stale write.
+        let receipt = || Response::ok(format!("{action} {}", form.path));
+        if already {
+            if read_membership(studio, &marker).await?.0 != etag {
+                return conflict();
+            }
+            return Ok(receipt()?.with_status(409));
+        }
         let revision = state.revision.checked_add(1).ok_or_else(invalid_object)?;
         let Some(written) = store_membership(studio, &marker, etag, state, trashed).await? else {
             return conflict();
         };
-        // R2 cannot atomically commit changes to multiple records. Check the
-        // version set again and undo only our own marker if any pointer moved.
-        if let Some(before) = scan
-            && !before.unchanged(studio).await
-        {
-            store_membership(
-                studio,
-                &marker,
-                written,
-                Membership {
-                    trashed: true,
-                    revision,
-                },
-                false,
-            )
-            .await?;
-            return conflict();
+        // A concurrent reference or an inconclusive recheck must undo only
+        // this move, never a newer decision made by another tab.
+        if let Some(before) = scan {
+            let check = before.still_free(studio, &file).await;
+            if !matches!(check, Ok(true)) {
+                let rollback = store_membership(
+                    studio,
+                    &marker,
+                    written,
+                    Membership {
+                        trashed: true,
+                        revision,
+                    },
+                    false,
+                )
+                .await?;
+                return match (rollback, check) {
+                    (None, _) => conflict(),
+                    (Some(_), Ok(false)) => used(),
+                    _ => uncertain(),
+                };
+            }
         }
         if studio.swap {
-            return Response::ok(format!("{action} {}", form.path));
+            return receipt();
         }
         return redirect(if trashed {
             "/studio/media?moved=trash"

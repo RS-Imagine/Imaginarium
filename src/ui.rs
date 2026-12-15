@@ -13,10 +13,25 @@ pub fn document_shell(theme: &str, document: String) -> String {
 
 // Both documents reference the same published variants. The reader alone
 // owns the installable app manifest and its public start URL.
-pub(crate) fn site_icon_links(id: &str) -> Element {
+pub(crate) fn site_icon_links(id: &str, swap: bool) -> Element {
     rsx! {
         link { rel: "icon", r#type: "image/png", sizes: "32x32", href: "/site-icon/32.png?v={id}" }
-        link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
+        if !swap {
+            link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
+        }
+    }
+}
+
+pub(crate) fn brand_mark(class: &str, icon: Option<&str>, title: &str) -> Element {
+    let initial = title.chars().next().unwrap_or('I');
+    rsx! {
+        span { class, aria_hidden: "true",
+            if let Some(id) = icon {
+                img { src: "/site-icon/180.png?v={id}", alt: "" }
+            } else {
+                "{initial}"
+            }
+        }
     }
 }
 
@@ -72,11 +87,13 @@ pub(crate) fn Document(
                 }
                 meta { property: "og:site_name", content: "{site.title}" }
                 title { "{document_title}" }
-                if !swap {
-                    if let Some(id) = &site.icon_id {
-                        {site_icon_links(id)}
+                if let Some(id) = &site.icon_id {
+                    {site_icon_links(id, swap)}
+                    if !swap {
                         link { rel: "manifest", href: "/site-icon/manifest.webmanifest?v={id}" }
                     }
+                }
+                if !swap {
                     link { rel: "stylesheet", href: "/theme.css" }
                     if reader_shell || list_marker {
                         link {
@@ -109,7 +126,10 @@ pub(crate) fn Document(
                 } else {
                     a { class: "skip-link", href: "#main", "跳到正文" }
                     header { class: "frame workspace-header",
-                        a { class: "tap-link workspace-brand", lang: language, href: "/", "{site.title}" }
+                        a { class: "tap-link workspace-brand", lang: language, href: "/",
+                            {brand_mark("brand-mark", site.icon_id.as_deref(), &site.title)}
+                            span { class: "site-name", "{site.title}" }
+                        }
                         if reader_shell { ReaderTools {} }
                     }
                     Masthead { route, list_marker, reader_shell, site: site.clone() }
@@ -209,7 +229,6 @@ fn SearchDialog() -> Element {
 #[component]
 fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSettings) -> Element {
     let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
-    let initial = site.title.chars().next().unwrap_or('I');
     let item = |(href, icon, label)| {
         let current = if route == href {
             Some("page")
@@ -242,7 +261,7 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
     rsx! {
         header { class: "masthead",
             a { class: "wordmark tap-link", lang: language, href: "/", aria_label: "{site.title}",
-                span { class: "brand-mark", aria_hidden: "true", "{initial}" }
+                {brand_mark("brand-mark", site.icon_id.as_deref(), &site.title)}
                 span { class: "site-name", "{site.title}" }
             }
             {navigation("主导航", "reader-dock", &items, &actions, list_marker)}

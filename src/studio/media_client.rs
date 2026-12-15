@@ -64,7 +64,7 @@ impl Shell {
                 return;
             }
             let message = match response {
-                Ok((href, receipt, 200, _))
+                Ok((href, receipt, code @ (200 | 409), _))
                     if shell.target(&href).is_some_and(|u| u.pathname() == PAGE)
                         && receipt == format!("{action} {path}") =>
                 {
@@ -90,14 +90,16 @@ impl Shell {
                             let _ = control.focus();
                         }
                     }
-                    if action == "trash" {
-                        "已移入回收站，可恢复。"
-                    } else {
-                        "已恢复到图库。"
+                    match (action.as_str(), code) {
+                        ("trash", 409) => "图片已在回收站，图库已同步。",
+                        (_, 409) => "图片已在图库，回收站已同步。",
+                        ("trash", _) => "已移入回收站，可恢复。",
+                        _ => "已恢复到图库。",
                     }
                 }
                 Ok((_, _, 401 | 403, _)) => "登录或表单已失效，请重新登录。",
-                Ok((_, _, 404 | 409, _)) => "图片状态已变化，请刷新图库。",
+                Ok((_, _, 404, _)) => "图片不存在，请刷新图库。",
+                Ok((_, _, 409, _)) => "这张图片已被更改，未重复操作。请刷新图库后重试。",
                 Ok((_, _, code @ (422 | 503), _)) if action == "trash" => {
                     // The card can predate a save in a second tab. Avoid
                     // leaving a stale “unused” badge after a rejected move.

@@ -51,6 +51,78 @@ pub fn focus(node: &HtmlElement) {
     let _ = node.focus_with_options(&options);
 }
 
+// Only published versions reach the mounted reader and Studio settings.
+// Rebuild just the known same-origin URLs, never adopt an arbitrary head.
+pub fn sync_site_icon(doc: &Document, next: &Document) -> Result<(), JsValue> {
+    let favicon = |doc: &Document| -> Result<Option<String>, JsValue> {
+        Ok(doc
+            .query_selector("head link[rel=icon]")?
+            .and_then(|e| e.get_attribute("href")))
+    };
+    let href = favicon(next)?;
+    if href == favicon(doc)? {
+        return Ok(());
+    }
+    let id = match href.as_deref() {
+        Some(href) => Some(
+            href.strip_prefix("/site-icon/32.png?v=")
+                .filter(|id| {
+                    id.len() == 32
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                })
+                .ok_or("icon")?,
+        ),
+        None => None,
+    };
+    let head = doc.query_selector("head")?.ok_or("head")?;
+    for (rel, size) in [("icon", "32"), ("apple-touch-icon", "180")] {
+        if let Some(link) = head.query_selector(&format!("link[rel={rel}]"))? {
+            link.remove();
+        }
+        if let Some(id) = id {
+            let link = doc.create_element("link")?;
+            link.set_attribute("rel", rel)?;
+            link.set_attribute("type", "image/png")?;
+            link.set_attribute("sizes", &format!("{size}x{size}"))?;
+            link.set_attribute("href", &format!("/site-icon/{size}.png?v={id}"))?;
+            head.append_child(&link)?;
+        }
+    }
+    if doc.query_selector("body.reader-site")?.is_some() {
+        if let Some(link) = head.query_selector("link[rel=manifest]")? {
+            link.remove();
+        }
+        if let Some(id) = id {
+            let link = doc.create_element("link")?;
+            link.set_attribute("rel", "manifest")?;
+            link.set_attribute("href", &format!("/site-icon/manifest.webmanifest?v={id}"))?;
+            head.append_child(&link)?;
+        }
+    }
+    let initial = doc
+        .query_selector(".wordmark .site-name")?
+        .and_then(|title| title.text_content())
+        .and_then(|title| title.chars().next())
+        .unwrap_or('I');
+    let marks =
+        doc.query_selector_all(".wordmark > .brand-mark, .workspace-brand > .brand-mark")?;
+    for i in 0..marks.length() {
+        let mark = marks.item(i).ok_or("brand")?;
+        if let Some(id) = id {
+            let image = doc.create_element("img")?;
+            image.set_attribute("alt", "")?;
+            image.set_attribute("src", &format!("/site-icon/180.png?v={id}"))?;
+            mark.set_text_content(None);
+            mark.append_child(&image)?;
+        } else {
+            mark.set_text_content(Some(&initial.to_string()));
+        }
+    }
+    Ok(())
+}
+
 // The persistent shell owns appearance. CSS follows live OS changes in
 // system mode, and the Worker reads the same preference before first paint.
 fn apply_theme(doc: &Document, mode: &str) -> Result<(), JsValue> {
