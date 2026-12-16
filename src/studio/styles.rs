@@ -225,7 +225,6 @@ fn article_filters(css: &mut String) {
         segment,
         &[
             ("padding-inline", "4px"),
-            ("border-radius", "13px"),
             ("border-color", "transparent"),
             ("background", "transparent"),
             ("color", "var(--ink)"),
@@ -363,7 +362,6 @@ fn live_editor(css: &mut String) {
         &[
             ("min-height", "44px"),
             ("border", "0"),
-            ("border-radius", "999px"),
             ("padding-inline", "1.125rem"),
             ("font", "inherit"),
             ("cursor", "pointer"),
@@ -665,13 +663,8 @@ fn article_editor(css: &mut String) {
 #studio-article-context > details > summary, .studio-release-heading, .studio-release-actions {
   display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 44px;
 }
-#studio-article-context > details > summary { list-style: none; cursor: pointer; padding-inline-end: .25rem; }
-#studio-article-context > details > summary::-webkit-details-marker { display: none; }
-#studio-article-context > details > summary::after {
-  content: ""; width: .55rem; height: .55rem; flex: none; rotate: -45deg;
-  border: solid var(--accent); border-width: 0 2px 2px 0;
-}
-#studio-article-context > details[open] > summary::after { rotate: 45deg; }
+#studio-article-context > details > summary { margin-inline: -.5rem; padding-inline: .5rem .75rem; }
+#studio-article-context > details[open] > summary { margin-bottom: .25rem; }
 #studio-article-context .studio-editor-actions { gap: .5rem; }
 #studio-article-context .studio-field, #studio-byline-tools { min-width: 0; grid-template-columns: minmax(0,1fr); }
 #studio-article-context .studio-field { gap: .25rem; }
@@ -697,13 +690,9 @@ fn article_editor(css: &mut String) {
 .studio-article-release small { display: block; padding-bottom: .45rem; }
 #studio-byline-tools summary {
   display: flex; align-items: center; gap: .6rem; min-height: 44px;
-  list-style: none; cursor: pointer; border-radius: .75rem;
 }
-#studio-byline-tools summary::-webkit-details-marker { display: none; }
-#studio-byline-tools > summary { background: var(--wash); padding: .5rem .75rem; }
+:where(#studio-byline-tools) > summary { background: var(--wash); padding: .5rem .75rem; }
 #studio-byline-current { flex: 1; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#studio-byline-tools summary::after { content: ""; width: .45rem; height: .45rem; flex: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
-#studio-byline-tools[open] > summary::after, #studio-byline-manual[open] > summary::after { rotate: 225deg; }
 #studio-byline-options { margin-top: .45rem; }
 .studio-byline-row {
   display: flex; gap: .4rem; flex-wrap: wrap; max-height: min(35dvh,16rem); overflow: auto;
@@ -854,17 +843,10 @@ fn preferences(css: &mut String) {
 .studio-setting-list > details + details { border-top: 1px solid var(--line); }
 .studio-setting-list summary {
   display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: .625rem; align-items: center;
-  list-style: none; cursor: pointer; padding: .5rem clamp(.5rem,2vw,1rem);
-  min-height: 3rem; border-radius: .875rem; outline-offset: -3px;
+  padding: .5rem clamp(.5rem,2vw,1rem); min-height: 3rem;
 }
-.studio-setting-list summary::-webkit-details-marker { display: none; }
 .studio-setting-list summary > .ui-icon { color: var(--accent); }
 .studio-setting-list summary strong { font-size: .9375rem; font-weight: 640; }
-.studio-setting-list summary::after {
-  content: ""; width: .46rem; height: .46rem; margin-right: .25rem;
-  border: solid var(--muted); border-width: 2px 2px 0 0; rotate: 45deg;
-}
-.studio-setting-list [open] > summary::after { rotate: 135deg; }
 .studio-setting-list [open] > summary { color: var(--accent); background: var(--wash); }
 .studio-setting-fields, .studio-setting-pair {
   display: grid; grid-template-columns: minmax(0,1fr); gap: .75rem;
@@ -923,11 +905,7 @@ input[form=site-form]:not(:focus) { text-overflow: ellipsis; }
 [data-workbench-ready] .studio-author-row:not([data-im-changed]) [data-registered=true] { display: none; }
 .studio-author-row[data-im-changed] .studio-author-avatar,
 .studio-author-avatar:is(:hover,:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
-@media (hover: hover) and (pointer: fine) {
-  .studio-setting-list summary:hover { background: var(--wash); }
-}
 @media (prefers-reduced-motion: no-preference) {
-  .studio-setting-list summary::after { transition: rotate .25s var(--im-release); }
   .studio-setting-list details[open] > .studio-setting-fields { animation: im-surface-in .18s var(--im-ease); }
 }
 "#);
@@ -992,18 +970,8 @@ fn layout(css: &mut String) {
             ("color", "var(--muted)"),
             ("background", "transparent"),
             ("border", "0"),
-            ("border-radius", "10px"),
             ("text-decoration", "none"),
             ("cursor", "pointer"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-tool:is(:hover,:focus-visible)",
-        &[
-            ("background-color", "var(--wash)"),
-            ("color", "var(--accent)"),
-            ("outline-offset", "-3px"),
         ],
     );
     rule(
@@ -1020,11 +988,6 @@ fn layout(css: &mut String) {
         css,
         ".studio-quick-menu",
         &[("position", "relative"), ("flex", "none")],
-    );
-    rule(
-        css,
-        ".studio-quick-menu summary",
-        &[("list-style", "none"), ("cursor", "pointer")],
     );
     rule(
         css,
@@ -1159,6 +1122,39 @@ fn layout(css: &mut String) {
 }
 
 fn controls(css: &mut String) {
+    // Flat controls share their hit shape with the theme's press and focus
+    // rings. Glass pills keep their own silhouette, including <summary> pills.
+    let action = ".studio :where(summary,.studio-action,.studio-tool,.studio-live-toolbar button):not(.studio-button)";
+    rule(
+        css,
+        &format!("{action}, .studio-publication-filters .studio-button"),
+        &[("border-radius", ".8125rem"), ("outline-offset", "-3px")],
+    );
+    css.push_str(
+        r#"
+:where(.studio) summary { list-style: none; cursor: pointer; padding-inline: .5rem; }
+.studio summary::-webkit-details-marker { display: none; }
+.studio summary:not(.studio-button)::after {
+  content: ""; display: inline-block; width: .5rem; height: .5rem; flex: none;
+  margin-inline: .125rem .25rem; border: solid currentColor; border-width: 0 2px 2px 0;
+  rotate: -45deg;
+}
+.studio details[open] > summary:not(.studio-button)::after { rotate: 45deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .studio summary:not(.studio-button)::after { transition: rotate .25s var(--im-release); }
+}
+"#,
+    );
+    css.push_str("@media (hover: hover) and (pointer: fine) and (forced-colors: none) {\n");
+    rule(
+        css,
+        &format!("{action}:hover:where(:not(:disabled,[aria-pressed=true],:active,[data-press]))"),
+        &[
+            ("background-color", "var(--wash)"),
+            ("color", "var(--accent)"),
+        ],
+    );
+    css.push_str("}\n");
     rule(
         css,
         ".studio-button",
@@ -1207,33 +1203,47 @@ fn controls(css: &mut String) {
     );
     rule(css, ".studio-login-form", &[("margin-top", ".375rem")]);
     rule(css, ".studio-login-form button", &[("margin-top", ".5rem")]);
-    #[cfg(target_arch = "wasm32")]
+    // One glass surface. Scroll only the results, so a pinned opaque header
+    // never has to cover moving content (editor, avatars and site icon).
     rule(
         css,
-        ".studio-media-picker",
+        ".studio dialog",
+        &[("color", "var(--ink)"), ("overscroll-behavior", "contain")],
+    );
+    rule(
+        css,
+        ".studio-media-picker[open]",
         &[
+            ("--picker-inset", "clamp(.75rem, 2vw, 1.375rem)"),
+            ("display", "flex"),
+            ("flex-direction", "column"),
             ("width", "min(95vw, 53rem)"),
             ("max-width", "calc(100vw - 1rem)"),
-            ("max-height", "88dvh"),
-            ("padding", "0 clamp(.75rem, 2vw, 1.375rem) 1rem"),
-            ("color", "var(--ink)"),
-            ("background", "var(--paper)"),
-            ("overscroll-behavior", "contain"),
-            ("overflow", "auto"),
+            ("height", "min(84dvh, 44rem)"),
+            ("padding", "0"),
+            ("overflow", "hidden"),
         ],
     );
     rule(
         css,
         ".studio-picker-head",
         &[
-            ("position", "sticky"),
-            ("top", "0"),
-            ("z-index", "2"),
             ("display", "flex"),
             ("align-items", "center"),
             ("justify-content", "space-between"),
-            ("padding-block", ".75rem"),
-            ("background", "var(--paper)"),
+            ("padding", ".75rem var(--picker-inset) .25rem"),
+        ],
+    );
+    rule(
+        css,
+        "#studio-picker-panel",
+        &[
+            ("flex", "1 1 auto"),
+            ("min-height", "0"),
+            ("overflow", "auto"),
+            ("overscroll-behavior", "contain"),
+            ("padding", ".5rem var(--picker-inset) 1rem"),
+            ("scroll-padding-block", ".5rem"),
         ],
     );
     rule(
@@ -1246,7 +1256,6 @@ fn controls(css: &mut String) {
         ".studio-media-picker:not([open]), #studio-choose-image[hidden]",
         &[("display", "none")],
     );
-    rule(css, ".studio-media-picker[open]", &[("display", "block")]);
     rule(
         css,
         "#studio-media-library, #studio-media-upload",
@@ -1349,16 +1358,44 @@ fn controls(css: &mut String) {
 .studio-media-tools .studio-button {
   padding-inline: .5rem; font-size: .875rem; white-space: nowrap;
 }
-.studio-media-tools summary { width: 100%; list-style: none; }
-.studio-media-tools summary::-webkit-details-marker { display: none; }
+.studio-media-tools summary { width: 100%; }
 #studio-gallery-status:empty,
-.studio-media-tools:has(details[open]) :is([data-copy-media], .studio-media-trash) { display: none; }
-.studio-media-tools > .studio-media-trash { margin: 0; }
-.studio-media-tools .studio-media-trash button { width: 100%; }
-.studio-media-usage { font-size: .825rem; color: var(--ink); }
-.studio-media-usage summary { cursor: pointer; font-weight: 600; padding-block: .25rem; }
-.studio-media-tools .studio-media-trash button:disabled { cursor: not-allowed; opacity: .55; box-shadow: none; }
-.studio-media-tools [data-media-move=trash]:not(:disabled) { color: color-mix(in srgb,#d23337 58%,var(--ink)); }
+.studio-media-tools:has(> details[open]) > :not([open]) { display: none; }
+.studio-media-tools .studio-media-delete { align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.studio-media-usage {
+  position: relative; align-self: flex-start; font-size: .825rem; color: var(--ink); anchor-scope: --usage;
+}
+.studio-media-usage button {
+  anchor-name: --usage; display: inline-flex; align-items: center; gap: .5rem;
+  min-height: 2rem; padding: .25rem .625rem; cursor: pointer; font: inherit; font-weight: 600;
+  border: 0; color: var(--accent); background: transparent;
+}
+.studio-media-usage button::after {
+  content: ""; width: .4rem; height: .4rem;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg;
+}
+.studio-media-usage:has(:popover-open) button::after { rotate: 225deg; }
+.studio-media-usage-panel {
+  --im-floating: color-mix(in srgb,var(--surface) 97%,transparent);
+  width: max-content; max-width: min(21rem,90vw); max-height: 40dvh; overflow: auto;
+  padding: .625rem .875rem; border-radius: .875rem; color: var(--ink); line-height: 1.7;
+}
+@supports (anchor-scope: --usage) and (bottom: anchor(top)) {
+  .studio-media-usage-panel {
+    position-anchor: --usage; inset: auto; margin: 0; bottom: anchor(top); left: anchor(left);
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+@supports not selector(:popover-open) {
+  .studio-media-usage-panel { position: absolute; z-index: 1; bottom: 100%; left: 0; display: none; }
+  .studio-media-usage:is(:hover,:focus-within) .studio-media-usage-panel { display: block; }
+}
+@media (pointer: coarse) { .studio-media-usage button { min-height: 2.75rem; } }
+@media (prefers-reduced-motion: no-preference) {
+  .studio-media-usage-panel:popover-open { animation: im-read-wait .14s ease-out; }
+}
+.studio-media-tools button:disabled { cursor: not-allowed; opacity: .55; box-shadow: none; }
+.studio-media-tools :is(.studio-delete-confirm:not([open]) > summary, [data-media-delete]) { color: color-mix(in srgb,#d23337 58%,var(--ink)); }
 .studio-media-card[aria-busy=true] { opacity: .65; pointer-events: none; }
 .studio-media-tools [data-copy-media] { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 
@@ -1379,12 +1416,29 @@ fn controls(css: &mut String) {
     rule(
         css,
         "#studio-picker-status:not(:empty)",
-        &[("margin-bottom", ".75rem"), ("overflow-wrap", "anywhere")],
+        &[
+            ("margin", ".25rem var(--picker-inset)"),
+            ("overflow-wrap", "anywhere"),
+        ],
     );
-    rule(
-        css,
-        "#studio-picker-panel[aria-busy=true]",
-        &[("opacity", ".6")],
+    css.push_str(
+        r#"
+#studio-picker-panel .studio-picker-skeleton { display: none; }
+#studio-picker-panel[aria-busy=true] #studio-picker-results { opacity: .55; }
+#studio-picker-panel[aria-busy=true] #studio-picker-results:empty + .studio-picker-skeleton {
+  display: grid; gap: 3rem .75rem; padding-block: .5rem 2rem;
+}
+.studio-picker-skeleton span {
+  height: 9rem; border-radius: 1rem; background: var(--selected);
+}
+.studio-picker-skeleton span::after {
+  content: ""; display: block; width: 62%; height: .75rem; border-radius: 1rem;
+  margin-top: 9.65rem; background: var(--selected);
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .studio-picker-skeleton { animation: im-read-wait 850ms ease-in-out infinite alternate; }
+}
+"#,
     );
     rule(
         css,
@@ -1443,13 +1497,12 @@ fn controls(css: &mut String) {
         &[
             ("width", "min(92vw,50rem)"),
             ("max-height", "90vh"),
-            ("color", "var(--ink)"),
             ("padding", "1rem"),
         ],
     );
     rule(
         css,
-        ".studio-image-dialog::backdrop, .studio-media-picker::backdrop",
+        ".studio dialog::backdrop",
         &[("background", "rgba(24,18,14,.50)")],
     );
     rule(
@@ -1970,26 +2023,20 @@ fn article_tools(css: &mut String) {
   display: grid; grid-template-columns: repeat(10,minmax(0,1fr));
   width: min(100%,28rem); justify-self: end;
 }
-.studio-format-tools button, #studio-immersive {
+.studio-format-tools button, :where(#studio-immersive) {
   border: 0; background: transparent; padding: 0; color: var(--muted); cursor: pointer;
   display: flex; align-items: center; justify-content: center; gap: .35rem;
-  border-radius: .75rem; min-width: 0; min-height: 44px;
+  min-width: 0; min-height: 44px;
 }
 .studio-article-editor .studio-live-toolbar .ui-icon { width: 20px; height: 20px; }
 @media (forced-colors: none) {
   .studio-article-editor :is(textarea,input)::selection { background: var(--accent); color: var(--on-accent); }
 }
-.studio-article-editor .studio-live-toolbar button:focus-visible {
-  outline: 2px solid var(--accent); outline-offset: -2px;
-}
 @media (prefers-reduced-motion:no-preference) {
   .studio-format-tools button, #studio-immersive { transition: background-color .18s, scale .2s var(--im-release); }
   .studio-format-tools button:active, #studio-immersive:active { scale: .92; }
 }
-@media (hover:hover) {
-  .studio-format-tools button:hover, #studio-immersive:hover { background-color: var(--selected); color: var(--accent); }
-}
-#studio-immersive {
+:where(#studio-immersive) {
   grid-column: -2; grid-row: 1; min-width: 44px; font: inherit; font-size: .875rem;
   background: var(--wash); color: var(--accent); box-shadow: inset 0 0 0 1px var(--im-edge);
 }

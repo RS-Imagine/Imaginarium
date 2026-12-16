@@ -113,7 +113,7 @@ fn is_local_https(url: &Url) -> bool {
 }
 
 #[event(fetch)]
-async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response> {
+async fn fetch(mut request: Request, env: Env, ctx: Context) -> Result<Response> {
     use routes::Reader;
     let content_policy = if matches!(
         routes::reader(&request.path()),
@@ -148,7 +148,26 @@ async fn fetch(mut request: Request, env: Env, _ctx: Context) -> Result<Response
                 && request.headers().get("x-imaginarium-view")?.as_deref() == Some("main"),
             theme: appearance::preference(&request.headers().get("cookie")?.unwrap_or_default()),
         };
-        dispatch(&mut request, &studio, &url, &env).await
+        if request.method() == Method::Post
+            && routes::studio(url.path())
+            && url.path() != backup::EXPORT
+        {
+            // Give in-flight writes time to settle and release their R2
+            // guards even on tab close. The shared future runs only once.
+            use futures_util::FutureExt;
+            use std::{cell::Cell, rc::Rc};
+            let route = url.clone();
+            let write = async move {
+                Rc::new(Cell::new(Some(
+                    dispatch(&mut request, &studio, &route, &env).await,
+                )))
+            }
+            .shared();
+            ctx.wait_until(write.clone().map(drop));
+            write.await.take().ok_or_else(repository::invalid_object)?
+        } else {
+            dispatch(&mut request, &studio, &url, &env).await
+        }
     } else {
         problem(503, "站点尚未就绪，请检查私有存储绑定。")
     };
@@ -444,8 +463,115 @@ async fn list(
     {
         return problem(400, "草稿分页链接无效，请返回第一页。");
     }
+    // Keep searches and refreshes list-only. A full workbench needs
+    // independent presentation data; start that read alongside the R2 scan.
     let first = cursor.is_none();
-    let mut next = cursor.map(|value| value.into_owned());
+    let (data, (reading_font, icon, byline_choices)) = futures_util::join!(
+        list_rows(studio, kind, filter, cursor.map(|value| value.into_owned())),
+        async {
+            if list_only {
+                Default::default()
+            } else if kind == Kind::Short {
+                editor_options(studio).await
+            } else {
+                (Default::default(), site::published_icon(studio).await, None)
+            }
+        }
+    );
+    let ListRows {
+        rows,
+        inspected,
+        counts,
+        next,
+    } = data?;
+    let total = (first && next.is_none()).then_some(inspected);
+    let counts = counts.filter(|_| kind == Kind::Article && total.is_some());
+    let listing = ui::draft_list(context.clone(), &rows, total, filter, counts, &grant.csrf);
+    let location = kind.list_url();
+    let mut destination = url.clone();
+    destination.set_query(None);
+    if !filter.keyword.is_empty() {
+        destination
+            .query_pairs_mut()
+            .append_pair("q", filter.keyword);
+    }
+    if filter.publication != PublicationFilter::All {
+        destination
+            .query_pairs_mut()
+            .append_pair("filter", filter.publication.value());
+    }
+    let first_page = match destination.query() {
+        Some(query) => format!("{location}?{query}"),
+        None => location.clone(),
+    };
+    let next = next.map(|cursor| {
+        destination.query_pairs_mut().append_pair("cursor", &cursor);
+        format!("{location}?{}", destination.query().unwrap_or_default())
+    });
+    let listing = rsx! {
+        {listing}
+        if !first || next.is_some() {
+            nav { class: "studio-pager", aria_label: "草稿分页",
+                if !first {
+                    a { class: "studio-button", href: "{first_page}", "第一页" }
+                }
+                if let Some(next) = next {
+                    a { class: "studio-button", href: "{next}", "下一页" }
+                }
+            }
+        }
+    };
+    let page = if kind == Kind::Short {
+        let list_url = context.list_url();
+        let items = rsx! { div { id: "studio-short-list", "data-list": "{list_url}", {listing} } };
+        // Search, pagination and refresh keep the real composer (including its
+        // unsaved input). Skip a new draft, settings, roster reads and editor HTML.
+        if list_only {
+            return screen(studio, 200, grant, kind, "草稿列表", items, None);
+        }
+        let (id, fields) = fresh_draft(kind)?;
+        let composer = ui::editor(
+            context,
+            &id,
+            None,
+            &fields,
+            SaveState::New,
+            &grant.csrf,
+            ui::EditorResources {
+                drafts: None,
+                byline_choices,
+                canonical: None,
+                generation: Some(0),
+                live_revision: None,
+                reading_font,
+            },
+        );
+        rsx! {
+            div { id: "studio-short-workbench",
+                {items}
+                div { id: "studio-short-composer", {composer} }
+            }
+        }
+    } else {
+        listing
+    };
+    screen(studio, 200, grant, kind, "草稿列表", page, icon)
+}
+
+struct ListRows {
+    rows: Vec<DraftListRow>,
+    inspected: usize,
+    counts: Option<[usize; 3]>,
+    next: Option<String>,
+}
+
+async fn list_rows(
+    studio: &Studio,
+    kind: Kind,
+    filter: DraftFilter<'_>,
+    cursor: Option<String>,
+) -> Result<ListRows> {
+    let mut next = cursor;
     let mut rows = Vec::new();
     let mut inspected = 0;
     let mut counts = Some([0usize; 3]);
@@ -489,80 +615,12 @@ async fn list(
             break;
         }
     }
-    let total = (first && next.is_none()).then_some(inspected);
-    let counts = counts.filter(|_| kind == Kind::Article && total.is_some());
-    let listing = ui::draft_list(context.clone(), &rows, total, filter, counts, &grant.csrf);
-    let location = kind.list_url();
-    let mut destination = url.clone();
-    destination.set_query(None);
-    if !filter.keyword.is_empty() {
-        destination
-            .query_pairs_mut()
-            .append_pair("q", filter.keyword);
-    }
-    if filter.publication != PublicationFilter::All {
-        destination
-            .query_pairs_mut()
-            .append_pair("filter", filter.publication.value());
-    }
-    let first_page = match destination.query() {
-        Some(query) => format!("{location}?{query}"),
-        None => location.clone(),
-    };
-    let next = next.map(|cursor| {
-        destination.query_pairs_mut().append_pair("cursor", &cursor);
-        format!("{location}?{}", destination.query().unwrap_or_default())
-    });
-    let listing = rsx! {
-        {listing}
-        if !first || next.is_some() {
-            nav { class: "studio-pager", aria_label: "草稿分页",
-                if !first {
-                    a { class: "studio-button", href: "{first_page}", "第一页" }
-                }
-                if let Some(next) = next {
-                    a { class: "studio-button", href: "{next}", "下一页" }
-                }
-            }
-        }
-    };
-    let (page, icon) = if kind == Kind::Short {
-        let list_url = context.list_url();
-        let items = rsx! { div { id: "studio-short-list", "data-list": "{list_url}", {listing} } };
-        // Search, pagination and refresh keep the real composer (including its
-        // unsaved input). Skip a new draft, settings, roster reads and editor HTML.
-        if list_only {
-            return screen(studio, 200, grant, kind, "草稿列表", items, None);
-        }
-        let (id, fields) = fresh_draft(kind)?;
-        let (reading_font, icon, byline_choices) = editor_options(studio).await;
-        let composer = ui::editor(
-            context,
-            &id,
-            None,
-            &fields,
-            SaveState::New,
-            &grant.csrf,
-            ui::EditorResources {
-                drafts: None,
-                byline_choices,
-                canonical: None,
-                generation: Some(0),
-                live_revision: None,
-                reading_font,
-            },
-        );
-        let workbench = rsx! {
-            div { id: "studio-short-workbench",
-                {items}
-                div { id: "studio-short-composer", {composer} }
-            }
-        };
-        (workbench, icon)
-    } else {
-        (listing, site::published_icon(studio).await)
-    };
-    screen(studio, 200, grant, kind, "草稿列表", page, icon)
+    Ok(ListRows {
+        rows,
+        inspected,
+        counts,
+        next,
+    })
 }
 
 async fn private_list_row(
@@ -940,8 +998,7 @@ async fn save(
     };
     let pending = match (validation, form.publish) {
         (Err(message), _) => Err(message),
-        (Ok(()), Some(generation)) => media::validate_public_images(studio, &fields.markdown)
-            .await?
+        (Ok(()), Some(generation)) => media::validate_public_images(studio, &fields.markdown)?
             .map(|images| Some((generation, images))),
         (Ok(()), None) => Ok(None),
     };
@@ -962,13 +1019,12 @@ async fn save(
     };
     match studio
         .data
-        .save(kind, id, revision, &fields, token_hash)
+        .save(kind, id, revision, &fields, token_hash, &studio.origin)
         .await
     {
-        Ok(Save::Saved(next)) => {
+        Ok(Save::Saved { revision: next, at }) => {
             if let Some((generation, images)) = pending {
                 use publications::Transition;
-                let at = now_millis() as i64;
                 let draft = Draft {
                     id: id.to_owned(),
                     revision: next,
@@ -1009,6 +1065,9 @@ async fn save(
                     }
                     Ok(Transition::Committed) => return redirect(&context.saved_url(id, next)),
                     Ok(Transition::Revoked) => return unauthorized(false),
+                    Ok(Transition::Image(_)) => {
+                        "草稿已保存，图片已变化，未发布。请核对图库后重试。"
+                    }
                     Ok(Transition::Taken) => "草稿已保存，但文章地址已被占用。请换一个地址再发布。",
                     Ok(Transition::Conflict) => "草稿已保存，但发布状态有变化。请核对后重新发布。",
                     Err(_) => "草稿已保存，暂时无法确认发布结果。请到列表核对。",
@@ -1030,10 +1089,41 @@ async fn save(
                 )
                 .await;
             }
+            // For the mounted editor, acknowledge exactly the revision written
+            // (including an idempotent first-save retry). A redirect would
+            // re-read the session, header and body, possibly from a newer save.
+            if studio.swap {
+                return editor(
+                    studio,
+                    grant,
+                    context,
+                    id,
+                    Some(next),
+                    &fields,
+                    SaveState::Saved {
+                        at,
+                        just_saved: true,
+                        warning: None,
+                    },
+                )
+                .await;
+            }
             redirect(&context.saved_url(id, next))
         }
         Ok(Save::Revoked) => unauthorized(false),
         Ok(Save::Missing) => missing(),
+        Ok(Save::Image(reason)) => {
+            editor(
+                studio,
+                grant,
+                context,
+                id,
+                revision,
+                &fields,
+                SaveState::Error(StatusCode::UNPROCESSABLE_ENTITY, reason),
+            )
+            .await
+        }
         Ok(Save::Conflict) => {
             editor(
                 studio,

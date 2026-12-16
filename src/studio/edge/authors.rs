@@ -230,18 +230,23 @@ async fn bylines(studio: &Studio, prefix: &str) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-pub(super) async fn manager(
-    studio: &Studio,
-    grant: &Grant,
-    default: &str,
-    published: &str,
-) -> Element {
+pub(super) async fn known_bylines(studio: &Studio) -> BTreeSet<String> {
     let (drafts, live) = futures_util::join!(
         bylines(studio, "studio/v1/drafts/"),
         bylines(studio, "studio/v1/publication/state/")
     );
     let mut known = drafts.unwrap_or_default();
     known.extend(live.unwrap_or_default());
+    known
+}
+
+pub(super) async fn manager(
+    studio: &Studio,
+    grant: &Grant,
+    mut known: BTreeSet<String>,
+    default: &str,
+    published: &str,
+) -> Element {
     known.extend(
         [default, published]
             .into_iter()
@@ -362,15 +367,13 @@ pub(super) async fn save(
                 let Some(id) = private_image_id(image) else {
                     return problem(422, "头像必须使用本 Studio 已上传的 PNG 图片路径。");
                 };
-                if studio.data.image(id).await?.is_none() {
-                    return problem(422, "未找到该私有图片，请先上传。");
-                }
                 Some(id.to_owned())
             };
             (image, "1")
         }
         _ => return invalid_form(),
     };
+    let refs = super::media_usage::References::local(image.clone().into_iter().collect());
     let profile = serde_json::to_string(&Avatar {
         name: name.to_owned(),
         image,
@@ -382,20 +385,23 @@ pub(super) async fn save(
     })
     .map_err(|_| invalid_object())?;
     let condition = previous.map_or_else(absent, |(tag, _)| matching(tag));
-    if studio.data.session(token_hash).await?.is_none() {
-        return unauthorized(false);
-    }
-    if studio
+    use super::media_usage::Commit;
+    let put = studio
         .data
         .0
         .put(&path, profile.clone())
         .custom_metadata(HashMap::from([("profile".into(), profile)]))
         .only_if(condition)
-        .execute()
+        .execute();
+    match studio
+        .data
+        .commit_media(&refs, token_hash, async { Ok(true) }, put)
         .await?
-        .is_none()
     {
-        return problem(409, "作者信息已变化，请重新打开作者名单。");
+        Commit::Saved => (),
+        Commit::Conflict => return problem(409, "作者信息已变化，请重新打开作者名单。"),
+        Commit::Revoked => return unauthorized(false),
+        Commit::Image(reason) => return problem(422, reason),
     }
     redirect(&format!("{PAGE}?saved={notice}"))
 }

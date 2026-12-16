@@ -159,8 +159,12 @@ async fn show(
     entered: Option<Version>,
     open: &str,
 ) -> Result<Response> {
-    let (published, draft) =
-        futures_util::try_join!(version(studio, PUBLIC), version(studio, PRIVATE))?;
+    // Bylines come from two independent indexes, not the site records.
+    let (versions, known) = futures_util::join!(
+        async { futures_util::try_join!(version(studio, PUBLIC), version(studio, PRIVATE)) },
+        authors::known_bylines(studio)
+    );
+    let (published, draft) = versions?;
     let published = published.map(|(_, v)| v);
     let draft = draft.map(|(_, v)| v);
     let public_revision = published.as_ref().map_or(0, |row| row.revision);
@@ -183,8 +187,10 @@ async fn show(
         Some(row) => (status, notice, row.settings),
         None => (status, notice, current.settings),
     };
-    let manager = authors::manager(studio, grant, &site.default_author, &public_author).await;
-    let backup = backup::controls(studio, grant, open == "backup").await;
+    let (manager, backup) = futures_util::join!(
+        authors::manager(studio, grant, known, &site.default_author, &public_author),
+        backup::controls(studio, grant, open == "backup")
+    );
     let can_publish = revision > public_revision && status == 200;
     screen_at(
         studio,
@@ -299,7 +305,7 @@ async fn show(
                     details { id: "site-backup", open: open == "backup",
                         {heading(Glyph::Article, "备份与安全")}
                         div { class: "studio-setting-fields",
-                            p { "ZIP 含草稿和回收站原图，未加密。请暂停编辑并妥善保管。" }
+                            p { "ZIP 含草稿和私有原图，未加密。请暂停编辑并妥善保管。" }
                             {backup}
                         }
                     }
@@ -336,6 +342,41 @@ async fn show(
         },
         public_icon,
     )
+}
+
+async fn persist(
+    studio: &Studio,
+    token: &str,
+    key: &str,
+    v: &Version,
+    condition: worker::Conditional,
+    source: Option<&str>,
+) -> Result<super::media_usage::Commit> {
+    use super::media_usage;
+    let mut refs = media_usage::images(&v.settings.about, &studio.origin)?;
+    if let Some(id) = &v.settings.icon_id
+        && let Some(source) = media_usage::icon_source(&studio.data, id).await?
+    {
+        refs.add(source);
+    }
+    let put = studio
+        .data
+        .0
+        .put(key.to_owned(), encode(v)?)
+        .only_if(condition)
+        .execute();
+    let current = async {
+        match source {
+            Some(etag) => Ok(studio
+                .data
+                .0
+                .head(PRIVATE)
+                .await?
+                .is_some_and(|head| head.etag() == etag)),
+            None => Ok(true),
+        }
+    };
+    studio.data.commit_media(&refs, token, current, put).await
 }
 
 pub(super) async fn save(
@@ -404,27 +445,31 @@ pub(super) async fn save(
     }
     let condition = current.map_or_else(absent, |(etag, _)| matching(etag));
     let revision = form.revision.checked_add(1).ok_or_else(invalid_object)?;
-    if studio.data.session(token).await?.is_none() {
-        return unauthorized(false);
-    }
-    if studio
-        .data
-        .0
-        .put(PRIVATE, encode(&Version { revision, settings })?)
-        .only_if(condition)
-        .execute()
-        .await?
-        .is_none()
-    {
-        return show(
-            studio,
-            grant,
-            409,
-            Some("草稿已变化，请核对后重试。"),
-            None,
-            "",
-        )
-        .await;
+    use super::media_usage::Commit;
+    let result = persist(
+        studio,
+        token,
+        PRIVATE,
+        &Version { revision, settings },
+        condition,
+        None,
+    )
+    .await?;
+    match result {
+        Commit::Saved => (),
+        Commit::Revoked => return unauthorized(false),
+        Commit::Image(reason) => return super::problem(422, reason),
+        Commit::Conflict => {
+            return show(
+                studio,
+                grant,
+                409,
+                Some("草稿已变化，请核对后重试。"),
+                None,
+                "",
+            )
+            .await;
+        }
     }
     redirect("/studio/settings?status=saved")
 }
@@ -493,27 +538,31 @@ pub(super) async fn change_icon(
     settings.icon_id = icon_id;
     settings.validate().map_err(|_| invalid_object())?;
     let revision = expected.checked_add(1).ok_or_else(invalid_object)?;
-    if studio.data.session(token).await?.is_none() {
-        return unauthorized(false);
-    }
-    if studio
-        .data
-        .0
-        .put(PRIVATE, encode(&Version { revision, settings })?)
-        .only_if(condition)
-        .execute()
-        .await?
-        .is_none()
-    {
-        return show(
-            studio,
-            grant,
-            409,
-            Some("网站设置已变化，请核对后重试。"),
-            None,
-            "",
-        )
-        .await;
+    use super::media_usage::Commit;
+    let result = persist(
+        studio,
+        token,
+        PRIVATE,
+        &Version { revision, settings },
+        condition,
+        None,
+    )
+    .await?;
+    match result {
+        Commit::Saved => (),
+        Commit::Revoked => return unauthorized(false),
+        Commit::Image(reason) => return super::problem(422, reason),
+        Commit::Conflict => {
+            return show(
+                studio,
+                grant,
+                409,
+                Some("网站设置已变化，请核对后重试。"),
+                None,
+                "",
+            )
+            .await;
+        }
     }
     redirect(&format!("/studio/settings?status={status}"))
 }
@@ -555,33 +604,23 @@ pub(super) async fn publish(
         return show(studio, grant, 422, Some(message), None, "").await;
     }
     let condition = current.map_or_else(absent, |(etag, _)| matching(etag));
-    if studio.data.session(token).await?.is_none() {
-        return unauthorized(false);
-    }
-    if studio
-        .data
-        .0
-        .head(PRIVATE)
-        .await?
-        .is_none_or(|head| head.etag() != draft_etag)
-        || studio
-            .data
-            .0
-            .put(PUBLIC, encode(&draft)?)
-            .only_if(condition)
-            .execute()
-            .await?
-            .is_none()
-    {
-        return show(
-            studio,
-            grant,
-            409,
-            Some("网站设置已变化，请核对后重试。"),
-            None,
-            "",
-        )
-        .await;
+    use super::media_usage::Commit;
+    let result = persist(studio, token, PUBLIC, &draft, condition, Some(&draft_etag)).await?;
+    match result {
+        Commit::Saved => (),
+        Commit::Revoked => return unauthorized(false),
+        Commit::Image(reason) => return super::problem(422, reason),
+        Commit::Conflict => {
+            return show(
+                studio,
+                grant,
+                409,
+                Some("网站设置已变化，请核对后重试。"),
+                None,
+                "",
+            )
+            .await;
+        }
     }
     // Native form submissions retain PRG; the GET describes the actual
     // public state, never a success message supplied by its query string.

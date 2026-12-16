@@ -60,6 +60,8 @@ struct Shell {
     request: RefCell<Option<AbortController>>,
     generation: Cell<u64>,
     picker_generation: Cell<u64>,
+    picker_until: Cell<f64>,
+    media_changes: Option<web_sys::BroadcastChannel>,
     feedback: RefCell<Option<ReadFeedback>>,
     posting: Cell<bool>,
     edited_while_posting: Cell<bool>,
@@ -95,6 +97,8 @@ fn start() -> Result<()> {
         request: RefCell::new(None),
         generation: Cell::new(0),
         picker_generation: Cell::new(0),
+        picker_until: Cell::new(0.),
+        media_changes: web_sys::BroadcastChannel::new("imaginarium-studio-media").ok(),
         feedback: RefCell::new(None),
         posting: Cell::new(false),
         edited_while_posting: Cell::new(false),
@@ -178,6 +182,7 @@ fn start() -> Result<()> {
     })?;
     let s = shell.clone();
     listen(&shell.win, "pagehide", move |_| {
+        s.forget_picker();
         if !s.posting.get() {
             s.cancel_search_timer();
             s.invalidate();
@@ -186,6 +191,10 @@ fn start() -> Result<()> {
     if let Some(nav) = shell.doc.query_selector(".studio-nav")? {
         install_dock(&shell.win, &nav)?;
     }
+    for name in ["pointerover", "pointerout"] {
+        listen(&shell.doc, name, media_client::usage_hover)?;
+    }
+    shell.install_picker()?;
     shell.mounted();
     if let Some(root) = shell.doc.query_selector(".studio-shell")? {
         root.set_attribute("data-workbench-ready", "true")?;
@@ -469,9 +478,9 @@ impl Shell {
         if event.default_prevented() || form.closest(".studio-shell").ok().flatten().is_none() {
             return;
         }
-        if form.class_name() == "studio-media-trash" {
+        if form.class_name() == "studio-media-delete" {
             event.prevent_default();
-            if self.move_media(&form).is_err() {
+            if self.delete_media(&form).is_err() {
                 self.error("无法读取图片信息，请刷新图库。");
             }
             return;
@@ -646,6 +655,7 @@ impl Shell {
             .flatten()
             .is_some()
         {
+            self.forget_picker();
             return;
         }
         // Cancel stale reads even before IME text is committed. Never replace
@@ -1251,11 +1261,28 @@ impl Shell {
             let receipt = response.headers().get("X-Imaginarium-Published")?;
             Ok((href, html, status, receipt))
         };
-        if posting {
+        let result = if posting {
             receive.await
         } else {
             read_with_timeout(&self.win, controller, receive).await
+        };
+        // Even a dropped response may have committed. Share only a signal,
+        // never image URLs, content, session identifiers or form tokens.
+        if posting && matches!(url.pathname().as_str(), "/studio/media" | "/studio/logout") {
+            self.forget_picker();
+            if let Some(channel) = &self.media_changes {
+                let _ = channel.post_message(&JsValue::NULL);
+            }
         }
+        if let Ok((href, _, status, _)) = &result
+            && (matches!(*status, 401 | 403)
+                || self
+                    .target(href)
+                    .is_some_and(|u| u.pathname() == "/studio/login"))
+        {
+            self.forget_picker();
+        }
+        result
     }
 
     fn mount_response(

@@ -1037,7 +1037,12 @@ pub(super) fn media_picker() -> Element {
                 button { id: "studio-picker-close", class: "studio-button", r#type: "button", "关闭" }
             }
             p { id: "studio-picker-status", class: "studio-muted", role: "status" }
-            div { id: "studio-picker-panel" }
+            div { id: "studio-picker-panel",
+                div { id: "studio-picker-results" }
+                div { class: "studio-media-grid studio-picker-skeleton", aria_hidden: "true",
+                    for _ in 0..6 { span {} }
+                }
+            }
         }
     }
 }

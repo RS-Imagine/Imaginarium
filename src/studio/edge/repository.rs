@@ -1,11 +1,14 @@
-use crate::{image_format::ImageFormat, studio_identifiers::MediaRef};
+use crate::studio_identifiers::MediaRef;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use worker::{Bucket, Conditional, Date, Error, Include, Object, Result};
 
 use super::super::dates::Dates;
 use super::super::model::{Draft, Fields, Kind, MARKDOWN_LIMIT, valid_id};
-use super::random_hex;
+use super::{
+    media_usage::{self, Commit},
+    random_hex,
+};
 
 const PREFIX: &str = "studio/v1";
 pub(super) const IMAGE_PREFIX: &str = "studio/v1/media/";
@@ -18,6 +21,7 @@ pub(super) struct Repository(pub(super) Bucket);
 
 pub(super) struct Grant {
     pub(super) csrf: String,
+    pub(super) expires_at: u64,
     etag: String,
 }
 
@@ -65,10 +69,11 @@ impl DraftHeader {
 }
 
 pub(super) enum Save {
-    Saved(u64),
+    Saved { revision: u64, at: i64 },
     Revoked,
     Conflict,
     Missing,
+    Image(&'static str),
 }
 
 pub(super) fn now_millis() -> u64 {
@@ -147,6 +152,7 @@ impl Repository {
         }
         Ok(Some(Grant {
             csrf: session.csrf,
+            expires_at: session.expires_at,
             etag,
         }))
     }
@@ -280,6 +286,7 @@ impl Repository {
         revision: Option<u64>,
         fields: &Fields,
         token_hash: &str,
+        origin: &str,
     ) -> Result<Save> {
         if !valid_id(id) {
             return Err(invalid_object());
@@ -337,7 +344,8 @@ impl Repository {
             metadata.insert("title".into(), fields.title.clone());
             metadata.insert("summary".into(), fields.summary.chars().take(144).collect());
         }
-        super::media_usage::index_draft(&mut metadata, &fields.markdown);
+        let refs = media_usage::images(&fields.markdown, origin)?;
+        media_usage::index(&mut metadata, &refs.all);
         if self
             .0
             .put(&content, fields.markdown.as_bytes().to_vec())
@@ -348,32 +356,34 @@ impl Repository {
         {
             return Err(invalid_object());
         }
-        // Recheck after staging content. R2 cannot transact across the session and draft keys.
-        if self.session(token_hash).await?.is_none() {
-            let _ = self.0.delete(&content).await;
-            return Ok(Save::Revoked);
-        }
-        // In case of an ambiguous transport failure retain the staged body: it may be referenced.
-        if self
+        // Retain the staging object if the pointer PUT is ambiguous.
+        let put = self
             .0
             .put(&key, encoded)
             .custom_metadata(metadata)
             .only_if(condition)
-            .execute()
-            .await?
-            .is_none()
-        {
+            .execute();
+        let result = self
+            .commit_media(&refs, token_hash, async { Ok(true) }, put)
+            .await?;
+        if !matches!(result, Commit::Saved) {
             let _ = self.0.delete(&content).await;
-            return if revision.is_some() {
-                Ok(Save::Conflict)
-            } else {
-                self.check_create_retry(kind, id, fields, token_hash).await
+            return match result {
+                Commit::Image(reason) => Ok(Save::Image(reason)),
+                Commit::Revoked => Ok(Save::Revoked),
+                Commit::Conflict if revision.is_none() => {
+                    self.check_create_retry(kind, id, fields, token_hash).await
+                }
+                _ => Ok(Save::Conflict),
             };
         }
         if let Some(previous) = previous_body {
             let _ = self.0.delete(previous).await;
         }
-        Ok(Save::Saved(header.revision))
+        Ok(Save::Saved {
+            revision: header.revision,
+            at: header.updated_at,
+        })
     }
 
     async fn check_create_retry(
@@ -387,7 +397,10 @@ impl Repository {
             return Ok(Save::Revoked);
         }
         match self.get(kind, id).await? {
-            Some(draft) if &draft.fields == fields => Ok(Save::Saved(draft.revision)),
+            Some(draft) if &draft.fields == fields => Ok(Save::Saved {
+                revision: draft.revision,
+                at: draft.updated_at,
+            }),
             _ => Ok(Save::Conflict),
         }
     }
@@ -441,8 +454,9 @@ impl Repository {
         name: String,
         size: (u32, u32),
         bytes: Vec<u8>,
-    ) -> Result<()> {
-        self.0
+    ) -> Result<String> {
+        let object = self
+            .0
             .put(image_key(file), bytes)
             .custom_metadata(std::collections::HashMap::from([
                 ("filename".to_owned(), name),
@@ -453,18 +467,7 @@ impl Repository {
             .execute()
             .await?
             .ok_or_else(invalid_object)?;
-        Ok(())
-    }
-
-    pub(super) async fn image(&self, id: &str) -> Result<Option<Object>> {
-        self.media(
-            MediaRef {
-                id,
-                format: ImageFormat::Png,
-            },
-            false,
-        )
-        .await
+        Ok(object.version())
     }
 
     pub(super) async fn media(&self, file: MediaRef<'_>, head: bool) -> Result<Option<Object>> {

@@ -440,7 +440,7 @@ fn reader_feedback(css: &mut String) {
     );
     rule(
         css,
-        ":is(.reader-button, .studio-button, .studio-tool, .studio-live-switch button, summary):not(:disabled):is(:active, [data-press])",
+        ":is(.reader-button, .studio-button, .studio-tool, .studio-action, .studio-live-toolbar button, summary):not(:disabled):is(:active, [data-press])",
         &[("background-color", "var(--selected)")],
     );
     rule(

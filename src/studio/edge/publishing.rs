@@ -270,8 +270,7 @@ pub(super) async fn change(
             if let Err(message) = draft.fields.validate_write(kind) {
                 return manage(studio, grant, context, id, Some((422, message))).await;
             }
-            let images = match media::validate_public_images(studio, &draft.fields.markdown).await?
-            {
+            let images = match media::validate_public_images(studio, &draft.fields.markdown)? {
                 Ok(images) => images,
                 Err(message) => {
                     return manage(studio, grant, context, id, Some((422, message))).await;
@@ -327,6 +326,7 @@ pub(super) async fn change(
             )
             .await
         }
+        Transition::Image(reason) => manage(studio, grant, context, id, Some((422, reason))).await,
         Transition::Revoked => unauthorized(false),
     }
 }

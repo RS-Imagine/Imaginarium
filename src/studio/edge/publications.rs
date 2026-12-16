@@ -10,6 +10,7 @@ use super::super::routes::{valid_legacy_slug, valid_slug};
 use super::super::search_text::SearchText;
 use super::aliases::AddressClaim;
 use super::{
+    media_usage::Commit,
     random_hex,
     repository::{Repository, absent, encode, invalid_object, matching, now_millis},
 };
@@ -99,6 +100,7 @@ pub(super) enum Transition {
     Conflict,
     Revoked,
     Taken,
+    Image(&'static str),
 }
 
 impl Repository {
@@ -187,6 +189,7 @@ impl Repository {
         };
         let mut metadata = HashMap::from([("visible".to_owned(), "0".to_owned())]);
         let mut staged = None;
+        let mut refs = Vec::new();
         if let Some((draft, images)) = draft {
             let released_at = now_millis() as i64;
             // Article dates are editorial metadata. Keep the actual first
@@ -255,7 +258,8 @@ impl Repository {
                 let excerpt = short_excerpt(&snapshot.fields.markdown);
                 metadata.insert("summary".to_owned(), excerpt);
             }
-            super::media_usage::index(&mut metadata, &snapshot.images);
+            refs.clone_from(&snapshot.images);
+            super::media_usage::index(&mut metadata, &refs);
             self.0
                 .put(&body_key, snapshot.encode()?)
                 .only_if(absent())
@@ -266,51 +270,34 @@ impl Repository {
             staged = Some(body_key);
         }
 
-        let ready = self
-            .check_publication_input(kind, id, revision, token_hash)
-            .await;
-        if !matches!(ready, Ok(None)) {
-            self.discard_publication_copy(staged).await;
-            return ready.map(|result| result.expect("the input check rejected this transition"));
-        }
-
+        let current = async {
+            match revision {
+                Some(version) => Ok(self
+                    .draft_header(kind, id)
+                    .await?
+                    .is_some_and(|header| header.revision == version)),
+                None => Ok(true),
+            }
+        };
+        let refs = super::media_usage::References::local(refs);
         // Leave the staged copy in place if the outcome of the state write is uncertain.
-        if self
+        let put = self
             .0
             .put(&key, encode(&next)?)
             .custom_metadata(metadata)
             .only_if(condition)
-            .execute()
-            .await?
-            .is_none()
-        {
-            self.discard_publication_copy(staged).await;
-            return Ok(Transition::Conflict);
-        }
-        self.discard_publication_copy(old_key).await;
-        Ok(Transition::Committed)
-    }
-
-    async fn check_publication_input(
-        &self,
-        kind: Kind,
-        id: &str,
-        revision: Option<u64>,
-        token_hash: &str,
-    ) -> Result<Option<Transition>> {
-        if self.session(token_hash).await?.is_none() {
-            return Ok(Some(Transition::Revoked));
-        }
-        if let Some(revision) = revision
-            && self
-                .draft_header(kind, id)
-                .await?
-                .map(|header| header.revision)
-                != Some(revision)
-        {
-            return Ok(Some(Transition::Conflict));
-        }
-        Ok(None)
+            .execute();
+        let transition = match self.commit_media(&refs, token_hash, current, put).await? {
+            Commit::Saved => {
+                self.discard_publication_copy(old_key).await;
+                return Ok(Transition::Committed);
+            }
+            Commit::Conflict => Transition::Conflict,
+            Commit::Revoked => Transition::Revoked,
+            Commit::Image(reason) => Transition::Image(reason),
+        };
+        self.discard_publication_copy(staged).await;
+        Ok(transition)
     }
 
     async fn discard_publication_copy(&self, key: Option<String>) {

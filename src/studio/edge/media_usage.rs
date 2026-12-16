@@ -2,11 +2,17 @@
 //! pointers only: an abandoned body or an old snapshot is not a live link.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use futures_util::{future::try_join_all, try_join};
+use futures_util::{StreamExt, TryStreamExt, future::try_join_all, stream, try_join};
 use pulldown_cmark::{Event, Tag};
-use worker::{Include, Result};
+use worker::{Include, Object, Result, Url};
 
-use super::{Studio, authors::Avatar, repository::invalid_object, site, site_icons};
+use super::{
+    Studio,
+    authors::Avatar,
+    random_hex,
+    repository::{Repository, absent, encode, invalid_object},
+    site, site_icons,
+};
 use crate::{
     markdown,
     studio::model::Kind,
@@ -19,16 +25,204 @@ const AUTHORS: &str = "studio/v1/author-avatar/";
 
 type Metadata = HashMap<String, String>;
 pub(super) type Usage = BTreeMap<&'static str, usize>;
-type Versions = BTreeMap<String, String>;
 
-fn draft_images(text: &str) -> Result<Vec<String>> {
+// R2 LIST and PUT are strongly consistent. Writers register before looking
+// for deleters; deleters register before looking for writers, THEN read the
+// current pointers. If a delete already finished, writers' subsequent HEADs
+// catch the missing image. There is no clock-based lock stealing or ABA:
+// every operation removes only its own random key, never a successor's.
+const WRITES: &str = "studio/v1/control/media/write/";
+const DELETES: &str = "studio/v1/control/media/delete/";
+const BUSY: &str =
+    "图片正在变更，暂未提交。请稍后重试；若持续失败，请检查存储中的图片写入保护记录。";
+const MISSING: &str = "引用的图库图片已不存在，请重新选择或移除引用。";
+
+pub(super) enum Commit {
+    Saved,
+    Conflict,
+    Revoked,
+    Image(&'static str),
+}
+
+async fn register(repo: &Repository, prefix: &str, bytes: Vec<u8>) -> Result<String> {
+    let key = format!("{prefix}{}", random_hex::<16>()?);
+    repo.0
+        .put(&key, bytes)
+        .only_if(absent())
+        .execute()
+        .await?
+        .ok_or_else(invalid_object)?;
+    Ok(key)
+}
+
+pub(super) async fn release(repo: &Repository, key: &str) {
+    // A lost acknowledgement must not turn a known committed CAS into a
+    // failed save. Retrying is safe only for our own single-use nonce.
+    if repo.0.delete(key).await.is_err() && repo.0.delete(key).await.is_err() {
+        worker::console_warn!("Media coordination cleanup failed; check studio/v1/control/media/");
+    }
+}
+
+async fn pending(repo: &Repository, prefix: &str) -> Result<Vec<String>> {
+    let page = repo
+        .0
+        .list()
+        .prefix(prefix.to_owned())
+        .limit(64)
+        .execute()
+        .await?;
+    if page.truncated() {
+        return Err(invalid_object());
+    }
+    Ok(page.objects().into_iter().map(|row| row.key()).collect())
+}
+
+async fn available(repo: &Repository, refs: &References) -> Result<Option<&'static str>> {
+    if refs.all.is_empty() {
+        return Ok(None);
+    }
+    // Do not issue HEAD until *after* checking deletion guards.
+    for key in pending(repo, DELETES).await? {
+        let (id, nonce) = key
+            .strip_prefix(DELETES)
+            .and_then(|s| s.split_once('/'))
+            .ok_or_else(invalid_object)?;
+        if !valid_id(nonce) || MediaRef::from_snapshot_key(id).is_none() {
+            return Err(invalid_object());
+        }
+        if refs.all.iter().any(|r| r == id) {
+            return Ok(Some(BUSY));
+        }
+    }
+    let mut heads = stream::iter(refs.native.iter().map(|id| async move {
+        let image = MediaRef::from_snapshot_key(id).ok_or_else(invalid_object)?;
+        repo.media(image, true).await
+    }))
+    .buffer_unordered(4);
+    while let Some(row) = heads.try_next().await? {
+        if row.is_none_or(|obj| !(1..=crate::image_format::MAX_FILE as u64).contains(&obj.size())) {
+            return Ok(Some(MISSING));
+        }
+    }
+    Ok(None)
+}
+
+impl Repository {
+    // Called only for the authoritative pointer CAS (or rename), not staging
+    // copies. A failed precheck/CAS is safe to unlock. Leave the intent in
+    // place on an ambiguous PUT: that request could still commit at R2.
+    pub(super) async fn commit_media(
+        &self,
+        refs: &References,
+        token: &str,
+        current: impl Future<Output = Result<bool>>,
+        put: impl Future<Output = Result<Option<Object>>>,
+    ) -> Result<Commit> {
+        let intent = if refs.all.is_empty() {
+            None
+        } else {
+            if refs.all.len() > 256 {
+                return Ok(Commit::Image("图库引用过多，暂时无法完整核对。"));
+            }
+            Some(register(self, WRITES, encode(&refs.all)?).await?)
+        };
+        let check = async {
+            if let Some(reason) = available(self, refs).await? {
+                return Ok(Some(Commit::Image(reason)));
+            }
+            let (session, valid) = try_join!(self.session(token), current)?;
+            if session.is_none() {
+                return Ok(Some(Commit::Revoked));
+            }
+            Ok((!valid).then_some(Commit::Conflict))
+        }
+        .await;
+        let result = match check {
+            Ok(Some(rejection)) => Ok(rejection),
+            Err(error) => Err(error),
+            Ok(None) => Ok(if put.await?.is_some() {
+                Commit::Saved
+            } else {
+                Commit::Conflict
+            }),
+        };
+        if let Some(key) = intent {
+            release(self, &key).await;
+        }
+        result
+    }
+}
+
+pub(super) async fn begin_delete(repo: &Repository, id: &str) -> Result<Option<String>> {
+    let prefix = format!("{DELETES}{id}/");
+    let guard = register(repo, &prefix, id.as_bytes().to_vec()).await?;
+    let result = async {
+        let guards = pending(repo, &prefix).await?;
+        if guards.len() != 1 || guards[0] != guard {
+            return Ok(false);
+        }
+        for key in pending(repo, WRITES).await? {
+            if !key.strip_prefix(WRITES).is_some_and(valid_id) {
+                return Err(invalid_object());
+            }
+            // A finished writer has released its intent. Its committed
+            // pointers will be covered by the subsequent reference scan.
+            if let Some((_, refs)) = repo.record::<Vec<String>>(&key).await? {
+                if refs.is_empty()
+                    || refs
+                        .iter()
+                        .any(|r| MediaRef::from_snapshot_key(r).is_none())
+                {
+                    return Err(invalid_object());
+                }
+                if refs.iter().any(|r| r == id) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+    .await;
+    if matches!(result, Ok(true)) {
+        return Ok(Some(guard));
+    }
+    release(repo, &guard).await;
+    result.map(|_| None)
+}
+
+// Index and coordinate even links pasted from another hostname (a prior
+// custom domain or workers.dev). Only require a native object to exist
+// for local paths; another site's similarly named file is not ours.
+#[derive(Default)]
+pub(super) struct References {
+    pub(super) all: Vec<String>,
+    native: BTreeSet<String>,
+}
+
+impl References {
+    pub(super) fn local(all: Vec<String>) -> Self {
+        Self {
+            native: all.iter().cloned().collect(),
+            all,
+        }
+    }
+    pub(super) fn add(&mut self, id: String) {
+        if !self.all.contains(&id) {
+            self.all.push(id.clone());
+        }
+        self.native.insert(id);
+    }
+}
+
+pub(super) fn images(text: &str, origin: &str) -> Result<References> {
     if !text.contains("media") && !text.contains(['%', '&']) {
-        return Ok(Vec::new());
+        return Ok(References::default());
     }
     markdown::check_source(text).map_err(|_| invalid_object())?;
-    let mut images = BTreeSet::new();
+    let mut all = BTreeSet::new();
+    let mut native = BTreeSet::new();
     // Match the renderer (including reference definitions and entities).
-    // A private path in an absolute URL also survives a change of site origin.
+    let base = Url::parse(origin)?;
     for event in markdown::parser(text) {
         let Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = event else {
             continue;
@@ -42,10 +236,21 @@ fn draft_images(text: &str) -> Result<Vec<String>> {
         if let Some((_, file)) = path.rsplit_once("/media/")
             && let Some(image) = MediaRef::parse(file)
         {
-            images.insert(image.snapshot_key());
+            all.insert(image.snapshot_key());
+            if let Ok(url) = base.join(path)
+                && url.host_str() == base.host_str()
+                && ["/studio/media/", "/articles/", "/shorts/"]
+                    .iter()
+                    .any(|prefix| url.path().starts_with(prefix))
+            {
+                native.insert(image.snapshot_key());
+            }
         }
     }
-    Ok(images.into_iter().collect())
+    Ok(References {
+        all: all.into_iter().collect(),
+        native,
+    })
 }
 
 // The metadata travels in the same conditional PUT as its pointer. Explicit
@@ -60,15 +265,25 @@ pub(super) fn index(metadata: &mut Metadata, images: &[String]) {
     }
 }
 
-pub(super) fn index_draft(metadata: &mut Metadata, text: &str) {
-    if let Ok(images) = draft_images(text) {
-        index(metadata, &images);
-    }
+pub(super) async fn icon_source(repo: &Repository, id: &str) -> Result<Option<String>> {
+    let original = repo
+        .0
+        .head(site_icons::key(id, "original.png"))
+        .await?
+        .ok_or_else(invalid_object)?;
+    original
+        .custom_metadata()?
+        .remove("source")
+        .map(|source| {
+            private_media(&source)
+                .map(MediaRef::snapshot_key)
+                .ok_or_else(invalid_object)
+        })
+        .transpose()
 }
 
 #[derive(Default)]
 pub(super) struct Scan {
-    versions: Versions,
     files: HashMap<String, Usage>,
 }
 
@@ -98,36 +313,15 @@ impl Scan {
     pub(super) fn used(&self, file: &str) -> bool {
         self.files.contains_key(file)
     }
-
-    // A save in another tab can change the graph without touching this file.
-    // Only rescan references on drift. Require the same roots on both reads;
-    // a second concurrent change or any incomplete scan fails closed.
-    pub(super) async fn still_free(&self, studio: &Studio, file: &str) -> Result<bool> {
-        let latest = scan(studio, false).await?;
-        if latest.versions == self.versions {
-            return Ok(!self.used(file));
-        }
-        let current = read(studio).await?;
-        if current.versions != latest.versions {
-            return Err(invalid_object());
-        }
-        Ok(!current.used(file))
-    }
 }
-
 pub(super) async fn read(studio: &Studio) -> Result<Scan> {
-    scan(studio, true).await
-}
-
-async fn scan(studio: &Studio, full: bool) -> Result<Scan> {
     let (mut roots, draft, live) = try_join!(
-        try_join_all([DRAFTS, GATES, AUTHORS].map(|prefix| list(studio, prefix, full))),
+        try_join_all([DRAFTS, GATES, AUTHORS].map(|prefix| list(studio, prefix))),
         site::gallery_settings(studio, false),
         site::gallery_settings(studio, true)
     )?;
     let mut scan = roots.pop().ok_or_else(invalid_object)?;
     for other in roots {
-        scan.versions.extend(other.versions);
         for (file, usage) in other.files {
             scan.files.entry(file).or_default().extend(usage);
         }
@@ -137,31 +331,17 @@ async fn scan(studio: &Studio, full: bool) -> Result<Scan> {
         (draft, "关于 · 草稿", "网站图标 · 草稿"),
         (live, "关于 · 已发布", "网站图标 · 已发布"),
     ] {
-        let Some((etag, settings)) = row else {
+        let Some((_, settings)) = row else {
             continue;
         };
-        scan.versions.insert(about.into(), etag);
-        if !full {
-            continue;
-        }
-        scan.add(about, &draft_images(&settings.about)?)?;
+        scan.add(about, &images(&settings.about, &studio.origin)?.all)?;
         if let Some(id) = settings.icon_id {
             if !icons.contains_key(&id) {
-                let original = studio
-                    .data
-                    .0
-                    .head(site_icons::key(&id, "original.png"))
-                    .await?
-                    .ok_or_else(invalid_object)?;
-                icons.insert(id.clone(), original.custom_metadata()?.remove("source"));
+                let source = icon_source(&studio.data, &id).await?;
+                icons.insert(id.clone(), source);
             }
             if let Some(source) = &icons[&id] {
-                scan.add(
-                    icon,
-                    &[private_media(source)
-                        .ok_or_else(invalid_object)?
-                        .snapshot_key()],
-                )?;
+                scan.add(icon, std::slice::from_ref(source))?;
             }
         }
     }
@@ -170,31 +350,28 @@ async fn scan(studio: &Studio, full: bool) -> Result<Scan> {
 
 // Older pointers may lack indexes. Read their authoritative content within
 // bounded work; any failed, malformed or partial scan disables removal.
-async fn list(studio: &Studio, prefix: &'static str, full: bool) -> Result<Scan> {
+async fn list(studio: &Studio, prefix: &'static str) -> Result<Scan> {
     let mut scan = Scan::default();
     let mut cursor: Option<String> = None;
+    let mut seen = BTreeSet::new();
     let mut legacy = 0;
     let mut bytes = 0;
     for _ in 0..16 {
-        let mut query = studio.data.0.list().prefix(prefix).limit(256);
-        if full {
-            query = query.include(vec![Include::CustomMetadata]);
-        }
+        let mut query = studio
+            .data
+            .0
+            .list()
+            .prefix(prefix)
+            .limit(256)
+            .include(vec![Include::CustomMetadata]);
         if let Some(value) = &cursor {
             query = query.cursor(value.clone());
         }
         let page = query.execute().await?;
         for object in page.objects() {
             let key = object.key();
-            if scan
-                .versions
-                .insert(key.clone(), object.version())
-                .is_some()
-            {
+            if !seen.insert(key.clone()) {
                 return Err(invalid_object());
-            }
-            if !full {
-                continue;
             }
             let relative = key.strip_prefix(prefix).ok_or_else(invalid_object)?;
             let mut meta = object.custom_metadata()?;
@@ -230,7 +407,7 @@ async fn list(studio: &Studio, prefix: &'static str, full: bool) -> Result<Scan>
                 if !valid_id(id) {
                     return Err(invalid_object());
                 }
-                let images: Vec<String> = if let Some(json) = meta.remove("image_refs") {
+                let refs: Vec<String> = if let Some(json) = meta.remove("image_refs") {
                     serde_json::from_str(&json).map_err(|_| invalid_object())?
                 } else {
                     legacy += 1;
@@ -249,7 +426,7 @@ async fn list(studio: &Studio, prefix: &'static str, full: bool) -> Result<Scan>
                             .await?
                             .ok_or_else(invalid_object)?;
                         bytes += draft.fields.markdown.len();
-                        draft_images(&draft.fields.markdown)?
+                        images(&draft.fields.markdown, &studio.origin)?.all
                     }
                 };
                 let label = match (kind, published) {
@@ -258,7 +435,7 @@ async fn list(studio: &Studio, prefix: &'static str, full: bool) -> Result<Scan>
                     (Kind::Short, false) => "短记 · 草稿",
                     (Kind::Short, true) => "短记 · 已发布",
                 };
-                scan.add(label, &images)?;
+                scan.add(label, &refs)?;
             }
             if legacy > 96 || bytes > 8 * 1024 * 1024 {
                 return Err(invalid_object());
