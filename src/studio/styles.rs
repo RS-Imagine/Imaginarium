@@ -1943,10 +1943,7 @@ fn content(css: &mut String) {
         css,
         ".studio-preview-heading h2",
         &[
-            (
-                "font-family",
-                "var(--reading-override, 'Noto Serif CJK SC', 'Songti SC', serif)",
-            ),
+            ("font-family", theme::READING_FACE),
             ("font-size", "clamp(1.375rem, 3.5vw, 2rem)"),
         ],
     );

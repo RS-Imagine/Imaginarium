@@ -6,7 +6,7 @@ pub(super) const PREFIX: &str = "/studio/live/";
 pub(super) const SCRIPT: &str = "/studio/live/start.js";
 #[cfg(target_arch = "wasm32")]
 pub(super) const EDITOR_CSP: &str = concat!(
-    "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; ",
+    "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; ",
     "base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
 );
 

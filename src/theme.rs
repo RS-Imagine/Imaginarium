@@ -109,7 +109,7 @@ const TAP_TARGET_PX: u16 = 44;
 const NAV_CAPACITY: u8 = 5;
 const RAIL_GAP_PX: u16 = 4;
 const DISPLAY_FACE: &str = "'Noto Serif CJK SC', 'Songti SC', 'Noto Serif SC', 'SimSun', serif";
-const READING_FACE: &str = "var(--reading-override, var(--display-face))";
+pub(crate) const READING_FACE: &str = "var(--reading-override, var(--display-face))";
 const BODY_FACE: &str =
     "system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif";
 
@@ -119,11 +119,15 @@ pub fn stylesheet() -> String {
 
     // Only editorial content uses this token. The brand, navigation, metadata
     // and editor controls retain their original faces in either mode.
-    rule(&mut css, ":root", &[("--display-face", DISPLAY_FACE)]);
+    rule(
+        &mut css,
+        ":root",
+        &[("--display-face", &format!("IM-serif, {DISPLAY_FACE}"))],
+    );
     rule(
         &mut css,
         "[data-reading-font=sans]",
-        &[("--reading-override", BODY_FACE)],
+        &[("--reading-override", &format!("IM-sans, {BODY_FACE}"))],
     );
     shell_styles(&mut css);
     reading_link_surfaces(&mut css);
@@ -264,15 +268,6 @@ pub fn stylesheet() -> String {
     rule(&mut css, ".compact-contents", &[("display", "none")]);
     rule(&mut css, ".article-reading", &[("padding", "30px")]);
     rule(&mut css, ".outline-jump", &[("display", "inline-flex")]);
-    rule(&mut css, ".article-context", &[("display", "grid")]);
-    css.push_str("}\n");
-
-    writeln!(
-        css,
-        "@media (min-width: {}rem) and (min-height: 520px) {{",
-        SHELL.context_min_rem
-    )
-    .unwrap();
     rule(
         &mut css,
         ".article-context",
@@ -299,7 +294,7 @@ pub fn stylesheet() -> String {
     );
     rule(
         &mut css,
-        ".article-context .contents h2",
+        ".article-context .contents-header",
         &[("flex", "none")],
     );
     rule(
@@ -1817,6 +1812,73 @@ fn article_styles(css: &mut String) {
         &[("background", "var(--wash)"), ("color", "var(--accent)")],
     );
     rule(css, ".article-context .panel", &[("padding", "24px")]);
+    css.push_str(
+        r#"
+/* The desktop outline doubles as a narrow-screen sheet. Keep the inline
+   disclosure for readers without scripting or native popovers. */
+.article-context .contents {
+  display: block; position: static; inset: auto; margin: 0;
+  width: auto; height: auto; overflow: visible; color: var(--ink);
+}
+.contents-header { display: flex; align-items: center; justify-content: space-between; }
+.article-context .contents a[aria-current=location] {
+  color: var(--accent); background-color: var(--selected);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.reading-actions {
+  display: flex; flex-direction: column; gap: 12px; position: fixed; z-index: 4;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(24px, env(safe-area-inset-bottom), calc(var(--dock-space) - 1rem));
+}
+.reading-actions[data-hidden]:not(:focus-within) { visibility: hidden; }
+body:has(.dock-actions:popover-open) .reading-actions { visibility: hidden; }
+@media (scripting: none) {
+  .reading-actions[data-hidden]:not(:focus-within) { visibility: visible; }
+  .reading-actions button[popovertarget] { display: none; }
+}
+:is(.reading-actions, .contents-header) .reader-button {
+  justify-content: center; width: 44px; height: 44px; padding: 0;
+  border: 1px solid var(--line); border-radius: 50%;
+  background-color: var(--surface); color: var(--accent); cursor: pointer;
+}
+:is(.reading-actions, .contents-header) button { display: none; }
+:is(.reading-actions, .contents-header) .ui-icon { width: 22px; height: 22px; }
+@media (min-width: 64rem) and (min-height: 34rem) {
+  .reading-actions { right: auto; left: calc(var(--rail-width) / 2 - 22px); }
+  .reader-site:has(.article-layout) .sidebar-intro {
+    padding-bottom: 0; margin-bottom: 56px; min-height: 0; overflow-y: auto;
+  }
+}
+@media (min-width: 64rem) and (height < 34rem) {
+  .article-layout .article-context { top: 12px; max-block-size: calc(100dvh - 90px); gap: 10px; }
+  .article-layout .article-context .panel { padding: 12px; }
+  .article-layout .article-info { max-block-size: 30dvh; }
+}
+@media (width < 64rem) {
+  @supports selector(:popover-open) {
+    html:has(#article_outline) { scrollbar-gutter: stable; }
+    .article-context { display: contents; }
+    .article-context .article-info, .article-context .contents:not(:popover-open) { display: none; }
+    :is(.reading-actions, .contents-header) button { display: inline-flex; }
+    .article-context .contents:popover-open {
+      position: fixed; inset: auto 0 max(14px,env(safe-area-inset-bottom)); margin: 0 auto;
+      width: min(26rem,calc(100% - 2 * max(14px,env(safe-area-inset-left),env(safe-area-inset-right))));
+      max-height: min(78dvh,calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 30px));
+      display: flex; flex-direction: column; padding: 14px; border-radius: 28px;
+      background-color: var(--surface);
+    }
+    .article-context .contents-header { flex: none; margin: 0 0 8px 12px; }
+    .article-context .contents-header h2 { margin: 0; }
+    .article-context .contents ul { max-block-size: none; overscroll-behavior: contain; }
+    .article-context .contents::backdrop { background: rgb(25 16 9 / .32); pointer-events: auto; }
+    html:has(#article_outline:popover-open) { overflow: hidden; }
+    @media (prefers-reduced-motion: no-preference) {
+      .article-context .contents:popover-open { animation: reader-sheet-open 190ms ease-out; }
+    }
+  }
+}
+"#,
+    );
     rule(
         css,
         ".article-context h2",
@@ -2057,8 +2119,8 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
     html:has(.calendar-drawer:popover-open) { overflow: hidden; }
     .glass-app .shorts-context .calendar-drawer::backdrop { pointer-events: auto; mask-image: none; }
     @media (prefers-reduced-motion: no-preference) {
-      @keyframes calendar-open { from { opacity: 0; transform: translateY(16px); } }
-      .calendar-drawer:popover-open { animation: calendar-open 220ms ease-out; }
+      @keyframes reader-sheet-open { from { opacity: 0; transform: translateY(16px); } }
+      .calendar-drawer:popover-open { animation: reader-sheet-open 220ms ease-out; }
     }
   }
 }

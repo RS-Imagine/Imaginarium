@@ -878,6 +878,7 @@ pub(super) fn editor(
                         }
                         if live_assets::AVAILABLE {
                             section { id: "studio-live-page", class: "studio-live-page", "data-reading-font": reading_font.key(), aria_labelledby: "studio-live-title", tabindex: "0", hidden: true,
+                                {crate::ui::reading_font_link(reading_font)}
                                 header { class: "studio-live-heading",
                                     h2 { id: "studio-live-title", "实时预览" }
                                     p { id: "studio-live-description", class: "studio-muted", "仅预览当前正文" }
@@ -1147,6 +1148,7 @@ pub(super) fn preview(context: ListContext, draft: &Draft, reading_font: Reading
             }
         }
         article { class: "panel glass-surface studio-preview-panel glass-reading", "data-reading-font": reading_font.key(),
+            {crate::ui::reading_font_link(reading_font)}
             header { class: "studio-preview-heading",
                 p { class: "studio-muted", "此预览仅在 Studio 内可见。保存草稿不会更新公开版本。" }
                 if kind == Kind::Article {

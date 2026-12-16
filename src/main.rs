@@ -3,6 +3,7 @@ use std::{env, fs, io, path::Path, process::Command};
 
 #[path = "studio/live_assets.rs"]
 mod live_assets;
+mod reading_fonts;
 
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
@@ -151,6 +152,7 @@ fn reader_assets() -> io::Result<()> {
         let assets = root.join("assets");
         let bundle = assets.join("pending");
         fs::create_dir_all(&bundle)?;
+        reading_fonts::stage(root, &bundle)?;
         build_reader_module(&bundle)?;
         let mut css = theme::stylesheet();
         theme::article_link_title(&mut css, "h2");
@@ -174,16 +176,22 @@ fn reader_assets() -> io::Result<()> {
             "reader/shell/shell.js",
             "reader/shell/shell_bg.wasm",
         ];
-        for file in files {
+        for file in files
+            .into_iter()
+            .chain(["reading-serif.css", "reading-sans.css"])
+        {
             let bytes = fs::read(bundle.join(file))?;
             digest.update(file.as_bytes());
             digest.update(Sha256::digest(bytes));
         }
         let hash = format!("{:x}", digest.finalize());
         fs::rename(&bundle, assets.join(&hash))?;
+        let immutable = "public, max-age=31536000, immutable";
         fs::write(
             root.join("_headers"),
-            format!("/assets/{hash}/*\n  Cache-Control: public, max-age=31536000, immutable\n"),
+            format!(
+                "/assets/{hash}/*\n  Cache-Control: {immutable}\n/fonts/*.woff2\n  Cache-Control: {immutable}\n"
+            ),
         )?;
         // Allow stale unversioned references during the rollout.
         for file in files {

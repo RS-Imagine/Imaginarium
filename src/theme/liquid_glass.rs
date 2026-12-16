@@ -75,7 +75,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
 @media (forced-colors: none) {
   .reader-glass-nav {
     --glass-x: calc(100% * (var(--glass-hot,var(--glass-selection)) + .5) / var(--nav-count));
-    --glass-tint: var(--im-lifted);
+    --glass-tint: var(--im-fixed,var(--im-lifted));
     --glass-rim: var(--im-rim);
     --glass-edge: var(--im-edge);
     --glass-gleam: var(--im-gleam);
@@ -256,6 +256,27 @@ pub fn append(css: &mut String, breakpoint: u8) {
   }
 }
 "#);
+    css.push_str(
+        r#"
+@media (forced-colors: none) {
+  /* Keep the moving lens, rim and glint, but avoid sampling scrolling text
+     through a blur or displacement map on every frame of a long read.
+     Open sheets still use live glass. */
+  .reader-site:has(.article-layout,.shorts-layout) {
+    --im-fixed: color-mix(in srgb,var(--surface) 85%,var(--im-rail));
+  }
+  .reader-site:has(.article-layout,.shorts-layout) .reader-glass-nav::before {
+    content: none;
+  }
+  .reader-site:has(.article-layout,.shorts-layout) :is(
+      .masthead,.reader-glass-nav > .glass-track[hidden],.dock-more,.narrow-calendar,
+      .shorts-stream,.calendar-panel:not(:popover-open)) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+"#,
+    );
 }
 
 /// Both orientations use the same native popover, even without Wasm.
@@ -271,6 +292,7 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
       --nav-count: 3;
       --split-gap: 12px;
     }
+    .reader-site .dock-more { --im-layer: var(--im-fixed,var(--im-lifted)); }
     .dock-more {
       position: absolute; width: var(--more-size,var(--dock-height)); aspect-ratio: 1; border-radius: 50%;
       display: grid; place-items: center; padding: 0; color: var(--accent);
@@ -575,7 +597,7 @@ fn system(css: &mut String) {
       backdrop-filter: blur(26px) saturate(1.44);
     }
     .glass-app :is(.narrow-calendar,.calendar-trigger) {
-      background-color: var(--im-floating);
+      background-color: var(--im-fixed,var(--im-floating));
       -webkit-backdrop-filter: blur(15px) saturate(1.3);
       backdrop-filter: blur(15px) saturate(1.3);
     }

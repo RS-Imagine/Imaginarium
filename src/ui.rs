@@ -3,7 +3,7 @@ use crate::{
     content::{ABOUT_TITLE, ABOUT_URL, ARTICLES_URL, SITE_NAME, SITE_NAME_LANG},
     markdown,
     notes::SHORTS_URL,
-    studio::site::SiteSettings,
+    studio::site::{ReadingFont, SiteSettings},
 };
 use dioxus::prelude::*;
 
@@ -20,6 +20,11 @@ pub(crate) fn site_icon_links(id: &str, swap: bool) -> Element {
             link { rel: "apple-touch-icon", sizes: "180x180", href: "/site-icon/180.png?v={id}" }
         }
     }
+}
+
+pub(crate) fn reading_font_link(font: ReadingFont) -> Element {
+    let href = format!("{}/reading-{}.css", env!("READER_ASSET_BASE"), font.key());
+    rsx! { link { rel: "stylesheet", href } }
 }
 
 pub(crate) fn brand_mark(class: &str, icon: Option<&str>, title: &str) -> Element {
@@ -97,6 +102,7 @@ pub(crate) fn Document(
                 }
                 if !swap {
                     link { rel: "stylesheet", href: "{ASSETS}/theme.css" }
+                    {reading_font_link(site.reading_font)}
                     if reader_shell || list_marker {
                         link {
                             id: "reader-list-style", rel: "stylesheet", href: format!("{ASSETS}{}", crate::theme::LIST_MARKER_PATH),
@@ -367,6 +373,8 @@ pub enum Glyph {
     System,
     Search,
     Clear,
+    Contents,
+    ToTop,
     Article,
     Notes,
     About,
@@ -410,6 +418,13 @@ pub fn OutlineIcon(icon: Glyph) -> Element {
                 Glyph::Clear => rsx! {
                     circle { cx: "12", cy: "12", r: "9" }
                     path { d: "m9 9 6 6m0-6-6 6" }
+                },
+                Glyph::Contents => rsx! {
+                    path { d: "M9 5.5h11M9 12h11M9 18.5h11" }
+                    path { d: "M4 5.5h.1M4 12h.1M4 18.5h.1", stroke_width: "3" }
+                },
+                Glyph::ToTop => rsx! {
+                    path { d: "M5 4h14M6 14l6-6 6 6M12 8v12" }
                 },
                 Glyph::Article => rsx! {
                     path { d: "M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 2-1.5Z" }
@@ -539,7 +554,7 @@ pub(crate) fn compact_article_contents(headings: &[markdown::Heading]) -> Elemen
     rsx! {
         details { class: "compact-contents contents",
             summary { class: "tap-link",
-                OutlineIcon { icon: Glyph::Article }
+                OutlineIcon { icon: Glyph::Contents }
                 "文章目录"
             }
             {article_contents(headings)}
@@ -601,8 +616,18 @@ pub(crate) fn article_layout(
             {body}
             aside { class: "reader-context reader-stack article-context", aria_label: "文章信息",
                 if !headings.is_empty() {
-                    nav { class: "panel glass-surface contents", aria_labelledby: "contents-title",
-                        h2 { id: "contents-title", tabindex: "-1", "文章目录" }
+                    nav {
+                        class: "panel glass-surface contents", id: "article_outline",
+                        "popover": "auto", aria_labelledby: "contents-title",
+                        div { class: "contents-header",
+                            h2 { id: "contents-title", tabindex: "-1", "文章目录" }
+                            button {
+                                class: "tap-link reader-button", r#type: "button",
+                                "popovertarget": "article_outline", "popovertargetaction": "hide",
+                                aria_label: "关闭文章目录", autofocus: true,
+                                OutlineIcon { icon: Glyph::Clear }
+                            }
+                        }
                         {article_contents(headings)}
                     }
                 }
@@ -629,6 +654,18 @@ pub(crate) fn article_layout(
                         }
                     }
                 }
+            }
+        }
+        div { class: "reading-actions", id: "reading_actions", "data-hidden": "",
+            if !headings.is_empty() {
+                button {
+                    class: "tap-link reader-button", r#type: "button", "popovertarget": "article_outline",
+                    aria_label: "打开文章目录", title: "文章目录",
+                    OutlineIcon { icon: Glyph::Contents }
+                }
+            }
+            a { class: "tap-link reader-button", href: "#", title: "回到顶部", aria_label: "回到顶部",
+                OutlineIcon { icon: Glyph::ToTop }
             }
         }
     }

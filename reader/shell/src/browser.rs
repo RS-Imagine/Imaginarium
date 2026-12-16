@@ -4,6 +4,10 @@
 mod calendar;
 #[path = "../../../src/content_switch.rs"]
 mod content_switch;
+#[path = "outline.rs"]
+mod outline;
+#[path = "progress.rs"]
+mod progress;
 #[path = "search.rs"]
 mod search;
 
@@ -24,6 +28,7 @@ type Result<T> = std::result::Result<T, JsValue>;
 const TABS: [&str; 5] = ["/", "/articles/", "/shorts/", "/about/", "/archive/"];
 
 struct Shell {
+    outline: Option<outline::Outline>,
     window: Window,
     document: Document,
     nav: Element,
@@ -32,6 +37,7 @@ struct Shell {
     history: History,
     current: RefCell<String>,
     loading: RefCell<Option<Pending>>,
+    progress: RefCell<Option<progress::Progress>>,
 }
 
 struct Pending {
@@ -136,6 +142,7 @@ pub fn start() -> Result<()> {
     DomParser::new()?;
     AbortController::new()?;
     let shell = Rc::new(Shell {
+        outline: outline::Outline::install(&window),
         window,
         document,
         nav,
@@ -144,13 +151,10 @@ pub fn start() -> Result<()> {
         history,
         current: RefCell::new(current),
         loading: RefCell::new(None),
+        progress: RefCell::new(None),
     });
     install_dock(&shell.window, &shell.nav)?;
     shell.article_controls();
-    for event in ["scroll", "resize"] {
-        let s = shell.clone();
-        listen(&shell.window, event, move |_| s.reading_progress())?;
-    }
     let calendar_document = shell.document.clone();
     listen(&shell.window, "resize", move |_| {
         if let Ok(Some(trigger)) = calendar_document.query_selector(".calendar-trigger")
@@ -333,37 +337,14 @@ impl Shell {
     }
 
     fn article_controls(&self) {
+        if let Some(outline) = &self.outline {
+            outline.mount(&self.document);
+        }
         if let Some(button) = self.document.get_element_by_id("article-copy") {
             let _ = button.remove_attribute("hidden");
-            self.reading_progress();
         }
-    }
-
-    fn reading_progress(&self) {
-        let Some(progress) = self.document.get_element_by_id("article-progress") else {
-            return;
-        };
-        let Some(root) = self.document.document_element() else {
-            return;
-        };
-        let Some(value) = progress.last_element_child() else {
-            return;
-        };
-        let range = root.scroll_height() - root.client_height();
-        let percent = if range > 0 {
-            (self.window.scroll_y().unwrap_or_default() * 100. / f64::from(range))
-                .round()
-                .clamp(0., 100.) as u8
-        } else {
-            100
-        };
-        let label = format!("{percent}%");
-        if value.text_content().as_ref() != Some(&label) {
-            value.set_text_content(Some(&label));
-        }
-        if progress.has_attribute("hidden") {
-            let _ = progress.remove_attribute("hidden");
-        }
+        self.progress
+            .replace(progress::Progress::attach(&self.window, &self.document));
     }
 
     fn copy_article(&self) -> Result<()> {
@@ -423,7 +404,11 @@ impl Shell {
             self.cancel();
             event.prevent_default();
             let current = self.current.borrow().clone();
-            if let Some(detail) = super::legacy_note_href(&current, &raw) {
+            outline::close(&self.document);
+            if raw == "#" && link.closest(".reading-actions").ok().flatten().is_some() {
+                outline::to_top(&self.window, &self.document);
+                let _ = self.replace_address(&current, "");
+            } else if let Some(detail) = super::legacy_note_href(&current, &raw) {
                 self.navigate(detail, String::new());
             } else if focus_fragment(&self.document, &raw) && raw != "#main" {
                 let _ = self.replace_address(&current, &raw);

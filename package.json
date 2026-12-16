@@ -6,6 +6,8 @@
     "deploy": "./target/debug/imaginarium deploy-config && wrangler deploy --config wrangler.deploy.json"
   },
   "devDependencies": {
+    "@fontsource/noto-sans-sc": "5.3.2",
+    "@fontsource/noto-serif-sc": "5.3.1",
     "wrangler": "4.173.1"
   },
   "cloudflare": {
