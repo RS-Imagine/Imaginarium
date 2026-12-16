@@ -159,10 +159,12 @@ async fn show(
     entered: Option<Version>,
     open: &str,
 ) -> Result<Response> {
-    // Bylines come from two independent indexes, not the site records.
-    let (versions, known) = futures_util::join!(
+    // Fetch profile metadata with the site and byline indexes. Only the
+    // legacy profile lookup needs their resolved names.
+    let (versions, known, profiles) = futures_util::join!(
         async { futures_util::try_join!(version(studio, PUBLIC), version(studio, PRIVATE)) },
-        authors::known_bylines(studio)
+        authors::known_bylines(studio),
+        authors::profiles(studio, None)
     );
     let (published, draft) = versions?;
     let published = published.map(|(_, v)| v);
@@ -188,7 +190,14 @@ async fn show(
         None => (status, notice, current.settings),
     };
     let (manager, backup) = futures_util::join!(
-        authors::manager(studio, grant, known, &site.default_author, &public_author),
+        authors::manager(
+            studio,
+            grant,
+            known,
+            profiles,
+            &site.default_author,
+            &public_author
+        ),
         backup::controls(studio, grant, open == "backup")
     );
     let can_publish = revision > public_revision && status == 200;

@@ -7,40 +7,32 @@ pub const FILTER_PATH: &str = "/reader-glass.svg";
 pub fn optics() -> String {
     // The RG channels encode the normal of a rounded rectangle. A shallow
     // center preserves legibility; the bevel gathers the surrounding scene.
-    let mut document = String::from(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"128\"><defs>",
+    let (width, height, radius) = (96, 52, 8.);
+    let mut map = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" preserveAspectRatio=\"none\"><path fill=\"#808080\" d=\"M0 0H{width}V{height}H0z\"/>"
     );
-    for (name, width, height, radius, scale) in [
-        ("dock", 112, 22, 10.5, 0.10),
-        ("lens", 44, 30, 13.5, 0.23),
-        ("panel", 96, 52, 8., 0.054),
-    ] {
-        let mut map = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" preserveAspectRatio=\"none\"><path fill=\"#808080\" d=\"M0 0H{width}V{height}H0z\"/>"
-        );
-        let mut shapes = BTreeMap::<(u8, u8), String>::new();
-        for y in 0..height {
-            for x in 0..width {
-                let px = f64::from(x) + 0.5 - f64::from(width) / 2.;
-                let py = f64::from(y) + 0.5 - f64::from(height) / 2.;
-                if let Some(channels) = bend(px, py, f64::from(width), f64::from(height), radius) {
-                    write!(shapes.entry(channels).or_default(), "M{x} {y}h1v1h-1z").unwrap();
-                }
+    let mut shapes = BTreeMap::<(u8, u8), String>::new();
+    for y in 0..height {
+        for x in 0..width {
+            let px = f64::from(x) + 0.5 - f64::from(width) / 2.;
+            let py = f64::from(y) + 0.5 - f64::from(height) / 2.;
+            if let Some(channels) = bend(px, py, f64::from(width), f64::from(height), radius) {
+                write!(shapes.entry(channels).or_default(), "M{x} {y}h1v1h-1z").unwrap();
             }
         }
-        for ((red, green), path) in shapes {
-            write!(
-                map,
-                r##"<path fill="#{red:02x}{green:02x}80" d="{path}"/>"##
-            )
-            .unwrap();
-        }
-        map.push_str("</svg>");
-        let encoded = uri(&map);
-        write!(document, r#"<filter id="{name}" x="0%" y="0%" width="100%" height="100%" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB"><feImage href="data:image/svg+xml,{encoded}" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="normals"/><feDisplacementMap in="SourceGraphic" in2="normals" scale="{scale}" xChannelSelector="R" yChannelSelector="G"/></filter>"#).unwrap();
     }
-    document.push_str("</defs></svg>");
-    document
+    for ((red, green), path) in shapes {
+        write!(
+            map,
+            r##"<path fill="#{red:02x}{green:02x}80" d="{path}"/>"##
+        )
+        .unwrap();
+    }
+    map.push_str("</svg>");
+    let encoded = uri(&map);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><defs><filter id="panel" x="0%" y="0%" width="100%" height="100%" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB"><feImage href="data:image/svg+xml,{encoded}" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="normals"/><feDisplacementMap in="SourceGraphic" in2="normals" scale="0.054" xChannelSelector="R" yChannelSelector="G"/></filter></defs></svg>"##
+    )
 }
 
 fn bend(px: f64, py: f64, width: f64, height: f64, radius: f64) -> Option<(u8, u8)> {
@@ -75,7 +67,6 @@ pub fn append(css: &mut String, breakpoint: u8) {
 @media (forced-colors: none) {
   .reader-glass-nav {
     --glass-x: calc(100% * (var(--glass-hot,var(--glass-selection)) + .5) / var(--nav-count));
-    --glass-tint: var(--im-fixed,var(--im-lifted));
     --glass-rim: var(--im-rim);
     --glass-edge: var(--im-edge);
     --glass-gleam: var(--im-gleam);
@@ -129,37 +120,21 @@ pub fn append(css: &mut String, breakpoint: u8) {
     )
     .unwrap();
     css.push_str(r#"
-  /* Scrolling panels only cover a soft gradient. Keep their translucent
-     tint, bevel and glint; reserve live sampling for the Dock and overlays. */
-  #main :is(.glass-frosted,.glass-sheen,.feature-panel) {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
   .masthead:has(.reader-glass-nav)::after {
     background: linear-gradient(to top, color-mix(in srgb,var(--paper) 62%,transparent),transparent);
   }
-  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    .primary-nav.reader-glass-nav {
-      background: var(--glass-tint);
-      border-color: var(--glass-edge);
-      box-shadow: 0 12px 32px light-dark(rgb(43 24 36 / .17),rgb(0 0 0 / .45)), 0 3px 8px var(--glass-edge);
-    }
-    .reader-glass-nav::before, .reader-glass-nav::after {
-      content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-    }
-    .reader-glass-nav::before {
-      inset: -1px; z-index: -1;
-      -webkit-backdrop-filter: saturate(1.48) blur(15px);
-      backdrop-filter: saturate(1.48) blur(15px);
-    }
-    .reader-glass-nav::after {
-      z-index: 1;
-      background: radial-gradient(ellipse at center top,var(--glass-gleam),transparent 69%);
-      background-size: 63% 128%; background-repeat: no-repeat;
-      background-position: var(--glass-pointer-x,var(--glass-x)) -22px;
-      opacity: .72; box-shadow: inset 0 1px 1px var(--glass-rim), inset 0 -1px 1px var(--glass-edge);
-    }
-    }
+  .primary-nav.reader-glass-nav {
+    background: var(--im-fixed);
+    border-color: var(--glass-edge);
+    box-shadow: 0 12px 32px light-dark(rgb(43 24 36 / .17),rgb(0 0 0 / .45)), 0 3px 8px var(--glass-edge);
+  }
+  .reader-glass-nav::after {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 1;
+    background: radial-gradient(ellipse at center top,var(--glass-gleam),transparent 69%);
+    background-size: 63% 128%; background-repeat: no-repeat;
+    background-position: var(--glass-pointer-x,var(--glass-x)) -22px;
+    opacity: .72; box-shadow: inset 0 1px 1px var(--glass-rim), inset 0 -1px 1px var(--glass-edge);
+  }
   @supports selector(.reader-glass-nav:has(a)) {
     .primary-nav.reader-glass-nav:has(> a:is([aria-current],[aria-busy])) > .glass-track[hidden] {
       display: block; position: absolute; z-index: 1; inset: 4px auto 4px 4px;
@@ -181,16 +156,6 @@ pub fn append(css: &mut String, breakpoint: u8) {
     }
     .reader-glass-nav .list-marker { opacity: 0; }
   }
-  /* Only promote the tested Chromium rendering path. Some engines parse
-     URL filters yet drop the whole backdrop chain, including the blur. */
-  @supports (backdrop-filter: url("/reader-glass.svg#dock")) and (app-region: drag) {
-    .reader-glass-nav::before {
-      backdrop-filter: blur(8px) saturate(1.46) url("/reader-glass.svg#dock");
-    }
-    .primary-nav.reader-glass-nav > .glass-track[hidden] {
-      backdrop-filter: url("/reader-glass.svg#lens");
-    }
-  }
   @media (prefers-reduced-motion: no-preference) {
     .reader-glass-nav::after { transition: background-position 330ms cubic-bezier(.2,.8,.2,1); }
   }
@@ -199,8 +164,7 @@ pub fn append(css: &mut String, breakpoint: u8) {
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     .primary-nav.reader-glass-nav { background: var(--surface); border-color: var(--ink); }
-    .reader-glass-nav::before, .reader-glass-nav::after { display: none; }
-    .reader-glass-nav > .glass-track[hidden] { backdrop-filter: none !important; }
+    .reader-glass-nav::after { display: none; }
   }
 }
 "#);
@@ -212,12 +176,10 @@ pub fn append(css: &mut String, breakpoint: u8) {
     css.push_str(r#"
   .masthead:has(.reader-glass-nav) {
     background: linear-gradient(154deg,var(--im-rail-glint),transparent 48%),var(--im-rail);
-    -webkit-backdrop-filter: blur(20px) saturate(1.3);
-    backdrop-filter: blur(20px) saturate(1.3);
     box-shadow: inset -1px 0 0 light-dark(rgb(255 255 255 / .66),rgb(255 255 255 / .08)), 6px 0 28px light-dark(rgb(60 40 55 / .05),rgb(0 0 0 / .22));
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-    .masthead:has(.reader-glass-nav) { background: var(--rail); backdrop-filter: none; -webkit-backdrop-filter: none; }
+    .masthead:has(.reader-glass-nav) { background: var(--rail); }
   }
   @supports selector(.reader-glass-nav:has(a)) {
     .primary-nav.reader-glass-nav { position: relative; inset: auto; width: 100%; }
@@ -230,12 +192,6 @@ pub fn append(css: &mut String, breakpoint: u8) {
       box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 1px var(--glass-edge), 0 2px 10px var(--glass-edge);
     }
     .reader-glass-nav > a[aria-current]:not(:active):not([data-press]) { background: transparent; }
-    @supports (backdrop-filter: saturate(1.2)) {
-      .reader-glass-nav > .glass-track[hidden] { backdrop-filter: saturate(1.22) blur(6px); }
-    }
-    @supports (backdrop-filter: url("/reader-glass.svg#lens")) and (app-region: drag) {
-      .reader-glass-nav > .glass-track[hidden] { backdrop-filter: blur(4px) url("/reader-glass.svg#lens"); }
-    }
     .reader-glass-nav a[aria-current]::before, .reader-glass-nav .list-marker { display: none; }
     .reader-glass-nav::after {
       content: ''; pointer-events: none; position: absolute; z-index: 1; inset: 0;
@@ -251,32 +207,10 @@ pub fn append(css: &mut String, breakpoint: u8) {
     }
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
       .reader-glass-nav::after { display: none; }
-      .reader-glass-nav > .glass-track[hidden] { backdrop-filter: none; }
     }
   }
 }
 "#);
-    css.push_str(
-        r#"
-@media (forced-colors: none) {
-  /* Keep the moving lens, rim and glint, but avoid sampling scrolling text
-     through a blur or displacement map on every frame of a long read.
-     Open sheets still use live glass. */
-  .reader-site:has(.article-layout,.shorts-layout) {
-    --im-fixed: color-mix(in srgb,var(--surface) 85%,var(--im-rail));
-  }
-  .reader-site:has(.article-layout,.shorts-layout) .reader-glass-nav::before {
-    content: none;
-  }
-  .reader-site:has(.article-layout,.shorts-layout) :is(
-      .masthead,.reader-glass-nav > .glass-track[hidden],.dock-more,.narrow-calendar,
-      .shorts-stream,.calendar-panel:not(:popover-open)) {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-"#,
-    );
 }
 
 /// Both orientations use the same native popover, even without Wasm.
@@ -292,7 +226,7 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
       --nav-count: 3;
       --split-gap: 12px;
     }
-    .reader-site .dock-more { --im-layer: var(--im-fixed,var(--im-lifted)); }
+    .glass-app .dock-more { --im-layer: var(--im-fixed); }
     .dock-more {
       position: absolute; width: var(--more-size,var(--dock-height)); aspect-ratio: 1; border-radius: 50%;
       display: grid; place-items: center; padding: 0; color: var(--accent);
@@ -408,6 +342,9 @@ fn system(css: &mut String) {
   --im-light: light-dark(rgb(255 255 255 / .80),color-mix(in srgb,var(--accent) 12%,transparent));
   --im-rail-glint: light-dark(rgb(255 255 255 / .65),color-mix(in srgb,var(--accent) 16%,transparent));
   --im-rail: light-dark(color-mix(in srgb,var(--rail) 64%,transparent),color-mix(in srgb,var(--rail) 74%,transparent));
+  /* The Dock and moving lens cross scrolling text on both Reader and Studio.
+     Tint them more densely instead of resampling text on every frame. */
+  --im-fixed: color-mix(in srgb,var(--surface) 85%,var(--im-rail));
   --im-lifted: light-dark(color-mix(in srgb,var(--surface) 60%,transparent),color-mix(in srgb,var(--surface) 65%,transparent));
   --im-pane: light-dark(color-mix(in srgb,var(--surface) 64%,transparent),color-mix(in srgb,var(--surface) 73%,transparent));
   --im-reading: light-dark(color-mix(in srgb,var(--surface) 84%,transparent),color-mix(in srgb,var(--surface) 90%,transparent));
@@ -459,11 +396,9 @@ fn system(css: &mut String) {
     --im-glint: radial-gradient(ellipse at var(--im-local-glint-x,var(--im-glint-x)) -16%,
       color-mix(in srgb,var(--im-gleam) calc(var(--im-glint-strength) * 100%),transparent),transparent 63%);
   }
-  /* Add glass-surface to a new Dioxus surface, then opt into one material:
-     reading (denser text bed), frosted (soft blur), sheen (stronger blur),
-     lifted (optical highlight), or floating (overlays). Reading can pair
-     with frosted. Use glass-glint-track to opt into reader pointer lighting.
-     Border radii, spacing and layout belong to each component. */
+  /* Regular panes only cover the soft gradient. Use glass-reading for text,
+     glass-lifted for elevation and glass-floating for actual overlays.
+     Keep live backdrop sampling on the open overlay, never its full-screen scrim. */
   .glass-app .glass-surface {
     --im-layer: var(--im-pane);
     --im-depth: 0 11px 32px var(--im-shadow), 0 2px 6px var(--im-edge);
@@ -497,8 +432,6 @@ fn system(css: &mut String) {
   .glass-app .calendar-drawer::backdrop {
     background: light-dark(color-mix(in srgb,var(--ink) 17%,transparent),rgb(0 0 0 / .38));
     pointer-events: none;
-    -webkit-backdrop-filter: blur(5px);
-    backdrop-filter: blur(5px);
   }
   @media (width < 48rem) {
     .glass-app .calendar-drawer::backdrop {
@@ -584,34 +517,24 @@ fn system(css: &mut String) {
     .glass-app .glass-surface {
       background-color: var(--im-layer);
     }
-    .glass-app .glass-frosted {
-      -webkit-backdrop-filter: blur(13px) saturate(1.22);
-      backdrop-filter: blur(13px) saturate(1.22);
-    }
-    .glass-app :is(.glass-sheen,.glass-lifted) {
-      -webkit-backdrop-filter: blur(16px) saturate(1.32);
-      backdrop-filter: blur(16px) saturate(1.32);
-    }
     .glass-app .glass-floating {
       -webkit-backdrop-filter: blur(26px) saturate(1.44);
       backdrop-filter: blur(26px) saturate(1.44);
     }
     .glass-app :is(.narrow-calendar,.calendar-trigger) {
-      background-color: var(--im-fixed,var(--im-floating));
-      -webkit-backdrop-filter: blur(15px) saturate(1.3);
-      backdrop-filter: blur(15px) saturate(1.3);
+      background-color: var(--im-fixed);
     }
   }
+  /* Only use SVG refraction on engines with a working backdrop URL filter. */
   @supports (backdrop-filter: url("/reader-glass.svg#panel")) and (app-region: drag) {
-    .glass-app .glass-lifted {
-      backdrop-filter: blur(13px) saturate(1.38) url("/reader-glass.svg#panel");
-    }
     .glass-app .glass-floating {
       backdrop-filter: blur(21px) saturate(1.46) url("/reader-glass.svg#panel");
     }
-    .glass-app :is(.narrow-calendar,.calendar-trigger) {
-      backdrop-filter: blur(11px) saturate(1.34) url("/reader-glass.svg#lens");
-    }
+  }
+  /* On wide screens the calendar is an inline panel rather than a sheet. */
+  .glass-app .calendar-panel:not(:popover-open) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     body.glass-app { background: var(--paper); }
@@ -622,7 +545,6 @@ fn system(css: &mut String) {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
-    .glass-app .calendar-drawer::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
     .glass-app :is(.studio-field input:not([type=file]),.studio-field textarea,.studio-field select,
         .studio-list-query input,.studio-list-query select,.reader-search input) {
       background-color: var(--surface);

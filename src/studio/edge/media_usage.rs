@@ -285,6 +285,7 @@ pub(super) async fn icon_source(repo: &Repository, id: &str) -> Result<Option<St
 #[derive(Default)]
 pub(super) struct Scan {
     files: HashMap<String, Usage>,
+    pub(super) published_icon: Option<String>,
 }
 
 impl Scan {
@@ -321,6 +322,9 @@ pub(super) async fn read(studio: &Studio) -> Result<Scan> {
         site::gallery_settings(studio, true)
     )?;
     let mut scan = roots.pop().ok_or_else(invalid_object)?;
+    scan.published_icon = live
+        .as_ref()
+        .and_then(|(_, settings)| settings.icon_id.clone());
     for other in roots {
         for (file, usage) in other.files {
             scan.files.entry(file).or_default().extend(usage);

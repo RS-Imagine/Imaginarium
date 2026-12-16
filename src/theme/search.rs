@@ -42,9 +42,6 @@ html:has(#reader-search-dialog[open]) { overflow: hidden; }
 #reader-search-dialog::backdrop {
   background: light-dark(rgb(43 32 25 / .2),rgb(0 0 0 / .43));
 }
-@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
-  #reader-search-dialog::backdrop { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
-}
 @media (width < 48rem), (height < 32rem), (pointer: coarse) {
   #reader-search-dialog {
     --search-top: max(calc(env(safe-area-inset-top) + 8px),3dvh);

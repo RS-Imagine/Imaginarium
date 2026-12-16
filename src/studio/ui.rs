@@ -400,7 +400,7 @@ pub(super) fn draft_list(
                         }
                     }
                 }
-                div { class: "panel glass-surface studio-list-surface glass-frosted",
+                div { class: "panel glass-surface studio-list-surface",
                     if !empty {
                         form { class: "studio-title-filter", role: "search", aria_label: "{kind.label()}筛选",
                             method: "get", action: "{list_url}", "data-current-filter": filter.publication.value(),
@@ -878,7 +878,7 @@ pub(super) fn editor(
                         }
                         if live_assets::AVAILABLE {
                             section { id: "studio-live-page", class: "studio-live-page", "data-reading-font": reading_font.key(), aria_labelledby: "studio-live-title", tabindex: "0", hidden: true,
-                                {crate::ui::reading_font_link(reading_font)}
+                                template { {crate::ui::reading_font_link(reading_font)} }
                                 header { class: "studio-live-heading",
                                     h2 { id: "studio-live-title", "实时预览" }
                                     p { id: "studio-live-description", class: "studio-muted", "仅预览当前正文" }
@@ -908,7 +908,7 @@ pub(super) fn editor(
                     }
                 }
                 if !short {
-                    aside { id: "studio-article-context", class: "studio-editor-context panel glass-surface glass-frosted", aria_label: "文章信息与发布状态",
+                    aside { id: "studio-article-context", class: "studio-editor-context panel glass-surface", aria_label: "文章信息与发布状态",
                         details { id: "studio-document-info", open: true,
                             summary { h2 { "文章信息" } }
                             div { class: "studio-editor-actions", {details} }
@@ -1031,7 +1031,7 @@ fn article_tools() -> Element {
 
 pub(super) fn media_picker() -> Element {
     rsx! {
-        dialog { id: "studio-media-picker", class: "panel glass-surface studio-media-picker glass-floating",
+        dialog { id: "studio-media-picker", class: "panel glass-surface studio-media-picker glass-lifted",
             aria_labelledby: "studio-picker-title",
             header { class: "studio-picker-head",
                 h2 { id: "studio-picker-title", "选择图片" }

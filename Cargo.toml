@@ -21,6 +21,8 @@ studio-worker = [
 studio-live-client = [
     "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys",
     "web-sys/HtmlDocument", "web-sys/ResizeObserver", "web-sys/BroadcastChannel",
+    "web-sys/MediaQueryList", "web-sys/HtmlTemplateElement", "web-sys/DocumentFragment",
+    "web-sys/IntersectionObserver", "web-sys/IntersectionObserverInit", "web-sys/IntersectionObserverEntry",
 ]
 
 [workspace.dependencies]

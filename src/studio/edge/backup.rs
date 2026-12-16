@@ -130,24 +130,28 @@ async fn plan(bucket: &Bucket, selected: usize) -> ExportResult<Plan> {
             roots.insert(key, version);
         }
     };
-    for &key in SITE_RECORDS {
-        if let Some(object) = bucket.head(key).await? {
+    // Fetch independent roots together, but consume them in the original
+    // order so fingerprints and volume boundaries stay deterministic.
+    // Two HEADs + three LISTs leave one slot for a legacy author lookup.
+    let (sites, pages) = futures_util::try_join!(
+        futures_util::future::try_join_all(SITE_RECORDS.iter().map(|&key| bucket.head(key))),
+        stream::iter(PREFIXES)
+            .map(|&prefix| bucket.list().prefix(prefix).execute())
+            .buffered(3)
+            .try_collect::<Vec<_>>()
+    )?;
+    for (&key, object) in SITE_RECORDS.iter().zip(sites) {
+        if let Some(object) = object {
             add(key.to_owned(), object.version(), check_size(&object, key)?);
         }
     }
-    let mut budget = MAX_LISTS;
-    for &prefix in PREFIXES {
+    let mut budget = MAX_LISTS - PREFIXES.len();
+    for (&prefix, mut listing) in PREFIXES.iter().zip(pages) {
         let mut cursor: Option<String> = None;
         // R2 may return the gallery marker before its original, even across
         // pages. Canonicalize the entire prefix before assigning volumes.
         let mut ordered = BTreeMap::new();
         loop {
-            budget = budget.checked_sub(1).ok_or(ExportError::Budget)?;
-            let mut query = bucket.list().prefix(prefix.to_owned());
-            if let Some(value) = cursor.as_ref() {
-                query = query.cursor(value.clone());
-            }
-            let listing = query.execute().await?;
             for object in listing.objects() {
                 let key = object.key();
                 if !key.starts_with(prefix) || !is_record_path(&key) {
@@ -168,6 +172,13 @@ async fn plan(bucket: &Bucket, selected: usize) -> ExportResult<Plan> {
             if cursor.as_ref() == Some(&next) {
                 return Err(ExportError::Storage);
             }
+            budget = budget.checked_sub(1).ok_or(ExportError::Budget)?;
+            listing = bucket
+                .list()
+                .prefix(prefix)
+                .cursor(next.clone())
+                .execute()
+                .await?;
             cursor = Some(next);
         }
         for (key, (version, size)) in ordered {

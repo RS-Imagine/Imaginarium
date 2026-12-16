@@ -397,14 +397,17 @@ async fn read_page(
         Reader::Archive => archive(studio, view).await,
         Reader::Home => {
             // Find the featured entries by original date, not draft insertion order.
-            let ((articles, _), (site, notes, short_count)) =
-                try_join!(catalog(studio, Kind::Article), async {
-                    let (site, (shorts, _)) =
-                        try_join!(site::published(studio), catalog(studio, Kind::Short))?;
-                    let notes =
-                        load_shorts(studio, &shorts, &AuthorFilter::default(), &site).await?;
-                    Ok::<_, worker::Error>((site, notes, shorts.len()))
-                })?;
+            // No author filter here: start loading the visible notes as soon
+            // as their index arrives, independently of site settings.
+            let ((articles, _), site, (notes, short_count)) = try_join!(
+                catalog(studio, Kind::Article),
+                site::published(studio),
+                async {
+                    let (shorts, _) = catalog(studio, Kind::Short).await?;
+                    let notes = load_shorts(studio, &shorts, None).await?;
+                    Ok::<_, worker::Error>((notes, shorts.len()))
+                }
+            )?;
             let page = home(
                 &articles,
                 &notes,
@@ -423,7 +426,7 @@ async fn read_page(
                 crate::content::ABOUT_URL,
                 rsx! {
                     div { class: "reader-columns",
-                        article { class: "panel glass-surface article-reading about-reading glass-reading glass-frosted",
+                        article { class: "panel glass-surface article-reading about-reading glass-reading",
                             div { class: "article-inner",
                                 h1 { "关于本站" }
                                 div { class: "prose markdown-body article-prose", dangerous_inner_html: about.html }
@@ -545,7 +548,7 @@ async fn archive(studio: &Studio, view: ReaderView) -> Result<Response> {
         "/archive/",
         rsx! {
             div { class: "reader-columns",
-                section { class: "panel glass-surface article-index glass-frosted", aria_labelledby: "archive-title",
+                section { class: "panel glass-surface article-index", aria_labelledby: "archive-title",
                     div { class: "panel-heading",
                         h1 { id: "archive-title", "文章归档" }
                         span { class: "item-count",
@@ -627,9 +630,10 @@ async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Res
         }
         // Keep catalog order and the per-record visibility/ETag recheck.
         let window = articles.iter().skip(start).take(SEARCH_WINDOW);
+        // Two batches for a ten-article window, under the six-connection cap.
         let mut snapshots = stream::iter(window)
             .map(|entry| studio.data.published(Kind::Article, &entry.id))
-            .buffered(4);
+            .buffered(5);
         while let Some(found) = snapshots.try_next().await? {
             let Some((key, snapshot)) = found else {
                 continue;
@@ -708,7 +712,7 @@ async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Res
     let mut response = if let Some(site) = site {
         let page = rsx! {
             div { class: "reader-columns",
-                section { class: "panel glass-surface shorts-stream glass-frosted",
+                section { class: "panel glass-surface shorts-stream",
                     header { class: "timeline-heading",
                         h1 { "搜索文章" }
                         form { role: "search", class: "reader-search", method: "get", action: "/search/",
@@ -754,6 +758,7 @@ fn home(
         notes::SHORTS_URL,
         ui::{AboutEntry, Glyph, OutlineIcon},
     };
+    let mut avatars = authors::Avatars::default();
     rsx! {
         div { class: "home",
             header { class: "page-heading home-heading",
@@ -773,33 +778,33 @@ fn home(
                             }
                             if !article.summary.is_empty() { p { class: "feature-summary", "{article.summary}" } }
                             {article_byline(article.dates, article.characters)}
-                            {authors::links(Kind::Article, &article.key, listed_authors(article, site))}
+                            {avatars.links(Kind::Article, &article.key, listed_authors(article, site))}
                             a { class: "tap-link feature-read", href: detail_path(Kind::Article,&article.key),
                                 "阅读全文" span { aria_hidden: "true", "→" }
                             }
                         } else { {ui::home_empty(Kind::Article,article_next.as_deref())} }
                     }
                     if articles.len() > 1 {
-                        section { class: "panel glass-surface more-articles glass-frosted",
+                        section { class: "panel glass-surface more-articles",
                             h2 { "更多文章" }
-                            {article_cards(&articles[1..articles.len().min(5)],false,site)}
+                            {article_cards(&articles[1..articles.len().min(5)],false,site,&mut avatars)}
                         }
                     }
                 }
-                aside { class: "home-intro glass-surface glass-sheen glass-glint-track", aria_label: "站点简介",
+                aside { class: "home-intro glass-surface glass-glint-track", aria_label: "站点简介",
                     h2 { "{ABOUT_TITLE}" }
                     p { class: "page-summary", "{site.description}" }
                     AboutEntry { shortcuts: true }
                 }
                 aside { class: "reader-context reader-stack home-context",
-                    section { class: "panel glass-surface home-short glass-sheen",
+                    section { class: "panel glass-surface home-short",
                         div { class: "panel-heading",
                             h2 { "短记" }
                             a { class: "tap-link", href: SHORTS_URL, "全部短记 →" }
                         }
                         if shorts.is_empty() { {ui::home_empty(Kind::Short,short_next.as_deref())} }
                         for note in shorts {
-                            div { class: "short-preview", {short_card(note, site)} }
+                            div { class: "short-preview", {short_card(note, site, &mut avatars)} }
                         }
                     }
                 }
@@ -815,7 +820,12 @@ fn listed_authors<'a>(entry: &'a PublishedEntry, site: &'a SiteSettings) -> Vec<
     }
 }
 
-fn article_cards(entries: &[PublishedEntry], index: bool, site: &SiteSettings) -> Element {
+fn article_cards(
+    entries: &[PublishedEntry],
+    index: bool,
+    site: &SiteSettings,
+    avatars: &mut authors::Avatars,
+) -> Element {
     rsx! {
         ul { class: "article-list", role: "list",
             for entry in entries {
@@ -825,7 +835,7 @@ fn article_cards(entries: &[PublishedEntry], index: bool, site: &SiteSettings) -
                         &entry.title, if index { "" } else { &entry.summary },
                         article_byline(entry.dates, entry.characters), index,
                     )}
-                    {authors::links(Kind::Article, &entry.key, listed_authors(entry, site))}
+                    {avatars.links(Kind::Article, &entry.key, listed_authors(entry, site))}
                 }
             }
         }
@@ -1111,7 +1121,7 @@ async fn article_index(
         &location(page),
         rsx! {
             div { class: "reader-columns",
-                section { class: "panel glass-surface shorts-stream article-catalog glass-frosted",
+                section { class: "panel glass-surface shorts-stream article-catalog",
                     header { class: "timeline-heading",
                         div { class: "panel-heading",
                             h1 { "文章" }
@@ -1126,7 +1136,7 @@ async fn article_index(
                     }
                     if rows.is_empty() { p { class: "empty-notes", "还没有已发布文章。" } }
                     else {
-                        {article_cards(rows, true, site)}
+                        {article_cards(rows, true, site, &mut authors::Avatars::default())}
                         p { class: "timeline-intro", role: "status",
                             if partial { "已显示第 {offset + 1}–{end} 篇。" }
                             else { "已显示第 {offset + 1}–{end} 篇，共 {total} 篇。" }
@@ -1199,7 +1209,7 @@ async fn read_list(
         location,
         rsx! {
             div { class: "reader-columns",
-                section { class: "panel glass-surface shorts-stream glass-frosted",
+                section { class: "panel glass-surface shorts-stream",
                     header { class: "timeline-heading",
                         h1 { "{kind.label()}" }
                         {filter.controls(kind, location)}
@@ -1210,7 +1220,7 @@ async fn read_list(
                             if next.is_some() { "此页没有公开内容，可继续浏览下一页。" }
                             else { "本页没有已发布文章。" }
                         }
-                    } else { {article_cards(&entries,true,&site)} }
+                    } else { {article_cards(&entries,true,&site,&mut authors::Avatars::default())} }
                     {pager(location,first,next.as_deref())}
                 }
                 crate::ui::SiteContext { about_link: true }
@@ -1310,7 +1320,7 @@ async fn shorts_page(
         return reading_problem(404, "找不到这一页公开短记。");
     }
     let offset = (page - 1) * SHORT_PAGE_SIZE;
-    let notes = load_shorts(studio, &rows[offset..], &filter, site).await?;
+    let notes = load_shorts(studio, &rows[offset..], Some((&filter, site))).await?;
     let route = location(page);
     let controls = if cursor.is_some() {
         pager(calendar_path.as_deref().unwrap_or(SHORTS_URL), false, next)
@@ -1323,7 +1333,7 @@ async fn shorts_page(
         &route,
         rsx! {
             div { class: "reader-columns shorts-layout",
-                section { class: "panel glass-surface shorts-stream glass-frosted",
+                section { class: "panel glass-surface shorts-stream",
                     header { class: "timeline-heading",
                         div { class: "panel-heading",
                             h1 { "{heading}" }
@@ -1387,8 +1397,7 @@ fn published_note(
 async fn load_shorts(
     studio: &Studio,
     rows: &[PublishedEntry],
-    filter: &AuthorFilter,
-    site: &SiteSettings,
+    filter: Option<(&AuthorFilter, &SiteSettings)>,
 ) -> Result<Vec<Note>> {
     // Never use the excerpt as Markdown. Verify each visible gate, revision and
     // image grant, and fetch no more than a single page even on a calendar URL.
@@ -1398,7 +1407,9 @@ async fn load_shorts(
     let mut notes = Vec::new();
     while let Some(found) = snapshots.try_next().await? {
         if let Some((key, snapshot)) = found {
-            if !filter.matches(site.byline(snapshot.fields.byline())) {
+            if let Some((filter, site)) = filter
+                && !filter.matches(site.byline(snapshot.fields.byline()))
+            {
                 continue;
             }
             notes.push(published_note(studio, key, snapshot)?);
@@ -1408,11 +1419,12 @@ async fn load_shorts(
 }
 
 fn short_timeline(notes: &[Note], site: &SiteSettings) -> Element {
+    let mut avatars = authors::Avatars::default();
     rsx! {
         div { class: "note-feed",
             for group in notes.chunk_by(|a,b| note_date(a) == note_date(b)) {
                 div { class: "note-group", id: "shorts-day-{note_date(&group[0])}",
-                    for note in group { {short_card(note, site)} }
+                    for note in group { {short_card(note, site, &mut avatars)} }
                 }
             }
         }
@@ -1425,13 +1437,13 @@ fn note_date(note: &Note) -> NaiveDate {
         .date_naive()
 }
 
-fn short_card(note: &Note, site: &SiteSettings) -> Element {
+fn short_card(note: &Note, site: &SiteSettings, avatars: &mut authors::Avatars) -> Element {
     let names = site.byline(note.authors.iter().map(String::as_str).collect());
     rsx! {
         article { class: "note-card", id: "note-{note.key}",
             span { id: "note:{note.key}", aria_hidden: "true" }
             header { class: "note-header byline",
-                {authors::links(Kind::Short, &note.key, names)}
+                {avatars.links(Kind::Short, &note.key, names)}
                 if let Some(at) = ui::beijing_time(note.dates.at) {
                     time { datetime: at.to_rfc3339(), title: "北京时间", {at.format("%Y-%m-%d %H:%M").to_string()} }
                 }
@@ -1493,7 +1505,7 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
             crate::notes::SHORTS_URL,
             rsx! {
                 div { class: "reader-columns",
-                    section { class: "panel glass-surface shorts-stream glass-frosted",
+                    section { class: "panel glass-surface shorts-stream",
                         header { class: "panel-heading",
                             h1 { "短记" }
                             a { class: "tap-link", href: crate::notes::SHORTS_URL, "查看全部短记" }
@@ -1535,7 +1547,7 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
         title,
         &snapshot.fields.summary,
         rsx! {
-            {authors::links(kind, &canonical, authors.iter().copied())}
+            {authors::Avatars::default().links(kind, &canonical, authors.iter().copied())}
             {article_byline(dates, Some(count))}
             div { class: "article-tools byline",
                 button { r#type: "button", class: "tap-link reader-button", id: "article-copy", hidden: true, "复制链接" }

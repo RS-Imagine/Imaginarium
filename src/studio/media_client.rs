@@ -2,7 +2,9 @@
 //! Late uploads may finish in the private library, never in a different draft.
 use super::*;
 use crate::studio_identifiers::{filename, media_markdown, private_media};
-use web_sys::EventInit;
+use web_sys::{
+    EventInit, IntersectionObserver, IntersectionObserverEntry, IntersectionObserverInit, js_sys,
+};
 
 const PAGE: &str = "/studio/media";
 const PICKER_BUTTONS: &str = "#studio-choose-image, #site-icon-gallery, [data-avatar-target]";
@@ -19,7 +21,62 @@ fn picker_kind(button: &Element) -> &'static str {
 
 const MAX_BATCH: u32 = 12;
 
+fn reveal_image(image: &Element) {
+    if image.is_connected()
+        && let Some(path) = image.parent_element().and_then(|a| a.get_attribute("href"))
+        && private_media(&path).is_some()
+    {
+        let _ = image.set_attribute("src", &path);
+    }
+}
+
 impl Shell {
+    // Native lazy loading may fetch the entire sheet, including multi-MiB
+    // originals. Observe the sheet's own scrollport, not the document behind it.
+    pub(super) fn mount_gallery(&self) {
+        if let Some(old) = self.gallery.take() {
+            old.disconnect();
+        }
+        let Some(library) = self.doc.get_element_by_id("studio-media-library") else {
+            return;
+        };
+        let Ok(images) = library.query_selector_all(".studio-media-card > a > img:not([src])")
+        else {
+            return;
+        };
+        if images.length() == 0 {
+            return;
+        }
+        let options = IntersectionObserverInit::new();
+        options.set_root(self.doc.get_element_by_id("studio-picker-panel").as_ref());
+        options.set_root_margin("220px 0px");
+        let update = Closure::<dyn FnMut(js_sys::Array, IntersectionObserver)>::new(
+            |entries: js_sys::Array, observer: IntersectionObserver| {
+                for entry in entries.iter() {
+                    let entry: IntersectionObserverEntry = entry.unchecked_into();
+                    if entry.is_intersecting() {
+                        let image = entry.target();
+                        observer.unobserve(&image);
+                        reveal_image(&image);
+                    }
+                }
+            },
+        )
+        .into_js_value();
+        let observer =
+            IntersectionObserver::new_with_options(update.unchecked_ref(), &options).ok();
+        for i in 0..images.length() {
+            if let Some(image) = images.item(i) {
+                if let Some(observer) = &observer {
+                    observer.observe(image.unchecked_ref());
+                } else {
+                    reveal_image(image.unchecked_ref());
+                }
+            }
+        }
+        self.gallery.replace(observer);
+    }
+
     pub(super) fn picker_status(&self, status: &str) {
         if let Some(el) = self.doc.get_element_by_id("studio-picker-status") {
             el.set_text_content(Some(status));
@@ -67,6 +124,9 @@ impl Shell {
                     .set(self.picker_generation.get().wrapping_add(1));
                 if let Some(results) = self.doc.get_element_by_id("studio-picker-results") {
                     results.set_text_content(None);
+                    if let Some(old) = self.gallery.take() {
+                        old.disconnect();
+                    }
                 }
             }
         }
@@ -388,6 +448,7 @@ impl Shell {
                             .set(started + f64::from(seconds.min(30)) * 1000.);
                     }
                     results.replace_children_with_node_1(&library);
+                    s.mount_gallery();
                     s.setup_upload();
                     panel.set_scroll_top(0);
                     s.picker_status("");

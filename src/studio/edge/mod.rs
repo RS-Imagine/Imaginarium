@@ -365,25 +365,8 @@ async fn dispatch(
         (Some(id), Some("edit"), None, false) => {
             save(request, studio, &grant, context, Some(id), &token_hash).await
         }
-        (Some(id), Some("edit"), None, true) => {
-            let Some(draft) = studio.data.get(kind, id).await? else {
-                return missing();
-            };
-            let just_saved = query_number::<u64>(url, "saved") == Some(draft.revision);
-            editor(
-                studio,
-                &grant,
-                context,
-                &draft.id,
-                Some(draft.revision),
-                &draft.fields,
-                SaveState::Saved {
-                    at: draft.updated_at,
-                    just_saved,
-                    warning: None,
-                },
-            )
-            .await
+        (Some(id), Some("edit"), None, true) if valid_id(id) => {
+            render_editor(studio, &grant, context, id, EditorSource::Stored(url)).await
         }
         (Some(id), Some("preview"), None, true) => {
             let (draft, (font, icon, _)) =
@@ -466,8 +449,22 @@ async fn list(
     // Keep searches and refreshes list-only. A full workbench needs
     // independent presentation data; start that read alongside the R2 scan.
     let first = cursor.is_none();
+    // Reserve a slot for each concurrent presentation read (roster,
+    // private style, public icon). Full-text searches can load large bodies.
+    let slots = match (list_only, kind, studio.swap) {
+        (true, _, _) | (_, Kind::Article, true) => 6,
+        (_, Kind::Article, false) => 5,
+        (_, Kind::Short, true) => 4,
+        (_, Kind::Short, false) => 3,
+    };
     let (data, (reading_font, icon, byline_choices)) = futures_util::join!(
-        list_rows(studio, kind, filter, cursor.map(|value| value.into_owned())),
+        list_rows(
+            studio,
+            kind,
+            filter,
+            cursor.map(|value| value.into_owned()),
+            slots
+        ),
         async {
             if list_only {
                 Default::default()
@@ -570,6 +567,7 @@ async fn list_rows(
     kind: Kind,
     filter: DraftFilter<'_>,
     cursor: Option<String>,
+    slots: usize,
 ) -> Result<ListRows> {
     let mut next = cursor;
     let mut rows = Vec::new();
@@ -588,7 +586,11 @@ async fn list_rows(
         next = cursor;
         let found: Vec<_> = stream::iter(drafts)
             .map(|draft| private_list_row(studio, kind, filter.publication, &needle, draft))
-            .buffered(4)
+            .buffered(if needle.is_empty() {
+                slots
+            } else {
+                slots.min(4)
+            })
             .try_filter_map(|draft| async move { Ok(draft) })
             .try_collect()
             .await?;
@@ -1382,10 +1384,8 @@ async fn editor_options(studio: &Studio) -> (ReadingFont, Option<String>, Option
     if !live_assets::AVAILABLE {
         return (Default::default(), site::published_icon(studio).await, None);
     }
-    let (style, names) = futures_util::join!(
-        site::preview_style(studio),
-        authors::roster(studio, Default::default())
-    );
+    let (style, names) =
+        futures_util::join!(site::preview_style(studio), authors::editor_roster(studio));
     let (font, icon, default_author) = style.unwrap_or_default();
     let choices = names.ok().map(|list| list.choices(default_author));
     (font, icon, choices)
@@ -1400,14 +1400,39 @@ async fn editor(
     fields: &Fields,
     state: SaveState,
 ) -> Result<Response> {
+    render_editor(
+        studio,
+        grant,
+        context,
+        id,
+        EditorSource::Form(revision, fields, state),
+    )
+    .await
+}
+
+enum EditorSource<'a> {
+    Stored(&'a Url),
+    Form(Option<u64>, &'a Fields, SaveState),
+}
+
+async fn render_editor(
+    studio: &Studio,
+    grant: &Grant,
+    context: ListContext,
+    id: &str,
+    source: EditorSource<'_>,
+) -> Result<Response> {
     let kind = context.kind;
-    let status = match state {
-        SaveState::Error(status, _) => status.as_u16(),
-        _ => 200,
-    };
-    // Optional reads are independent. Failed lookups must neither lose the
-    // submitted text nor unlock an already published date.
-    let (drafts, publication, (reading_font, icon, byline_choices)) = futures_util::join!(
+    // Read the draft pointer/body alongside the independent side panels.
+    // On postback always render the submitted fields, never a racing save.
+    let (draft, drafts, publication, (reading_font, icon, byline_choices)) = futures_util::join!(
+        async {
+            if matches!(source, EditorSource::Stored(_)) {
+                studio.data.get(kind, id).await
+            } else {
+                Ok(None)
+            }
+        },
         async {
             if kind != Kind::Article {
                 return None;
@@ -1420,13 +1445,35 @@ async fn editor(
                 .map(|(drafts, _)| drafts)
         },
         async {
-            match revision {
-                Some(_) => studio.data.publication(kind, id).await.ok(),
-                None => Some(publications::Publication::default()),
+            match source {
+                EditorSource::Form(None, _, _) => Some(publications::Publication::default()),
+                _ => studio.data.publication(kind, id).await.ok(),
             }
         },
         editor_options(studio)
     );
+    let draft = draft?;
+    let (revision, fields, state) = match source {
+        EditorSource::Form(revision, fields, state) => (revision, fields, state),
+        EditorSource::Stored(url) => {
+            let Some(draft) = draft.as_ref() else {
+                return missing();
+            };
+            (
+                Some(draft.revision),
+                &draft.fields,
+                SaveState::Saved {
+                    at: draft.updated_at,
+                    just_saved: query_number::<u64>(url, "saved") == Some(draft.revision),
+                    warning: None,
+                },
+            )
+        }
+    };
+    let status = match state {
+        SaveState::Error(status, _) => status.as_u16(),
+        _ => 200,
+    };
     let page = ui::editor(
         context,
         id,

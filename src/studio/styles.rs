@@ -1215,6 +1215,7 @@ fn controls(css: &mut String) {
         ".studio-media-picker[open]",
         &[
             ("--picker-inset", "clamp(.75rem, 2vw, 1.375rem)"),
+            ("--im-lifted", "var(--surface)"),
             ("display", "flex"),
             ("flex-direction", "column"),
             ("width", "min(95vw, 53rem)"),
@@ -1968,7 +1969,6 @@ fn publish_action(css: &mut String) {
   border-radius:inherit;
   background:var(--im-glint),linear-gradient(158deg,color-mix(in srgb,var(--im-light) 36%,transparent),transparent 50%),var(--fill);
   box-shadow:inset 0 1px 1px #fff6,inset 0 -1px 1px var(--im-edge),0 3px 9px var(--im-shadow);
-  -webkit-backdrop-filter:blur(14px) saturate(1.3); backdrop-filter:blur(14px) saturate(1.3);
 }
 .studio-publish::before {
   content:""; position:absolute; inset:2px calc(var(--drop) + .32rem) 2px 0; z-index:-1;
@@ -1979,7 +1979,7 @@ fn publish_action(css: &mut String) {
 }
 .studio-publish:is(:active,[data-release=pending],[data-release=done])::before { right:0; }
 .studio-publish:is(:active,[data-release=pending],[data-release=done]) .studio-publish-drop {
-  translate:-.25rem; background:none; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
+  translate:-.25rem; background:none; box-shadow:none;
 }
 .studio-publish[aria-disabled=true] { cursor:default; }
 .studio-publish[data-release=pending] { cursor:progress; }

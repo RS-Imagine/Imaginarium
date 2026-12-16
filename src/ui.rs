@@ -72,6 +72,9 @@ pub(crate) fn Document(
     };
     use_context_provider(|| site.clone());
     let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
+    // A detail page reveals its copy button and progress row during startup.
+    // Keep its existing paint order rather than moving already visible text.
+    let article = share.is_some();
 
     rsx! {
         Fragment {
@@ -102,7 +105,9 @@ pub(crate) fn Document(
                 }
                 if !swap {
                     link { rel: "stylesheet", href: "{ASSETS}/theme.css" }
-                    {reading_font_link(site.reading_font)}
+                    if article {
+                        {reading_font_link(site.reading_font)}
+                    }
                     if reader_shell || list_marker {
                         link {
                             id: "reader-list-style", rel: "stylesheet", href: format!("{ASSETS}{}", crate::theme::LIST_MARKER_PATH),
@@ -157,8 +162,15 @@ pub(crate) fn Document(
                     }
                 }
                 main { id: "main", class: "frame", tabindex: "-1", {children} }
-                if !swap && !site.footer.is_empty() {
-                    footer { class: "frame site-footer", "{site.footer}" }
+                if !swap {
+                    if !site.footer.is_empty() {
+                        footer { class: "frame site-footer", "{site.footer}" }
+                    }
+                    // Only @font-face rules: let the styled page paint in its
+                    // fallback face first, even when scripting is unavailable.
+                    if !article {
+                        {reading_font_link(site.reading_font)}
+                    }
                 }
             }
         }

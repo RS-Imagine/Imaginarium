@@ -62,6 +62,7 @@ struct Shell {
     picker_generation: Cell<u64>,
     picker_until: Cell<f64>,
     media_changes: Option<web_sys::BroadcastChannel>,
+    gallery: RefCell<Option<web_sys::IntersectionObserver>>,
     feedback: RefCell<Option<ReadFeedback>>,
     posting: Cell<bool>,
     edited_while_posting: Cell<bool>,
@@ -77,6 +78,8 @@ struct Shell {
     autosave_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     queued_navigation: RefCell<Option<(Url, bool)>>,
     split: RefCell<Option<split_scroll::SplitScroll>>,
+    preview_observer: RefCell<Option<web_sys::ResizeObserver>>,
+    desktop: Option<web_sys::MediaQueryList>,
 }
 
 fn node(event: &Event) -> Option<Element> {
@@ -92,6 +95,7 @@ fn start() -> Result<()> {
     }
     let shell = Rc::new(Shell {
         origin: win.location().origin()?,
+        desktop: win.match_media("(min-width: 62rem)").ok().flatten(),
         win,
         doc,
         request: RefCell::new(None),
@@ -99,6 +103,7 @@ fn start() -> Result<()> {
         picker_generation: Cell::new(0),
         picker_until: Cell::new(0.),
         media_changes: web_sys::BroadcastChannel::new("imaginarium-studio-media").ok(),
+        gallery: RefCell::new(None),
         feedback: RefCell::new(None),
         posting: Cell::new(false),
         edited_while_posting: Cell::new(false),
@@ -114,6 +119,7 @@ fn start() -> Result<()> {
         autosave_callback: RefCell::new(None),
         queued_navigation: RefCell::new(None),
         split: RefCell::new(None),
+        preview_observer: RefCell::new(None),
     });
     let weak = Rc::downgrade(&shell);
     *shell.search_callback.borrow_mut() = Some(Closure::<dyn FnMut()>::new(move || {
@@ -195,6 +201,35 @@ fn start() -> Result<()> {
         listen(&shell.doc, name, media_client::usage_hover)?;
     }
     shell.install_picker()?;
+    // Switching across the article breakpoint must not leave a hidden
+    // pressed tab or inactive split-pane scroll listeners behind.
+    if let Some(desktop) = &shell.desktop {
+        let s = shell.clone();
+        let _ = listen(desktop, "change", move |_| {
+            if let Some(panes) = s.doc.get_element_by_id("studio-editor-panes")
+                && let Some(view) = panes.get_attribute("data-live-view")
+                && s.available_view(&view) != view
+            {
+                s.set_view("write");
+            }
+        });
+    }
+    // The short editor is a CSS container: it can show both panes even
+    // in write mode. Refresh on reveal, not on every window resize.
+    let weak = Rc::downgrade(&shell);
+    let reveal = Closure::<dyn FnMut()>::new(move || {
+        if let Some(s) = weak.upgrade()
+            && let Some(page) = s.doc.get_element_by_id("studio-live-page")
+            && page.has_attribute("data-stale")
+            && page.client_width() > 0
+        {
+            s.repaint();
+        }
+    })
+    .into_js_value();
+    shell
+        .preview_observer
+        .replace(web_sys::ResizeObserver::new(reveal.unchecked_ref()).ok());
     shell.mounted();
     if let Some(root) = shell.doc.query_selector(".studio-shell")? {
         root.set_attribute("data-workbench-ready", "true")?;
@@ -1453,6 +1488,15 @@ impl Shell {
 
     fn mounted(&self) {
         self.split.borrow_mut().take();
+        self.mount_gallery();
+        if let Some(observer) = self.preview_observer.borrow().as_ref() {
+            observer.disconnect();
+            if self.doc.get_element_by_id("studio-short-count").is_some()
+                && let Some(page) = self.doc.get_element_by_id("studio-live-page")
+            {
+                observer.observe(&page);
+            }
+        }
         self.setup_upload();
         if let Some(trigger) = self.doc.get_element_by_id("studio-choose-image") {
             let _ = trigger.remove_attribute("hidden");
@@ -1482,7 +1526,23 @@ impl Shell {
         self.set_view(if preview { "preview" } else { "write" });
     }
 
+    fn available_view<'a>(&self, view: &'a str) -> &'a str {
+        match (
+            view,
+            self.desktop.as_ref().map(web_sys::MediaQueryList::matches),
+        ) {
+            ("info", Some(true)) | ("split", Some(false)) => "write",
+            _ => view,
+        }
+    }
+
     fn set_view(&self, view: &str) {
+        if view == "info"
+            && let Some(details) = self.doc.get_element_by_id("studio-document-info")
+        {
+            let _ = details.set_attribute("open", "");
+        }
+        let view = self.available_view(view);
         *self.split.borrow_mut() = if view == "split" {
             split_scroll::SplitScroll::attach(&self.doc)
         } else {
@@ -1490,11 +1550,6 @@ impl Shell {
         };
         if let Some(panes) = self.doc.get_element_by_id("studio-editor-panes") {
             let _ = panes.set_attribute("data-live-view", view);
-        }
-        if view == "info"
-            && let Some(details) = self.doc.get_element_by_id("studio-document-info")
-        {
-            let _ = details.set_attribute("open", "");
         }
         for (id, selected) in [
             ("studio-show-writing", view == "write"),
@@ -1622,7 +1677,8 @@ impl Shell {
             return;
         };
         let markdown = source.value();
-        if let Some(count) = self.doc.get_element_by_id("studio-short-count") {
+        let short = self.doc.get_element_by_id("studio-short-count");
+        if let Some(count) = &short {
             let length = markdown.chars().filter(|c| !c.is_whitespace()).count();
             count.set_text_content(Some(&format!("{length} 字")));
         }
@@ -1631,6 +1687,27 @@ impl Shell {
         }
         let error = crate::markdown::check_source(&markdown).err();
         source.set_custom_validity(error.unwrap_or_default());
+        // Validation and counts stay live; parsing, HTML, fonts and private
+        // media belong only to a visible preview. Never detach the textarea.
+        let Some(page) = self.doc.get_element_by_id("studio-live-page") else {
+            return;
+        };
+        let Some(panes) = self.doc.get_element_by_id("studio-editor-panes") else {
+            return;
+        };
+        if !matches!(
+            panes.get_attribute("data-live-view").as_deref(),
+            Some("preview" | "split")
+        ) && (short.is_none()
+            || (self.preview_observer.borrow().is_some() && page.client_width() == 0))
+        {
+            if !page.has_attribute("data-stale") {
+                let _ = page.set_attribute("data-stale", "");
+                output.set_text_content(None);
+            }
+            return;
+        }
+        let _ = page.remove_attribute("data-stale");
         let message = error.or_else(|| {
             markdown
                 .trim()
@@ -1642,10 +1719,15 @@ impl Shell {
             hint.set_text_content(Some(message));
             output.set_text_content(None);
         } else {
-            let media = self
-                .doc
-                .get_element_by_id("studio-editor-panes")
-                .is_some_and(|p| p.has_attribute("data-private-media"));
+            if let Ok(Some(template)) = page.query_selector("template")
+                && let Some(link) = template
+                    .unchecked_ref::<web_sys::HtmlTemplateElement>()
+                    .content()
+                    .first_element_child()
+            {
+                let _ = template.replace_with_with_node_1(&link);
+            }
+            let media = panes.has_attribute("data-private-media");
             let html = crate::markdown::render_live(&markdown, media).html;
             output.set_inner_html(&html);
         }

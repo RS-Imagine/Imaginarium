@@ -152,7 +152,15 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
         if let Some(value) = after.take() {
             list = list.cursor(value);
         }
-        let gallery = list.execute().await?;
+        // A normal gallery needs both indexes. Keep the picker metadata-only
+        // and defer expensive usage scans for sparse searches until a hit.
+        let gallery = if !picking && text.is_empty() && references.is_none() {
+            let (page, scan) = futures_util::join!(list.execute(), media_usage::read(studio));
+            references = Some(scan);
+            page?
+        } else {
+            list.execute().await?
+        };
         // A marker can precede its image in R2 even though its key is longer.
         // Join by exact key within this page; never assume a neighbour's order.
         let objects = gallery.objects();
@@ -332,7 +340,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             }
             ul { class: "studio-media-grid", role: "list",
                 for picture in &pictures {
-                    {media_card(picture, &pick, &grant.csrf)}
+                    {media_card(picture, &pick, &grant.csrf, studio.swap)}
                 }
             }
             nav { class: "studio-actions", aria_label: "图库分页",
@@ -360,11 +368,14 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 {content}
             }
         },
-        super::site::published_icon(studio).await,
+        match references {
+            Some(Ok(scan)) => scan.published_icon,
+            _ => super::site::published_icon(studio).await,
+        },
     )
 }
 
-fn media_card(picture: &Picture, pick: &str, csrf: &str) -> Element {
+fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element {
     let Picture {
         at,
         path,
@@ -385,7 +396,9 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str) -> Element {
     rsx! {
         li { class: "glass-surface glass-reading studio-media-card", key: "{path}",
             a { href: "{path}", aria_label: "查看原图：{name}",
-                img { src: "{path}", alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
+                // Enhanced galleries load originals near the viewport. Direct
+                // and script-free requests keep native images and links.
+                img { src: (!defer).then_some(path.as_str()), alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
             }
             strong { title: "{name}", "{name}" }
             small { class: "studio-muted", "{details}" }
@@ -697,6 +710,7 @@ pub(super) async fn upload(
             },
             &pick,
             &grant.csrf,
+            false,
         )));
     }
     if matches!(pick.as_str(), "editor" | "avatar") {

@@ -59,27 +59,37 @@ pub(super) fn list_url(kind: Kind, id: &str, page: usize) -> String {
     }
 }
 
-pub(super) fn links<'a>(
-    kind: Kind,
-    post: &str,
-    names: impl IntoIterator<Item = &'a str>,
-) -> Element {
-    let rows = names
-        .into_iter()
-        .map(|name| {
-            let id = id(name);
-            let list = list_url(kind, &id, 1);
-            let avatar = format!("{}author-avatar/{id}", routes::detail_path(kind, post));
-            (name.to_owned(), list, avatar)
-        })
-        .collect::<Vec<_>>();
-    rsx! {
-        if !rows.is_empty() {
-            div { class: "published-authors byline",
-                for (name, list, image) in rows {
-                    a { class: "author-chip tap-link", href: "{list}",
-                        img { class: "published-author-avatar", src: "{image}", alt: "", width: "20", height: "20", loading: "lazy" }
-                        span { "{name}" }
+// Keep repeated bylines on one response on the same, already public URL.
+// The avatar route still checks that specific publication on every request.
+#[derive(Default)]
+pub(super) struct Avatars(HashMap<String, String>);
+
+impl Avatars {
+    pub(super) fn links<'a>(
+        &mut self,
+        kind: Kind,
+        post: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Element {
+        let rows = names
+            .into_iter()
+            .map(|name| {
+                let id = id(name);
+                let list = list_url(kind, &id, 1);
+                let avatar = self.0.entry(id).or_insert_with_key(|id| {
+                    format!("{}author-avatar/{id}", routes::detail_path(kind, post))
+                });
+                (name.to_owned(), list, avatar.clone())
+            })
+            .collect::<Vec<_>>();
+        rsx! {
+            if !rows.is_empty() {
+                div { class: "published-authors byline",
+                    for (name, list, image) in rows {
+                        a { class: "author-chip tap-link", href: "{list}",
+                            img { class: "published-author-avatar", src: "{image}", alt: "", width: "20", height: "20", loading: "lazy" }
+                            span { "{name}" }
+                        }
                     }
                 }
             }
@@ -121,24 +131,34 @@ impl Roster {
     }
 }
 
+pub(super) async fn profiles(studio: &Studio, cursor: Option<String>) -> Result<worker::Objects> {
+    let mut query = studio
+        .data
+        .0
+        .list()
+        .prefix(PREFIX)
+        .include(vec![Include::CustomMetadata]);
+    if let Some(cursor) = cursor {
+        query = query.cursor(cursor);
+    }
+    query.execute().await
+}
+
+pub(super) async fn editor_roster(studio: &Studio) -> Result<Roster> {
+    roster(studio, Default::default(), profiles(studio, None).await?).await
+}
+
 // A profile and its private listing index are one conditional R2 write.
 // Older avatar-only records have no name. Resolve them only when a known
 // byline hashes to that key; never guess an identity or rewrite it on read.
-pub(super) async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<Roster> {
+async fn roster(
+    studio: &Studio,
+    known: BTreeSet<String>,
+    mut page: worker::Objects,
+) -> Result<Roster> {
     let by_id: BTreeMap<_, _> = known.iter().map(|name| (id(name), name)).collect();
     let mut roster = Roster::default();
-    let mut cursor = None;
     loop {
-        let mut query = studio
-            .data
-            .0
-            .list()
-            .prefix(PREFIX)
-            .include(vec![Include::CustomMetadata]);
-        if let Some(next) = cursor {
-            query = query.cursor(next);
-        }
-        let page = query.execute().await?;
         for object in page.objects() {
             let path = object.key();
             let Some(hash) = path
@@ -188,11 +208,11 @@ pub(super) async fn roster(studio: &Studio, known: BTreeSet<String>) -> Result<R
         if !page.truncated() {
             break;
         }
-        cursor = Some(
-            page.cursor()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(invalid_object)?,
-        );
+        let cursor = page
+            .cursor()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid_object)?;
+        page = profiles(studio, Some(cursor)).await?;
     }
     for name in known {
         if !roster.removed.contains(&name) {
@@ -244,6 +264,7 @@ pub(super) async fn manager(
     studio: &Studio,
     grant: &Grant,
     mut known: BTreeSet<String>,
+    profiles: Result<worker::Objects>,
     default: &str,
     published: &str,
 ) -> Element {
@@ -253,7 +274,10 @@ pub(super) async fn manager(
             .filter(|s| valid_name(s))
             .map(str::to_owned),
     );
-    let rows = roster(studio, known).await.map(|list| list.rows);
+    let rows = match profiles {
+        Ok(page) => roster(studio, known, page).await.map(|list| list.rows),
+        Err(error) => Err(error),
+    };
     rsx! {
         h3 { "作者名单" }
         form { class: "studio-author-add", action: PAGE, method: "post",
