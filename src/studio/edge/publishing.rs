@@ -1372,14 +1372,8 @@ fn published_note(
     snapshot: super::publications::Snapshot,
 ) -> Result<Note> {
     let dates = snapshot.dates(Kind::Short)?;
-    let body = media::reader_markdown(
-        studio,
-        Kind::Short,
-        &key,
-        &snapshot.fields.markdown,
-        &snapshot.images,
-    )
-    .map_err(|_| invalid_object())?;
+    let body = media::reader_markdown(studio, Kind::Short, &key, &snapshot)
+        .map_err(|_| invalid_object())?;
     let authors = snapshot
         .fields
         .byline()
@@ -1402,7 +1396,7 @@ async fn load_shorts(
     // Never use the excerpt as Markdown. Verify each visible gate, revision and
     // image grant, and fetch no more than a single page even on a calendar URL.
     let mut snapshots = stream::iter(rows.iter().take(SHORT_PAGE_SIZE))
-        .map(|entry| studio.data.published(Kind::Short, &entry.id))
+        .map(|entry| studio.data.published_short(entry))
         .buffered(SHORT_PAGE_SIZE);
     let mut notes = Vec::new();
     while let Some(found) = snapshots.try_next().await? {
@@ -1525,14 +1519,8 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
         return permanent_redirect(&detail_path(kind, &canonical));
     }
     let dates = snapshot.dates(kind)?;
-    let rendered = media::reader_markdown(
-        studio,
-        kind,
-        &canonical,
-        &snapshot.fields.markdown,
-        &snapshot.images,
-    )
-    .map_err(|_| invalid_object())?;
+    let rendered = media::reader_markdown(studio, kind, &canonical, &snapshot)
+        .map_err(|_| invalid_object())?;
     let title = snapshot.fields.display_title(kind);
     let authors = site.byline(snapshot.fields.byline());
     let path = detail_path(kind, &canonical);

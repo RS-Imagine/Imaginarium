@@ -24,6 +24,7 @@ const GATES: &str = "studio/v1/publication/state/";
 const AUTHORS: &str = "studio/v1/author-avatar/";
 
 type Metadata = HashMap<String, String>;
+pub(super) const INDEX_METADATA_BUDGET: usize = 1900;
 pub(super) type Usage = BTreeMap<&'static str, usize>;
 
 // R2 LIST and PUT are strongly consistent. Writers register before looking
@@ -259,7 +260,7 @@ pub(super) fn index(metadata: &mut Metadata, images: &[String]) {
     let used: usize = metadata.iter().map(|(k, v)| k.len() + v.len()).sum();
     if images.len() <= 32
         && let Ok(value) = serde_json::to_string(images)
-        && used + value.len() + "image_refs".len() <= 1900
+        && used + value.len() + "image_refs".len() <= INDEX_METADATA_BUDGET
     {
         metadata.insert("image_refs".into(), value);
     }

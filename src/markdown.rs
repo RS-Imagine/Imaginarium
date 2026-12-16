@@ -59,6 +59,37 @@ pub struct Markdown {
     pub headings: Vec<Heading>,
 }
 
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+impl Markdown {
+    pub(crate) fn reserve_images(&mut self, sizes: HashMap<String, (u32, u32)>) {
+        use fmt::Write;
+        const START: &str = "<img src=\"";
+        if sizes.is_empty() {
+            return;
+        }
+        // Only for our rendered public Markdown, which rejects raw HTML.
+        // The renderer has already escaped all source URLs, alt and titles.
+        let augmented = (|| -> Result<String, fmt::Error> {
+            let mut result = BoundedHtml::default();
+            let mut rest = self.html.as_str();
+            while let Some((prefix, tail)) = rest.split_once(START) {
+                let (url, next) = tail.split_once('"').ok_or(fmt::Error)?;
+                write!(result, "{prefix}{START}{url}\"")?;
+                if let Some((width, height)) = sizes.get(url) {
+                    write!(result, " width=\"{width}\" height=\"{height}\"")?;
+                }
+                rest = next;
+            }
+            result.write_str(rest)?;
+            Ok(result.0)
+        })();
+        // Sizing is optional; never make an otherwise valid page unreadable.
+        if let Ok(html) = augmented {
+            self.html = html;
+        }
+    }
+}
+
 fn preview_error(message: &'static str) -> Markdown {
     // Only the renderer's fixed notices are used here, never source HTML.
     Markdown {

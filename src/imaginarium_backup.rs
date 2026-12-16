@@ -155,10 +155,11 @@ fn allowed_field(kind: RecordKind, key: &str) -> bool {
                 | "authors"
                 | "published_at"
                 | "first_published_at"
+                | "short_body"
                 | "date"
                 | "updated"
         ),
-        RecordKind::Media => matches!(key, "filename" | "width" | "height"),
+        RecordKind::Media => matches!(key, "filename" | "width" | "height" | "layout_size"),
         RecordKind::IconOriginal => key == "source",
         RecordKind::Membership => key == "membership",
         RecordKind::Author => key == "profile",

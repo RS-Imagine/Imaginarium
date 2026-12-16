@@ -8,6 +8,8 @@ pub(crate) const MAX_FILE: usize = 10 * 1024 * 1024;
 #[cfg(not(feature = "studio-live-client"))]
 const MAX_SIDE: u32 = 12_288;
 #[cfg(not(feature = "studio-live-client"))]
+pub(crate) const JPEG_LAYOUT_PREFIX: u64 = 256 * 1024;
+#[cfg(not(feature = "studio-live-client"))]
 pub(crate) const ICON_ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico";
 #[cfg(not(feature = "studio-live-client"))]
 pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico,image/avif";
@@ -128,10 +130,90 @@ pub(crate) fn inspect(bytes: &[u8]) -> Option<Inspection> {
 }
 
 #[cfg(not(feature = "studio-live-client"))]
-fn bounded((width, height): (u32, u32)) -> bool {
+pub(crate) fn bounded((width, height): (u32, u32)) -> bool {
     (1..=MAX_SIDE).contains(&width)
         && (1..=MAX_SIDE).contains(&height)
         && u64::from(width) * u64::from(height) <= 50_000_000
+}
+
+// Dimensions written into HTML are display dimensions, not unrotated camera
+// dimensions. Skip formats where the browser may select or transform a frame.
+#[cfg(not(feature = "studio-live-client"))]
+pub(crate) fn layout_size(
+    format: ImageFormat,
+    size: (u32, u32),
+    bytes: &[u8],
+) -> Option<(u32, u32)> {
+    use image::metadata::Orientation;
+    if !bounded(size) {
+        return None;
+    }
+    let exif = match format {
+        ImageFormat::Gif | ImageFormat::Bmp => return Some(size),
+        ImageFormat::Jpeg => jpeg_exif(&bytes[..bytes.len().min(JPEG_LAYOUT_PREFIX as usize)])?,
+        ImageFormat::Png => chunk_exif(bytes.get(8..)?, b"eXIf", false)?,
+        ImageFormat::Webp => chunk_exif(bytes.get(12..)?, b"EXIF", true)?,
+        ImageFormat::Avif | ImageFormat::Ico => return None,
+    };
+    let orientation = match exif {
+        Some(data) => Orientation::from_exif_chunk(data.strip_prefix(b"Exif\0\0").unwrap_or(data))?,
+        None => Orientation::NoTransforms,
+    };
+    Some(match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270
+        | Orientation::Rotate270FlipH => (size.1, size.0),
+        _ => size,
+    })
+}
+
+#[cfg(not(feature = "studio-live-client"))]
+fn jpeg_exif(mut bytes: &[u8]) -> Option<Option<&[u8]>> {
+    bytes = bytes.strip_prefix(&[0xff, 0xd8])?;
+    let mut exif = None;
+    // Only trust complete headers up to the first scan; do not read pixels.
+    loop {
+        bytes = bytes.strip_prefix(&[0xff])?;
+        while let Some(rest) = bytes.strip_prefix(&[0xff]) {
+            bytes = rest;
+        }
+        let (&tag, rest) = bytes.split_first()?;
+        let len = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
+        let data = rest.get(2..len)?;
+        if tag == 0xda {
+            return Some(exif);
+        }
+        if tag == 0xe1 && data.starts_with(b"Exif\0\0") && exif.replace(data).is_some() {
+            return None;
+        }
+        bytes = rest.get(len..)?;
+    }
+}
+
+#[cfg(not(feature = "studio-live-client"))]
+fn chunk_exif<'a>(mut bytes: &'a [u8], name: &[u8; 4], webp: bool) -> Option<Option<&'a [u8]>> {
+    let mut exif = None;
+    // PNG appends a CRC; RIFF pads odd chunk lengths to an even boundary.
+    while !bytes.is_empty() {
+        let (tag, count) = if webp {
+            (
+                bytes.get(..4)?,
+                u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?),
+            )
+        } else {
+            (
+                bytes.get(4..8)?,
+                u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?),
+            )
+        };
+        let end = 8usize.checked_add(count as usize)?;
+        if tag == name && exif.replace(bytes.get(8..end)?).is_some() {
+            return None;
+        }
+        bytes = bytes.get(end.checked_add(if webp { (count % 2) as usize } else { 4 })?..)?;
+    }
+    Some(exif)
 }
 
 #[cfg(not(feature = "studio-live-client"))]

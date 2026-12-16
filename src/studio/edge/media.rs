@@ -1,24 +1,26 @@
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
 use dioxus::prelude::*;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use worker::{
     FormEntry, Headers, Include, Method, Request, RequestInit, Response, ResponseBody, Result, Url,
 };
 
 use super::super::{model::Kind, routes, ui::SavedTime};
-use super::repository::{Grant, IMAGE_PREFIX, invalid_object, matching};
+use super::repository::{Grant, IMAGE_LAYOUT, IMAGE_PREFIX, Repository, invalid_object, matching};
 use super::{
     Studio, accepts_csrf, invalid_form, media_usage, missing, problem, random_hex, read_form,
     redirect, screen_at, unauthorized,
 };
 use crate::markdown::{self, Markdown};
 use crate::{
-    image_format::{ACCEPT, ImageFormat, MAX_FILE, MAX_ICON, RULES, icon_size, inspect},
+    image_format::{
+        ACCEPT, ImageFormat, MAX_FILE, MAX_ICON, RULES, bounded, icon_size, inspect, layout_size,
+    },
     studio_identifiers::{MediaRef, filename, media_markdown, private_media},
     ui::{Glyph, OutlineIcon},
 };
@@ -686,9 +688,10 @@ pub(super) async fn upload(
     let id = random_hex::<16>()?;
     let image = MediaRef { id: &id, format };
     let name = filename(&file.name());
+    let layout = layout_size(format, size, &bytes);
     let version = studio
         .data
-        .put_image(image, name.clone(), size, bytes)
+        .put_image(image, name.clone(), size, layout, bytes)
         .await?;
     if studio.swap && pick == "gallery" {
         // Render only the new card; no full gallery read per file.
@@ -750,12 +753,52 @@ pub(super) fn validate_public_images(
     Ok(Ok(ids.into_iter().collect()))
 }
 
+pub(super) async fn published_image_sizes(
+    repo: &Repository,
+    images: &[String],
+) -> BTreeMap<String, (u32, u32)> {
+    stream::iter(images)
+        .map(|reference| async move {
+            let file = MediaRef::from_snapshot_key(reference)?;
+            let head = repo.media(file, true).await.ok()??;
+            let metadata = head.custom_metadata().ok()?;
+            let parse = |width: &str, height: &str| {
+                let size = (width.parse().ok()?, height.parse().ok()?);
+                bounded(size).then_some(size)
+            };
+            let dimensions = if let Some(layout) = metadata.get(IMAGE_LAYOUT) {
+                let (width, height) = layout.split_once(':')?;
+                parse(width, height)?
+            } else {
+                let size = parse(metadata.get("width")?, metadata.get("height")?)?;
+                match file.format {
+                    ImageFormat::Gif | ImageFormat::Bmp => size,
+                    ImageFormat::Jpeg if size.0 != size.1 => {
+                        // Existing uploads did not save orientation. Check at
+                        // most the JPEG header, only on the publish path.
+                        repo.jpeg_layout(file, head.etag(), size).await?
+                    }
+                    ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Webp
+                        if size.0 == size.1 =>
+                    {
+                        size
+                    }
+                    _ => return None,
+                }
+            };
+            Some((reference.clone(), dimensions))
+        })
+        .buffer_unordered(4)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+}
+
 pub(super) fn reader_markdown(
     studio: &Studio,
     kind: Kind,
     slug: &str,
-    source: &str,
-    visible_images: &[String],
+    snapshot: &super::publications::Snapshot,
 ) -> std::result::Result<Markdown, &'static str> {
     let origin = Url::parse(&studio.origin).expect("validated origin");
     let path = routes::detail_path(kind, slug);
@@ -763,19 +806,31 @@ pub(super) fn reader_markdown(
         Kind::Article => String::new(),
         Kind::Short => format!("short-{}-{slug}-", slug.len()),
     };
-    markdown::render_public_media(
-        source,
+    let mut sizes = HashMap::new();
+    let mut rendered = markdown::render_public_media(
+        &snapshot.fields.markdown,
         &prefix,
         &|link| private_link(&origin, link),
         &mut |source| {
             let file = private_media(source)?;
             let reference = file.snapshot_key();
-            visible_images
-                .iter()
-                .any(|allowed| allowed == &reference)
-                .then(|| format!("{path}media/{}", file.filename()))
+            if !snapshot.images.contains(&reference) {
+                return None;
+            }
+            let url = format!("{path}media/{}", file.filename());
+            if let Some(size) = snapshot
+                .image_sizes
+                .get(&reference)
+                .copied()
+                .filter(|s| bounded(*s))
+            {
+                sizes.insert(url.clone(), size);
+            }
+            Some(url)
         },
-    )
+    )?;
+    rendered.reserve_images(sizes);
+    Ok(rendered)
 }
 
 pub(super) async fn published_download(

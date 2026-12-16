@@ -12,6 +12,7 @@ use super::{
 
 const PREFIX: &str = "studio/v1";
 pub(super) const IMAGE_PREFIX: &str = "studio/v1/media/";
+pub(super) const IMAGE_LAYOUT: &str = "layout_size";
 const SESSION: &str = "studio/v1/control/session.json";
 pub(super) const DRAFT_PAGE_SIZE: u32 = 20;
 const RECORD_LIMIT: u64 = 16 * 1024;
@@ -453,21 +454,47 @@ impl Repository {
         file: MediaRef<'_>,
         name: String,
         size: (u32, u32),
+        layout: Option<(u32, u32)>,
         bytes: Vec<u8>,
     ) -> Result<String> {
+        let mut metadata = std::collections::HashMap::from([
+            ("filename".to_owned(), name),
+            ("width".to_owned(), size.0.to_string()),
+            ("height".to_owned(), size.1.to_string()),
+        ]);
+        if let Some((width, height)) = layout {
+            metadata.insert(IMAGE_LAYOUT.to_owned(), format!("{width}:{height}"));
+        }
         let object = self
             .0
             .put(image_key(file), bytes)
-            .custom_metadata(std::collections::HashMap::from([
-                ("filename".to_owned(), name),
-                ("width".to_owned(), size.0.to_string()),
-                ("height".to_owned(), size.1.to_string()),
-            ]))
+            .custom_metadata(metadata)
             .only_if(absent())
             .execute()
             .await?
             .ok_or_else(invalid_object)?;
         Ok(object.version())
+    }
+
+    pub(super) async fn jpeg_layout(
+        &self,
+        file: MediaRef<'_>,
+        etag: String,
+        size: (u32, u32),
+    ) -> Option<(u32, u32)> {
+        use crate::image_format::{JPEG_LAYOUT_PREFIX, layout_size};
+        let image = self
+            .0
+            .get(image_key(file))
+            .only_if(matching(etag))
+            .range(worker::Range::Prefix {
+                length: JPEG_LAYOUT_PREFIX,
+            })
+            .execute()
+            .await
+            .ok()??;
+        let bytes = image.body()?.bytes().await.ok()?;
+        layout_size(file.format, size, &bytes)
     }
 
     pub(super) async fn media(&self, file: MediaRef<'_>, head: bool) -> Result<Option<Object>> {

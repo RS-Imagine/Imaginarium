@@ -1,5 +1,5 @@
 //! R2 publication state. A conditional write of one gate controls both list and detail visibility.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use worker::{Include, Result};
@@ -18,6 +18,8 @@ use super::{
 const PREFIX: &str = "studio/v1/publication";
 const LIST_PAGE_SIZE: u32 = 20;
 const SEARCH_CACHE_THRESHOLD: usize = 2 * 1024 * 1024;
+// Written atomically with the short's gate, never on a draft or withdrawn entry.
+const SHORT_BODY: &str = "short_body";
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Publication {
@@ -47,6 +49,8 @@ pub(super) struct Snapshot {
     pub(super) searchable: Option<SearchText>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) images: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) image_sizes: BTreeMap<String, (u32, u32)>,
     pub(super) fields: Fields,
 }
 
@@ -63,6 +67,10 @@ impl Snapshot {
         // The search cache duplicates the body. Omit it when it would
         // inflate large snapshots; search already derives missing caches.
         if bytes.len() > SEARCH_CACHE_THRESHOLD && self.searchable.take().is_some() {
+            bytes = encode(&self)?;
+        }
+        if bytes.len() > crate::studio::SNAPSHOT_LIMIT && !self.image_sizes.is_empty() {
+            self.image_sizes.clear();
             bytes = encode(&self)?;
         }
         // Never advance a publication gate to an unreadable snapshot.
@@ -93,6 +101,25 @@ pub(super) struct PublishedEntry {
     pub(super) characters: Option<usize>,
     /// Older releases omitted byline metadata. Their published snapshots are still readable.
     pub(super) authors: Option<Vec<String>>,
+    short_snapshot: Option<ListedSnapshot>,
+}
+
+struct ListedSnapshot {
+    gate_version: String,
+    visible: Visible,
+}
+
+impl ListedSnapshot {
+    fn from_metadata(key: &str, gate_version: String) -> Option<Self> {
+        let (snapshot, revision) = key.split_once(':')?;
+        (valid_id(snapshot) && !gate_version.is_empty()).then_some(Self {
+            gate_version,
+            visible: Visible {
+                snapshot: snapshot.to_owned(),
+                revision: revision.parse().ok()?,
+            },
+        })
+    }
 }
 
 pub(super) enum Transition {
@@ -216,6 +243,7 @@ impl Repository {
                 first_published_at: Some(original.first_at),
                 searchable: (kind == Kind::Article)
                     .then(|| SearchText::from_public_markdown(&draft.fields.markdown)),
+                image_sizes: super::media::published_image_sizes(self, &images).await,
                 images,
                 fields: draft.fields,
             };
@@ -260,6 +288,18 @@ impl Repository {
             }
             refs.clone_from(&snapshot.images);
             super::media_usage::index(&mut metadata, &refs);
+            if kind == Kind::Short {
+                let pointer = format!("{}:{}", reference.snapshot, reference.revision);
+                let used: usize = metadata
+                    .iter()
+                    .map(|(key, value)| key.len() + value.len())
+                    .sum();
+                if used + SHORT_BODY.len() + pointer.len()
+                    <= super::media_usage::INDEX_METADATA_BUDGET
+                {
+                    metadata.insert(SHORT_BODY.to_owned(), pointer);
+                }
+            }
             self.0
                 .put(&body_key, snapshot.encode()?)
                 .only_if(absent())
@@ -359,28 +399,64 @@ impl Repository {
             let Some(visible) = state.visible else {
                 return Ok(None);
             };
-            let snapshot = self
-                .record_at_most::<Snapshot>(
-                    &snapshot_key(kind, id, &visible.snapshot)?,
-                    crate::studio::SNAPSHOT_LIMIT as u64,
-                )
-                .await;
-            // A withdrawal or a replacement may have happened during the snapshot read.
-            if self
-                .0
-                .head(&key)
+            if let Some(snapshot) = self
+                .current_snapshot(kind, id, &visible, |head| head.etag() == etag)
                 .await?
-                .is_none_or(|head| head.etag() != etag)
             {
-                continue;
+                return Ok(Some((canonical.to_owned(), snapshot)));
             }
-            let (_, snapshot) = snapshot?.ok_or_else(invalid_object)?;
-            if snapshot.revision != visible.revision || snapshot.fields.validate(kind).is_err() {
-                return Err(invalid_object());
-            }
-            return Ok(Some((canonical.to_owned(), snapshot)));
         }
         Err(invalid_object())
+    }
+
+    async fn current_snapshot(
+        &self,
+        kind: Kind,
+        id: &str,
+        visible: &Visible,
+        same_gate: impl FnOnce(&worker::Object) -> bool,
+    ) -> Result<Option<Snapshot>> {
+        let snapshot = self
+            .record_at_most::<Snapshot>(
+                &snapshot_key(kind, id, &visible.snapshot)?,
+                crate::studio::SNAPSHOT_LIMIT as u64,
+            )
+            .await;
+        // A withdrawal or a replacement may have happened during the snapshot read.
+        if !self
+            .0
+            .head(&state_key(kind, id))
+            .await?
+            .as_ref()
+            .is_some_and(same_gate)
+        {
+            return Ok(None);
+        }
+        let (_, snapshot) = snapshot?.ok_or_else(invalid_object)?;
+        if snapshot.revision != visible.revision || snapshot.fields.validate(kind).is_err() {
+            return Err(invalid_object());
+        }
+        Ok(Some(snapshot))
+    }
+
+    pub(super) async fn published_short(
+        &self,
+        listed: &PublishedEntry,
+    ) -> Result<Option<(String, Snapshot)>> {
+        // This pointer belongs to the visible object returned by LIST. HEAD,
+        // after reading the body, must still see that exact upload.
+        if let Some(hint) = &listed.short_snapshot
+            && let Ok(Some(snapshot)) = self
+                .current_snapshot(Kind::Short, &listed.id, &hint.visible, |head| {
+                    head.version() == hint.gate_version
+                })
+                .await
+        {
+            return Ok(Some((listed.id.clone(), snapshot)));
+        }
+        // Legacy metadata has no pointer. A changed gate or unusable hint
+        // falls back to the authoritative state, including a withdrawal.
+        self.published(Kind::Short, &listed.id).await
     }
 
     pub(super) async fn published_list(
@@ -431,13 +507,21 @@ impl Repository {
             }
             .resolve(kind == Kind::Short, first_at, released_at)
             .map_err(|_| invalid_object())?;
+            let key = match meta.remove("slug") {
+                Some(name) if valid_slug(&name) => name,
+                None => id.to_owned(),
+                _ => return Err(invalid_object()),
+            };
+            let short_snapshot = if kind == Kind::Short && key == id {
+                meta.get(SHORT_BODY)
+                    .and_then(|key| ListedSnapshot::from_metadata(key, object.version()))
+            } else {
+                None
+            };
             entries.push(PublishedEntry {
                 id: id.to_owned(),
-                key: match meta.remove("slug") {
-                    Some(name) if valid_slug(&name) => name,
-                    None => id.to_owned(),
-                    _ => return Err(invalid_object()),
-                },
+                key,
+                short_snapshot,
                 characters: meta.remove("characters").and_then(|n| n.parse().ok()),
                 authors: meta
                     .remove("authors")
