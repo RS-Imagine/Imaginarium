@@ -138,6 +138,6 @@ pub(super) async fn save(
                 a { class: "studio-button", href: context.publication_url(id), "返回管理发布" }
             }
         },
-        super::site::published_icon(studio).await,
+        super::site::published_brand(studio).await,
     )
 }

@@ -37,6 +37,7 @@ struct Load {
     close_short: bool,
     article_preview: bool,
     withdraw: bool,
+    deleting: bool,
     draft: bool,
     auto: bool,
     logout: bool,
@@ -421,6 +422,14 @@ impl Shell {
             return;
         }
         let Some(element) = node(&event) else { return };
+        if element.has_attribute("data-date-field")
+            && let Some(calendar) = element.dyn_ref::<HtmlInputElement>()
+        {
+            if calendar.show_picker().is_ok() {
+                event.prevent_default();
+            }
+            return;
+        }
         if let Ok(Some(button)) = element.closest("button[data-markdown]")
             && let Some(command) = button.get_attribute("data-markdown")
         {
@@ -687,6 +696,7 @@ impl Shell {
             data.set_with_str("filter", &filter)?;
         }
         let withdraw = form.id() == "studio-edit-form" && data.has("withdraw");
+        let deleting = form.id() == "studio-edit-form" && data.has("delete");
         let search = form.has_attribute("data-current-filter");
         let posting = form.method().eq_ignore_ascii_case("POST");
         let body = if posting && form.enctype() == "multipart/form-data" {
@@ -711,7 +721,7 @@ impl Shell {
         };
         let path = url.pathname();
         let logout = posting && path == "/studio/logout";
-        let draft = form.id() == "studio-edit-form";
+        let draft = form.id() == "studio-edit-form" && !deleting;
         // Ctrl/Cmd+S has no native submitter. Never animate a manual action
         // for background autosaves or take over the publication receipt UI.
         let submitter = if auto || release.is_some() {
@@ -745,6 +755,7 @@ impl Shell {
                 submitter,
                 confirmation,
                 withdraw,
+                deleting,
                 auto,
                 logout,
                 release,
@@ -756,6 +767,15 @@ impl Shell {
 
     fn input(self: &Rc<Self>, event: Event) {
         let Some(element) = node(&event) else { return };
+        if let Some(id) = element.get_attribute("data-date-field")
+            && let Some(calendar) = element.dyn_ref::<HtmlInputElement>()
+            && let Some(field) = self.doc.get_element_by_id(&id)
+            && let Some(text) = field.dyn_ref::<HtmlInputElement>()
+        {
+            text.set_value(&calendar.value().replace('-', "/"));
+        } else if matches!(element.id().as_str(), "draft-date" | "draft-updated") {
+            self.sync_calendars();
+        }
         if element.has_attribute("data-formatting") {
             return;
         }
@@ -1135,6 +1155,8 @@ impl Shell {
                         && let Some(text) = content.text_content()
                     {
                         s.confirm(&text);
+                    } else if mode.deleting {
+                        s.confirm("草稿已删除。");
                     } else if mode.release.is_none() && !mode.refresh {
                         s.status("工作台已更新。");
                     }
@@ -1297,6 +1319,7 @@ impl Shell {
             }
         }
         let _ = self.sync_byline(true);
+        self.sync_calendars();
         self.hints();
         self.repaint();
         Ok(())
@@ -1456,6 +1479,15 @@ impl Shell {
                 .unwrap_or_else(error));
         }
         let incoming = incoming.ok_or_else(error)?;
+        if mode.deleting
+            && (status != 200
+                || !matches!(
+                    incoming.query_selector(".studio-list-masthead"),
+                    Ok(Some(_))
+                ))
+        {
+            return Err("未收到删除确认，请刷新列表核对。".into());
+        }
         if incoming
             .query_selector("script,iframe,object,embed")
             .map_err(|_| error())?
@@ -1504,6 +1536,9 @@ impl Shell {
         if mode.draft {
             self.update_editor(&incoming, newer)
                 .map_err(|_| "保存响应不能确认，当前输入已保留。".to_owned())?;
+            if self.short_composer().is_none() {
+                self.sync_title(&incoming);
+            }
             if let Some(pane) = self.short_composer() {
                 if let Some(id) = self
                     .doc
@@ -1513,8 +1548,6 @@ impl Shell {
                     let _ = pane.set_attribute("data-current", &id);
                     let _ = self.mark_short(&pane);
                 }
-            } else {
-                self.doc.set_title(&parsed.title());
             }
             return Ok(());
         }
@@ -1533,7 +1566,7 @@ impl Shell {
         if mode.search && self.update_filter(&incoming).map_err(|_| error())? {
             return Ok(());
         }
-        let navigate = !mode.search && !mode.posting;
+        let navigate = mode.deleting || (!mode.search && !mode.posting);
         if navigate {
             let _ = incoming.set_attribute("data-im-enter", "");
         }
@@ -1589,14 +1622,56 @@ impl Shell {
         if mode.article_preview {
             self.editor_mode(true);
         }
-        self.doc.set_title(&parsed.title());
+        // A directly opened editor would otherwise reload a deleted draft.
+        if mode.deleting
+            && let Ok(path) = self.win.location().pathname()
+            && path.ends_with("/edit")
+            && let Ok(history) = self.win.history()
+        {
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&href));
+        }
+        self.sync_title(&incoming);
         if navigate {
             self.win.scroll_to_with_x_and_y(0., 0.);
         }
         if navigate && let Ok(main) = incoming.dyn_into::<HtmlElement>() {
-            let _ = main.focus();
+            content_switch::focus(&main);
         }
         Ok(())
+    }
+
+    fn sync_title(&self, incoming: &Element) {
+        // A swap retains the shell and URL. Only a settings response supplies
+        // a new saved site name. Other partial responses omit the branding read.
+        if let Some(title) = self.doc.get_element_by_id("site-title")
+            && let Some(input) = title.dyn_ref::<HtmlInputElement>()
+        {
+            let name = input.default_value();
+            let label = format!("{name} Studio");
+            for link in [".wordmark", ".workspace-brand"] {
+                if let Ok(Some(link)) = self.doc.query_selector(link) {
+                    let _ = link.set_attribute("aria-label", &label);
+                    if let Ok(Some(text)) = link.query_selector(".site-name") {
+                        text.set_text_content(Some(&label));
+                    }
+                    if let Ok(Some(mark)) = link.query_selector(".brand-mark:not(:has(img))") {
+                        mark.set_text_content(Some(&name.chars().take(1).collect::<String>()));
+                    }
+                }
+            }
+        }
+        if let Ok(Some(text)) = self.doc.query_selector(".wordmark .site-name")
+            && let Some(label) = text.text_content()
+        {
+            let page = incoming
+                .get_attribute("data-page-title")
+                .unwrap_or_default();
+            if page.is_empty() || self.win.location().pathname().as_deref() == Ok(STUDIO_URL) {
+                self.doc.set_title(&label);
+            } else {
+                self.doc.set_title(&format!("{page} · {label}"));
+            }
+        }
     }
 
     fn mounted(&self) {
@@ -1616,6 +1691,7 @@ impl Shell {
         }
         if self.doc.get_element_by_id("studio-edit-form").is_some() {
             self.editor_mode(false);
+            self.sync_calendars();
             let _ = self.sync_byline(true);
             for id in [
                 "studio-live-page",
@@ -1633,6 +1709,22 @@ impl Shell {
             }
         }
         self.hints();
+    }
+
+    // The named text field is the sole form value. Native date inputs
+    // provide the calendar without imposing the browser locale on the hint.
+    fn sync_calendars(&self) {
+        for id in ["draft-date", "draft-updated"] {
+            if let Some(field) = self.doc.get_element_by_id(id)
+                && let Some(text) = field.dyn_ref::<HtmlInputElement>()
+                && let Ok(Some(picker)) = self
+                    .doc
+                    .query_selector(&format!("[data-date-field='{id}']"))
+                && let Some(calendar) = picker.dyn_ref::<HtmlInputElement>()
+            {
+                calendar.set_value(&text.value().replace('/', "-"));
+            }
+        }
     }
 
     fn editor_mode(&self, preview: bool) {

@@ -40,19 +40,29 @@ fn studio_script() -> Option<&'static str> {
 }
 
 pub(super) struct Chrome<'a> {
+    pub(super) site_title: &'a str,
     pub(super) icon: Option<&'a str>,
     pub(super) theme: &'static str,
 }
 
 fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chrome<'_>) -> String {
-    let Chrome { icon, theme } = chrome;
+    let Chrome {
+        icon,
+        theme,
+        site_title,
+    } = chrome;
+    let label = if title.is_empty() {
+        format!("{site_title} Studio")
+    } else {
+        format!("{title} · {site_title} Studio")
+    };
     let html = dioxus_ssr::render_element(rsx! {
         Fragment {
             head {
                 meta { charset: "utf-8" }
                 meta { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" }
                 meta { name: "robots", content: "noindex, nofollow" }
-                title { "{title} · {SITE_NAME} Studio" }
+                title { "{label}" }
                 if let Some(id) = icon {
                     {crate::ui::site_icon_links(id, false)}
                 }
@@ -109,6 +119,7 @@ pub(super) fn reading(
 }
 
 pub(super) fn login(message: Option<&str>, account_login: bool, chrome: Chrome<'_>) -> String {
+    let site_title = chrome.site_title;
     let intro = if account_login {
         "使用站主账号和密码打开私有草稿。"
     } else {
@@ -120,9 +131,9 @@ pub(super) fn login(message: Option<&str>, account_login: bool, chrome: Chrome<'
             main { class: "studio-login",
                 div { class: "studio-signin",
                     div { class: "studio-brand",
-                        {brand_mark("studio-brand-mark", chrome.icon, SITE_NAME)}
+                        {brand_mark("studio-brand-mark", chrome.icon, site_title)}
                         div {
-                            strong { lang: "en", "{SITE_NAME}" }
+                            strong { "{site_title}" }
                             span { lang: "en", "Studio" }
                         }
                     }
@@ -170,6 +181,7 @@ pub(super) fn problem(message: &str) -> String {
         },
         None,
         Chrome {
+            site_title: SITE_NAME,
             icon: None,
             theme: "system",
         },
@@ -185,6 +197,7 @@ pub(super) fn workspace(
     swap: bool,
     chrome: Chrome<'_>,
 ) -> String {
+    let site_title = chrome.site_title;
     let articles = Kind::Article.list_url();
     let shorts = Kind::Short.list_url();
     let destinations = [
@@ -238,7 +251,7 @@ pub(super) fn workspace(
                     if let Some(path) = section {
                         nav { class: "studio-nav", a { href: "{path}", aria_current: "location" } }
                     }
-                    main { id: "main", class: "studio-main", tabindex: "-1", {page} }
+                    main { id: "main", class: "studio-main", tabindex: "-1", "data-page-title": "{title}", {page} }
                 }
             },
             None,
@@ -260,9 +273,9 @@ pub(super) fn workspace(
             a { class: "skip-link", href: "#main", "跳到工作区" }
             div { class: "studio-shell",
                 aside { class: "masthead studio-rail",
-                    a { class: "wordmark tap-link", href: crate::content::STUDIO_URL, aria_label: "{SITE_NAME} Studio", lang: "en",
-                        {brand_mark("brand-mark", chrome.icon, SITE_NAME)}
-                        span { class: "site-name", "{SITE_NAME} Studio" }
+                    a { class: "wordmark tap-link", href: crate::content::STUDIO_URL, aria_label: "{site_title} Studio",
+                        {brand_mark("brand-mark", chrome.icon, site_title)}
+                        span { class: "site-name", "{site_title} Studio" }
                     }
                     {navigation("写作空间导航", class, items, actions, false)}
                     div { class: "studio-rail-footer",
@@ -272,9 +285,9 @@ pub(super) fn workspace(
                 }
                 div { class: "studio-workspace",
                     header { class: "workspace-header studio-mobile-bar",
-                        a { class: "tap-link workspace-brand", href: crate::content::STUDIO_URL, lang: "en",
-                            {brand_mark("brand-mark", chrome.icon, SITE_NAME)}
-                            "{SITE_NAME} Studio"
+                        a { class: "tap-link workspace-brand", href: crate::content::STUDIO_URL,
+                            {brand_mark("brand-mark", chrome.icon, site_title)}
+                            span { class: "site-name", "{site_title} Studio" }
                         }
                         crate::ui::ThemeToggle {}
                         details { class: "studio-quick-menu",
@@ -409,6 +422,7 @@ pub(super) fn draft_list(
                             }
                             div { class: "studio-title-filter-controls",
                                 input { id: "{query_id}", name: "q", r#type: "search",
+                                    placeholder: if short { "搜索正文、作者或时间" } else { "搜索标题、摘要或地址" },
                                     value: "{filter.keyword}", autocomplete: "off", enterkeyhint: "search",
                                 }
                                 button {
@@ -707,12 +721,19 @@ pub(super) fn editor(
     };
     let short = kind == Kind::Short;
     let date_locked = short && generation != Some(0);
-    let can_publish = cfg!(target_arch = "wasm32") && revision.is_some();
-    let (date_label, date_format) = if short {
-        ("发布时间（北京时间）", "YYYY-MM-DD HH:MM")
-    } else {
-        ("文章日期", "YYYY-MM-DD")
+    let delete = rsx! {
+        if revision.is_some() && live_revision.is_none() && let Some(token) = generation {
+            details { class: "studio-delete-draft",
+                summary { "删除草稿" }
+                p { class: "studio-muted", "草稿和未保存的修改将永久删除，图库图片会保留。" }
+                button {
+                    class: "studio-button is-danger", r#type: "submit", formnovalidate: true,
+                    name: "delete", value: "{token}", "确认删除"
+                }
+            }
+        }
     };
+    let can_publish = cfg!(target_arch = "wasm32") && revision.is_some();
     let choices = draft_choices(drafts, kind, id, fields, revision.is_some(), saved);
     let choices_unavailable = drafts.is_none();
     let address = fields.slug.as_deref().or(canonical).unwrap_or_default();
@@ -732,12 +753,17 @@ pub(super) fn editor(
     let details = rsx! {
         {byline_picker(fields, byline_choices)}
         div { class: "studio-field",
-            label { r#for: "draft-date", "{date_label}" }
-            input {
-                id: "draft-date", name: "date", r#type: if short { "text" } else { "date" }, maxlength: "16",
-                value: fields.dates.date.as_deref().unwrap_or_default(),
-                placeholder: if date_locked { "使用首次发布时间" } else { date_format },
-                readonly: date_locked, aria_describedby: "draft-date-hint",
+            if short {
+                label { r#for: "draft-date", "发布时间（北京时间）" }
+                input {
+                    id: "draft-date", name: "date", r#type: "text", maxlength: "16",
+                    value: fields.dates.date.as_deref().unwrap_or_default(),
+                    placeholder: if date_locked { "使用首次发布时间" } else { "YYYY-MM-DD HH:MM" },
+                    readonly: date_locked, aria_describedby: "draft-date-hint",
+                }
+            } else {
+                label { r#for: "draft-date", "文章日期" }
+                {article_date_input("date", fields.dates.date.as_deref())}
             }
             small { id: "draft-date-hint", class: "studio-muted",
                 if date_locked { "首次发布后时间固定，撤回后也会保留。" }
@@ -748,11 +774,7 @@ pub(super) fn editor(
         if kind == Kind::Article {
             div { class: "studio-field",
                 label { r#for: "draft-updated", "更新日期" small { class: "studio-muted", "（可选）" } }
-                input {
-                    id: "draft-updated", name: "updated", r#type: "date", maxlength: "10",
-                    value: fields.dates.updated.as_deref().unwrap_or_default(),
-                    placeholder: "YYYY-MM-DD",
-                }
+                {article_date_input("updated", fields.dates.updated.as_deref())}
             }
             div { class: "studio-field",
                 label { r#for: "draft-slug", "文章地址" }
@@ -904,6 +926,7 @@ pub(super) fn editor(
                             if can_publish {
                                 a { class: "studio-button", href: context.publication_url(id), "管理发布" }
                             }
+                            {delete.clone()}
                         }
                     }
                 }
@@ -936,6 +959,7 @@ pub(super) fn editor(
                             if revision.is_some() {
                                 a { class: "studio-back studio-fallback-preview", href: context.preview_url(id), "预览已保存版本" }
                             }
+                            {delete}
                         }
                         if !choices.is_empty() {
                             details { class: "studio-draft-switcher",
@@ -948,6 +972,32 @@ pub(super) fn editor(
             }
         }
         if live_assets::AVAILABLE { {media_picker()} }
+    }
+}
+
+fn article_date_input(name: &str, value: Option<&str>) -> Element {
+    let iso = value.unwrap_or_default();
+    let picker_label = if name == "date" {
+        "选择文章日期"
+    } else {
+        "选择更新日期"
+    };
+    rsx! {
+        div { class: "studio-date",
+            input {
+                id: "draft-{name}", name: "{name}", r#type: "text", maxlength: "10",
+                value: iso.replace('-', "/"), placeholder: "yyyy/mm/dd", autocomplete: "off",
+                pattern: r"[0-9]{{4}}(/|-)[0-9]{{2}}(/|-)[0-9]{{2}}", title: "yyyy/mm/dd",
+                aria_describedby: (name == "date").then_some("draft-date-hint"),
+            }
+            span { class: "studio-calendar",
+                OutlineIcon { icon: Glyph::Calendar }
+                input {
+                    r#type: "date", value: "{iso}", "data-date-field": "draft-{name}",
+                    aria_label: "{picker_label}", title: "{picker_label}",
+                }
+            }
+        }
     }
 }
 

@@ -369,7 +369,7 @@ async fn dispatch(
             render_editor(studio, &grant, context, id, EditorSource::Stored(url)).await
         }
         (Some(id), Some("preview"), None, true) => {
-            let (draft, (font, icon, _)) =
+            let (draft, (font, brand, _)) =
                 futures_util::try_join!(studio.data.get(kind, id), site::preview_style(studio))?;
             let Some(draft) = draft else {
                 return missing();
@@ -381,7 +381,7 @@ async fn dispatch(
                 kind,
                 ui::SAVED_PREVIEW_TITLE,
                 ui::preview(context, &draft, font),
-                icon,
+                brand,
             )
         }
         (Some(id), Some("publication"), None, true) => {
@@ -450,14 +450,14 @@ async fn list(
     // independent presentation data; start that read alongside the R2 scan.
     let first = cursor.is_none();
     // Reserve a slot for each concurrent presentation read (roster,
-    // private style, public icon). Full-text searches can load large bodies.
+    // private style, public brand). Full-text searches can load large bodies.
     let slots = match (list_only, kind, studio.swap) {
         (true, _, _) | (_, Kind::Article, true) => 6,
-        (_, Kind::Article, false) => 5,
+        (_, Kind::Article, false) => 4,
         (_, Kind::Short, true) => 4,
         (_, Kind::Short, false) => 3,
     };
-    let (data, (reading_font, icon, byline_choices)) = futures_util::join!(
+    let (data, (reading_font, brand, byline_choices)) = futures_util::join!(
         list_rows(
             studio,
             kind,
@@ -470,8 +470,11 @@ async fn list(
                 Default::default()
             } else if kind == Kind::Short {
                 editor_options(studio).await
+            } else if studio.swap {
+                Default::default()
             } else {
-                (Default::default(), site::published_icon(studio).await, None)
+                let (_, brand, _) = site::preview_style(studio).await.unwrap_or_default();
+                (Default::default(), brand, None)
             }
         }
     );
@@ -524,7 +527,7 @@ async fn list(
         // Search, pagination and refresh keep the real composer (including its
         // unsaved input). Skip a new draft, settings, roster reads and editor HTML.
         if list_only {
-            return screen(studio, 200, grant, kind, "草稿列表", items, None);
+            return screen(studio, 200, grant, kind, "", items, Default::default());
         }
         let (id, fields) = fresh_draft(kind)?;
         let composer = ui::editor(
@@ -552,7 +555,7 @@ async fn list(
     } else {
         listing
     };
-    screen(studio, 200, grant, kind, "草稿列表", page, icon)
+    screen(studio, 200, grant, kind, "", page, brand)
 }
 
 struct ListRows {
@@ -854,6 +857,7 @@ struct DraftForm {
     // Plain saves (including autosave) never carry a publication generation.
     publish: Option<u64>,
     withdraw: Option<u64>,
+    delete: Option<u64>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -906,6 +910,28 @@ async fn save(
         }
         _ => return problem(400, "草稿版本缺失，请重新打开编辑页。"),
     };
+    if let Some(generation) = form.delete {
+        use media_usage::Commit;
+        let Some(revision) = revision else {
+            return invalid_form();
+        };
+        if form.publish.is_some() || form.withdraw.is_some() {
+            return invalid_form();
+        }
+        return match studio
+            .data
+            .delete_draft(kind, id, revision, generation, token_hash)
+            .await
+        {
+            Ok(Commit::Saved) => redirect(&context.list_url()),
+            Ok(Commit::Revoked) => unauthorized(false),
+            Ok(_) => problem(
+                409,
+                "草稿或发布状态已变化，未删除。请刷新后核对，已发布的稿件需先撤回。",
+            ),
+            Err(_) => problem(503, "暂时无法确认删除结果，请刷新列表核对。"),
+        };
+    }
     if (kind == Kind::Short && (form.slug.is_some() || form.withdraw.is_some()))
         || (form.withdraw.is_some() && (form.publish.is_some() || revision.is_none()))
     {
@@ -920,7 +946,17 @@ async fn save(
         None => None,
     };
     let prior_dates = prior.as_ref().map(|p| p.dates());
-    let dates = Dates::form(form.date, form.updated, prior_dates.as_ref());
+    // Accept older native date forms as well as the editor's yyyy/mm/dd.
+    // Persist only ISO civil dates. Short notes keep their Beijing wall time.
+    let normalize_date = |input: Option<String>| match kind {
+        Kind::Article => input.map(|value| value.replace('/', "-")),
+        Kind::Short => input,
+    };
+    let dates = Dates::form(
+        normalize_date(form.date),
+        normalize_date(form.updated),
+        prior_dates.as_ref(),
+    );
     let mut author_names = form.author_names.as_deref().map(Fields::author_names);
     let mut legacy_byline = form.authors;
     if let (Some(input), Some(prior)) = (&form.author_names, &prior)
@@ -1306,12 +1342,13 @@ fn redirect(location: &str) -> Result<Response> {
 }
 
 async fn login_page(studio: &Studio, status: u16, message: Option<&str>) -> Result<Response> {
-    let icon = site::published_icon(studio).await;
+    let brand = site::published_brand(studio).await;
     Ok(Response::from_html(ui::login(
         message,
         true,
         ui::Chrome {
-            icon: icon.as_deref(),
+            site_title: brand.title.as_deref().unwrap_or(crate::content::SITE_NAME),
+            icon: brand.icon.as_deref(),
             theme: studio.theme,
         },
     ))?
@@ -1345,9 +1382,9 @@ fn screen(
     kind: Kind,
     title: &str,
     page: Element,
-    icon: Option<String>,
+    brand: site::Branding,
 ) -> Result<Response> {
-    screen_at(studio, status, grant, Some(kind), title, page, icon)
+    screen_at(studio, status, grant, Some(kind), title, page, brand)
 }
 
 fn screen_at(
@@ -1357,7 +1394,7 @@ fn screen_at(
     kind: Option<Kind>,
     title: &str,
     page: Element,
-    icon: Option<String>,
+    brand: site::Branding,
 ) -> Result<Response> {
     let mut response = Response::from_html(ui::workspace(
         title,
@@ -1367,7 +1404,8 @@ fn screen_at(
         false,
         studio.swap,
         ui::Chrome {
-            icon: icon.as_deref(),
+            site_title: brand.title.as_deref().unwrap_or(crate::content::SITE_NAME),
+            icon: brand.icon.as_deref(),
             theme: studio.theme,
         },
     ))?
@@ -1380,15 +1418,19 @@ fn screen_at(
     Ok(response)
 }
 
-async fn editor_options(studio: &Studio) -> (ReadingFont, Option<String>, Option<Vec<String>>) {
+async fn editor_options(studio: &Studio) -> (ReadingFont, site::Branding, Option<Vec<String>>) {
     if !live_assets::AVAILABLE {
-        return (Default::default(), site::published_icon(studio).await, None);
+        return (
+            Default::default(),
+            site::published_brand(studio).await,
+            None,
+        );
     }
     let (style, names) =
         futures_util::join!(site::preview_style(studio), authors::editor_roster(studio));
-    let (font, icon, default_author) = style.unwrap_or_default();
+    let (font, brand, default_author) = style.unwrap_or_default();
     let choices = names.ok().map(|list| list.choices(default_author));
-    (font, icon, choices)
+    (font, brand, choices)
 }
 
 async fn editor(
@@ -1425,7 +1467,7 @@ async fn render_editor(
     let kind = context.kind;
     // Read the draft pointer/body alongside the independent side panels.
     // On postback always render the submitted fields, never a racing save.
-    let (draft, drafts, publication, (reading_font, icon, byline_choices)) = futures_util::join!(
+    let (draft, drafts, publication, (reading_font, brand, byline_choices)) = futures_util::join!(
         async {
             if matches!(source, EditorSource::Stored(_)) {
                 studio.data.get(kind, id).await
@@ -1499,6 +1541,6 @@ async fn render_editor(
         kind,
         &ui::editor_title(kind, revision.is_some()),
         page,
-        icon,
+        brand,
     )
 }

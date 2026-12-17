@@ -371,8 +371,8 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             }
         },
         match references {
-            Some(Ok(scan)) => scan.published_icon,
-            _ => super::site::published_icon(studio).await,
+            Some(Ok(scan)) => scan.brand,
+            _ => super::site::published_brand(studio).await,
         },
     )
 }

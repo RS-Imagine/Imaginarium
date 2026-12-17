@@ -407,7 +407,8 @@ impl Repository {
             .custom_metadata(metadata)
             .only_if(condition)
             .execute();
-        let transition = match self.commit_media(&refs, token_hash, current, put).await? {
+        let write = self.commit_media(&refs, token_hash, current, put);
+        let transition = match self.draft_write(kind, id, write).await? {
             Commit::Saved => {
                 self.discard_publication_copy(old_key).await;
                 return Ok(Transition::Committed);

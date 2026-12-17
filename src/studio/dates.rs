@@ -85,7 +85,7 @@ impl Dates {
         released_at: i64,
     ) -> Result<PublishedDates, &'static str> {
         let article_day = match self.date.as_deref() {
-            Some(value) if !short => Some(day(value).ok_or("原发布日期应为有效的 YYYY-MM-DD。")?),
+            Some(value) if !short => Some(day(value).ok_or("原发布日期应为有效的 yyyy/mm/dd。")?),
             _ => None,
         };
         let at = match (self.date.as_deref(), article_day) {
@@ -99,7 +99,7 @@ impl Dates {
         };
         let updated = match self.updated.as_deref() {
             Some(_) if short => return Err("短记不支持单独的更新日期。"),
-            Some(value) => Some(day(value).ok_or("文章更新日期应为有效的 YYYY-MM-DD。")?),
+            Some(value) => Some(day(value).ok_or("文章更新日期应为有效的 yyyy/mm/dd。")?),
             None => None,
         };
         if let (Some(date), Some(update)) = (article_day, updated)

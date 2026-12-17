@@ -672,9 +672,21 @@ fn article_editor(css: &mut String) {
 #studio-article-context .studio-field, #studio-byline-tools { min-width: 0; grid-template-columns: minmax(0,1fr); }
 #studio-article-context .studio-field { gap: .25rem; }
 #studio-article-context .studio-field input { padding: .45rem .6rem; }
+.studio-date { position: relative; min-width: 0; }
+.studio-calendar { display: none; }
+[data-workbench-ready] .studio-calendar {
+  position: absolute; inset: 0 0 0 auto; width: 44px; display: grid; place-items: center;
+  border-radius: var(--nook-radius); overflow: hidden;
+}
+.studio-calendar .ui-icon { width: 18px; height: 18px; }
+.studio-calendar:focus-within { outline: 2px solid var(--accent); outline-offset: -3px; }
+#studio-article-context .studio-calendar input {
+  position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; padding: 0;
+}
+#studio-article-context .studio-date > input { padding-right: 44px; font-variant-numeric: tabular-nums; }
 #studio-article-context small { font-size: .8125rem; font-weight: 400; }
 @container (min-width: 14rem) {
-  #studio-article-context .studio-field:has(> input[type=date]) {
+  #studio-article-context .studio-field:has(> .studio-date) {
     grid-template-columns: 4em minmax(0,1fr); align-items: center; column-gap: .75rem;
   }
   #studio-article-context #draft-date-hint { grid-column: 1 / -1; }
@@ -689,7 +701,16 @@ fn article_editor(css: &mut String) {
   display: inline-grid; grid-template-columns: .3125rem auto;
   max-width: 100%; background: var(--accent-soft);
 }
-.studio-article-release .is-danger { color: color-mix(in srgb,#d23337 58%,var(--ink)); }
+.studio-article-release .is-danger, .studio-delete-draft :is(summary,.is-danger) {
+  color: color-mix(in srgb,#d23337 58%,var(--ink));
+}
+.studio-delete-draft { min-width: 0; font-size: .875rem; }
+.studio-delete-draft[open] { flex-basis: 100%; }
+.studio-delete-draft summary {
+  display: flex; align-items: center; gap: .5rem; min-height: 44px; width: fit-content; padding-inline: 0;
+}
+.studio-delete-draft p { margin: 0 0 .5rem; }
+.studio-delete-draft .studio-button { background: var(--paper); }
 .studio-article-release small { display: block; padding-bottom: .45rem; }
 #studio-byline-tools summary {
   display: flex; align-items: center; gap: .6rem; min-height: 44px;
@@ -1003,7 +1024,16 @@ fn layout(css: &mut String) {
     rule(
         css,
         ".studio-mobile-bar .workspace-brand",
-        &[("font-size", "1.125rem")],
+        &[("font-size", "1.125rem"), ("min-width", "0")],
+    );
+    rule(
+        css,
+        ".studio :is(.workspace-brand, .wordmark) .site-name",
+        &[
+            ("overflow", "hidden"),
+            ("text-overflow", "ellipsis"),
+            ("white-space", "nowrap"),
+        ],
     );
     rule(
         css,
@@ -2230,13 +2260,12 @@ fn article_tools(css: &mut String) {
 .studio-article-editor:has([data-live-view=preview]) .studio-format-tools,
 .studio-article-editor[data-immersive] #studio-show-info { display: none; }
 @media (width < 62rem) {
-  .studio-article-editor:has([data-live-view=info]) :is(.studio-format-tools,#studio-immersive) { display: none; }
+  .studio-article-editor:has([data-live-view=info]) .studio-format-tools { display: none; }
   .studio-article-editor[data-immersive] .studio-live-switch:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @container (width < 41rem) {
   .studio-article-editor .studio-live-toolbar { grid-template-columns: minmax(0,1fr) auto; }
   .studio-format-tools { grid-column: 1/-1; grid-row: 2; justify-self: center; width: 100%; }
-  .studio-article-editor:has([data-live-view=info]) .studio-live-switch { grid-column: 1/-1; }
 }
 @container (width < 27.5rem) {
   .studio-format-tools { grid-template-columns: repeat(5,minmax(0,1fr)); }

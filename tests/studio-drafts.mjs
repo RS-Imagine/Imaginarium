@@ -1,0 +1,83 @@
+// Run after npm run build with node --test tests/studio-drafts.mjs.
+// Use Wrangler's local runtime with ephemeral R2 and no external services.
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+
+test("Studio draft lifecycle", async (t) => {
+  const username = "writer";
+  const password = randomBytes(24).toString("hex");
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    host: "127.0.0.1", port: 0, cf: false, compatibilityDate: "2026-12-08",
+    modulesRoot: resolve("build"),
+    modules: [
+      { type: "ESModule", path: resolve("build/index.js") },
+      { type: "CompiledWasm", path: resolve("build/index_bg.wasm") },
+    ],
+    r2Buckets: ["STUDIO_BUCKET"], r2Persist: false,
+    bindings: {
+      IMAGINARIUM_STUDIO_USERNAME: username,
+      IMAGINARIUM_STUDIO_PASSWORD: password,
+      STUDIO_VERSION_METADATA: { id: randomUUID() },
+    },
+    outboundService: () => new Response(null, { status: 403 }),
+  }));
+  t.after(() => mf.dispose());
+  const bucket = await mf.getR2Bucket("STUDIO_BUCKET");
+  const origin = "https://studio.example.test";
+  let cookie = "";
+  async function request(path, fields, status = fields ? 303 : 200) {
+    const response = await mf.dispatchFetch(origin + path, {
+      method: fields ? "POST" : "GET", headers: { origin, cookie },
+      body: fields && new URLSearchParams(fields), redirect: "manual",
+    });
+    const text = await response.text();
+    assert.equal(response.status, status, path + " returned " + response.status);
+    if (path === "/studio/login") cookie = response.headers.get("set-cookie").split(";")[0];
+    return text;
+  }
+
+  await request("/studio/login", { username, password });
+  const csrf = (await request("/studio")).match(/name="csrf"[^>]*value="([a-f0-9]{64})"/)[1];
+  await request("/studio/settings", {
+    csrf, revision: 0, title: "山海集", headline: "测试", reading_font: "sans",
+    subtitle: "", description: "", footer: "", default_author: "", about: "",
+  });
+  assert.match(await request("/studio"), /<title>山海集 Studio<\/title>/);
+
+  for (const kind of ["articles", "shorts"]) {
+    const article = kind === "articles";
+    const id = randomBytes(16).toString("hex");
+    const base = `/studio/${kind}/${id}`;
+    const edit = base + "/edit";
+    const fields = { csrf, markdown: "正文" };
+    if (article) Object.assign(fields, { title: "文章", slug: "demo", date: "2026/10/23" });
+    await request(`/studio/${kind}/new`, { ...fields, draft_id: id });
+    assert.match(await request(edit), /name="delete"/);
+    const list = await request(article ? "/studio" : "/studio/shorts");
+    assert.match(list, article ? /placeholder="搜索标题、摘要或地址"/ : /placeholder="搜索正文、作者或时间"/);
+    if (article) {
+      assert.match(await request(edit), /placeholder="yyyy\/mm\/dd"/);
+      const header = await bucket.get("studio/v1/drafts/articles/" + id);
+      assert.equal((await header.json()).date, "2026-10-23");
+    }
+
+    const remove = { csrf, revision: 1, markdown: "", delete: 0 };
+    await request(edit, { ...remove, csrf: "bad" }, 403);
+    await request(edit, { ...remove, publish: 0 }, 403);
+    await request(edit, { ...fields, revision: 1 });
+    await request(edit, remove, 409);
+    await request(edit, { ...fields, revision: 2, publish: 0 });
+    assert.doesNotMatch(await request(edit), /name="delete"/);
+    await request(edit, { ...remove, revision: 3, delete: 1 }, 409);
+    await request(base + "/publication", { csrf, generation: 1, action: "withdraw" });
+    await request(edit, { ...remove, revision: 3 }, 409);
+    await request(edit, { ...remove, revision: 3, delete: 2 });
+    await request(edit, undefined, 404);
+    const bodies = await bucket.list({ prefix: `studio/v1/bodies/${kind}/${id}/` });
+    assert.equal(bodies.objects.length, 0);
+  }
+  assert.equal((await bucket.list({ prefix: "studio/v1/control/draft/" })).objects.length, 0);
+});

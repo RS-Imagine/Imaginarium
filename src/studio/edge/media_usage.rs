@@ -45,7 +45,7 @@ pub(super) enum Commit {
     Image(&'static str),
 }
 
-async fn register(repo: &Repository, prefix: &str, bytes: Vec<u8>) -> Result<String> {
+pub(super) async fn register(repo: &Repository, prefix: &str, bytes: Vec<u8>) -> Result<String> {
     let key = format!("{prefix}{}", random_hex::<16>()?);
     repo.0
         .put(&key, bytes)
@@ -60,11 +60,11 @@ pub(super) async fn release(repo: &Repository, key: &str) {
     // A lost acknowledgement must not turn a known committed CAS into a
     // failed save. Retrying is safe only for our own single-use nonce.
     if repo.0.delete(key).await.is_err() && repo.0.delete(key).await.is_err() {
-        worker::console_warn!("Media coordination cleanup failed; check studio/v1/control/media/");
+        worker::console_warn!("Studio coordination cleanup failed; check studio/v1/control/");
     }
 }
 
-async fn pending(repo: &Repository, prefix: &str) -> Result<Vec<String>> {
+pub(super) async fn pending(repo: &Repository, prefix: &str) -> Result<Vec<String>> {
     let page = repo
         .0
         .list()
@@ -286,7 +286,7 @@ pub(super) async fn icon_source(repo: &Repository, id: &str) -> Result<Option<St
 #[derive(Default)]
 pub(super) struct Scan {
     files: HashMap<String, Usage>,
-    pub(super) published_icon: Option<String>,
+    pub(super) brand: site::Branding,
 }
 
 impl Scan {
@@ -323,9 +323,10 @@ pub(super) async fn read(studio: &Studio) -> Result<Scan> {
         site::gallery_settings(studio, true)
     )?;
     let mut scan = roots.pop().ok_or_else(invalid_object)?;
-    scan.published_icon = live
-        .as_ref()
-        .and_then(|(_, settings)| settings.icon_id.clone());
+    scan.brand = site::Branding::from_settings(
+        draft.as_ref().map(|(_, s)| s),
+        live.as_ref().map(|(_, s)| s),
+    );
     for other in roots {
         for (file, usage) in other.files {
             scan.files.entry(file).or_default().extend(usage);

@@ -188,6 +188,9 @@ impl Release {
         if let Some(date) = form.query_selector("#draft-date")? {
             date.set_attribute("readonly", "")?;
         }
+        if let Some(delete) = form.query_selector(".studio-delete-draft")? {
+            delete.remove();
+        }
         if let Some(hint) = form.query_selector("#draft-date-hint")? {
             hint.set_text_content(Some("首次发布后时间固定，撤回后也会保留。"));
         }

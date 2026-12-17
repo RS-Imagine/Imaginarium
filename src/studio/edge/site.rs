@@ -83,34 +83,51 @@ pub(super) fn render_about(
     markdown::render_public(source, &|link| super::media::private_link(base, link))
 }
 
+#[derive(Default)]
+pub(super) struct Branding {
+    pub(super) title: Option<String>,
+    pub(super) icon: Option<String>,
+}
+
+impl Branding {
+    pub(super) fn from_settings(
+        draft: Option<&SiteSettings>,
+        public: Option<&SiteSettings>,
+    ) -> Self {
+        Self {
+            title: draft.or(public).map(|s| s.title.clone()),
+            icon: public.and_then(|s| s.icon_id.clone()),
+        }
+    }
+}
+
 // In-place navigation keeps the existing shell. Only full Studio documents
 // need a branding read; the settings screen already has the public revision.
-pub(super) async fn published_icon(studio: &Studio) -> Option<String> {
+pub(super) async fn published_brand(studio: &Studio) -> Branding {
     if studio.swap {
-        return None;
+        return Branding::default();
     }
-    published(studio).await.ok()?.icon_id
+    Branding::from_settings(None, published(studio).await.ok().as_ref())
 }
 
 // The editor can preview the draft font and offer its default author. Only the
 // public site supplies the shell icon; selecting no byline still posts no names.
-pub(super) async fn preview_style(
-    studio: &Studio,
-) -> Result<(ReadingFont, Option<String>, String)> {
-    let (settings, icon) = if studio.swap {
-        (draft_settings(studio).await?, None)
+pub(super) async fn preview_style(studio: &Studio) -> Result<(ReadingFont, Branding, String)> {
+    let (settings, brand) = if studio.swap {
+        (draft_settings(studio).await?, Branding::default())
     } else {
         let (draft, public) = futures_util::join!(version(studio, PRIVATE), published(studio));
-        match draft? {
-            Some((_, draft)) => (draft.settings, public.ok().and_then(|s| s.icon_id)),
-            None => {
-                let mut public = public?;
-                let icon = public.icon_id.take();
-                (public, icon)
-            }
-        }
+        let draft = draft?.map(|(_, row)| row.settings);
+        let brand = Branding::from_settings(draft.as_ref(), public.as_ref().ok());
+        (
+            match draft {
+                Some(s) => s,
+                None => public?,
+            },
+            brand,
+        )
     };
-    Ok((settings.reading_font, icon, settings.default_author))
+    Ok((settings.reading_font, brand, settings.default_author))
 }
 
 pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Response> {
@@ -171,9 +188,10 @@ async fn show(
     let published = published.map(|(_, v)| v);
     let draft = draft.map(|(_, v)| v);
     let public_revision = published.as_ref().map_or(0, |row| row.revision);
-    let public_icon = published
-        .as_ref()
-        .and_then(|row| row.settings.icon_id.clone());
+    let brand = Branding::from_settings(
+        draft.as_ref().map(|row| &row.settings),
+        published.as_ref().map(|row| &row.settings),
+    );
     let public_author = published
         .as_ref()
         .map(|v| v.settings.default_author.clone())
@@ -352,7 +370,7 @@ async fn show(
                 {media_picker()}
             }
         },
-        public_icon,
+        brand,
     )
 }
 

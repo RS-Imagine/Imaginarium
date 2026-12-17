@@ -85,6 +85,9 @@ impl Shell {
             ("false", "沉浸写作", "studio-immersive")
         } else {
             form.set_attribute("data-immersive", &view)?;
+            if view == "info" {
+                self.set_view("write");
+            }
             let target = if view == "preview" {
                 "studio-live-page"
             } else {

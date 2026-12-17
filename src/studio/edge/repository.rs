@@ -280,6 +280,74 @@ impl Repository {
             .map(|(_, header)| header))
     }
 
+    // R2 DELETE cannot test an ETag. Coordinate the two pointer writes
+    // (save and publication) with deletion, just as for gallery images.
+    // Writers can still race one another using their existing conditional PUTs.
+    pub(super) async fn draft_write(
+        &self,
+        kind: Kind,
+        id: &str,
+        write: impl Future<Output = Result<Commit>>,
+    ) -> Result<Commit> {
+        let prefix = format!("{PREFIX}/control/draft/{}/{id}/", kind.segment());
+        let key = media_usage::register(self, &format!("{prefix}write/"), vec![]).await?;
+        let result = match media_usage::pending(self, &format!("{prefix}delete/")).await {
+            // An ambiguous PUT must keep its guard against deletion.
+            Ok(keys) if keys.is_empty() => Ok(write.await?),
+            Ok(_) => Ok(Commit::Conflict),
+            Err(error) => Err(error),
+        };
+        media_usage::release(self, &key).await;
+        result
+    }
+
+    pub(super) async fn delete_draft(
+        &self,
+        kind: Kind,
+        id: &str,
+        revision: u64,
+        generation: u64,
+        token_hash: &str,
+    ) -> Result<Commit> {
+        let prefix = format!("{PREFIX}/control/draft/{}/{id}/", kind.segment());
+        let guard = media_usage::register(self, &format!("{prefix}delete/"), vec![]).await?;
+        let mut deleting = false;
+        let result = async {
+            let pending = media_usage::pending(self, &prefix).await?;
+            if pending.len() != 1 || pending[0] != guard {
+                return Ok(Commit::Conflict);
+            }
+            let (header, state) =
+                futures_util::try_join!(self.draft_header(kind, id), self.publication(kind, id))?;
+            let Some(header) = header.filter(|h| h.revision == revision) else {
+                return Ok(Commit::Conflict);
+            };
+            if state.visible.is_some() || state.generation != generation {
+                return Ok(Commit::Conflict);
+            }
+            let body = body_key(kind, id, &header.body_id)?;
+            if self.session(token_hash).await?.is_none() {
+                return Ok(Commit::Revoked);
+            }
+
+            // Never touch withdrawn gates, address claims or gallery images.
+            // Only the immutable, revision-specific body is safe to retry.
+            deleting = true;
+            self.0.delete(format!("{}{id}", draft_prefix(kind))).await?;
+            deleting = false;
+            if self.0.delete(&body).await.is_err() {
+                self.0.delete(&body).await?;
+            }
+            Ok(Commit::Saved)
+        }
+        .await;
+        // An unacknowledged pointer DELETE could still arrive at R2.
+        if !deleting {
+            media_usage::release(self, &guard).await;
+        }
+        result
+    }
+
     pub(super) async fn save(
         &self,
         kind: Kind,
@@ -365,7 +433,11 @@ impl Repository {
             .only_if(condition)
             .execute();
         let result = self
-            .commit_media(&refs, token_hash, async { Ok(true) }, put)
+            .draft_write(
+                kind,
+                id,
+                self.commit_media(&refs, token_hash, async { Ok(true) }, put),
+            )
             .await?;
         if !matches!(result, Commit::Saved) {
             let _ = self.0.delete(&content).await;
