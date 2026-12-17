@@ -366,7 +366,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             }
             section { class: "panel glass-surface studio-editor glass-reading", aria_label: "私有图片库",
                 p { class: "studio-muted", "只能删除未引用的图片，删除后无法恢复。" }
-                if param("renamed").is_some() { p { role: "status", "图片名称已保存。" } }
+                if param("renamed").is_some() { p { id: "studio-rename-confirmation", role: "status", "图片名称已保存。" } }
                 {content}
             }
         },

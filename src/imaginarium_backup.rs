@@ -149,6 +149,7 @@ fn allowed_field(kind: RecordKind, key: &str) -> bool {
             "visible"
                 | "image_refs"
                 | "characters"
+                | "words"
                 | "title"
                 | "summary"
                 | "slug"

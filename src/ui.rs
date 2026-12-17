@@ -67,8 +67,10 @@ pub(crate) fn Document(
 ) -> Element {
     const ASSETS: &str = env!("READER_ASSET_BASE");
     let document_title = match title.as_deref() {
-        Some(title) => format!("{title} · {}", site.title),
-        None => site.title.clone(),
+        // Site sections share the configured title, including when the shell
+        // swaps them in place. Keep a distinct title for permalinks and errors.
+        Some(title) if share.is_some() || route.is_empty() => format!("{title} · {}", site.title),
+        _ => site.title.clone(),
     };
     use_context_provider(|| site.clone());
     let language = (site.title == SITE_NAME).then_some(SITE_NAME_LANG);
@@ -621,7 +623,7 @@ pub(crate) fn article_layout(
     headings: &[markdown::Heading],
     authors: &str,
     published: Element,
-    characters: &str,
+    words: &str,
 ) -> Element {
     rsx! {
         div { class: "reader-columns article-layout",
@@ -644,7 +646,11 @@ pub(crate) fn article_layout(
                     }
                 }
                 section { class: "panel glass-surface article-info", aria_labelledby: "article-info-title",
-                    h2 { id: "article-info-title", "关于这篇文章" }
+                    div { class: "article-tools",
+                        h2 { id: "article-info-title", "关于这篇文章" }
+                        button { r#type: "button", class: "tap-link reader-button", id: "article-copy", hidden: true, "复制链接" }
+                    }
+                    span { id: "article-copy-result", role: "status" }
                     dl {
                         if !authors.is_empty() {
                             div {
@@ -658,7 +664,7 @@ pub(crate) fn article_layout(
                         }
                         div {
                             dt { "字数" }
-                            dd { "{characters}" }
+                            dd { "{words}" }
                         }
                         div { id: "article-progress", hidden: true,
                             dt { "阅读进度" }

@@ -132,6 +132,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             Some("backup") => ("backup", None),
             Some("saved") => ("", Some("网站信息已保存为草稿，公开站点未改变。")),
             Some("icon") => ("appearance", Some("图标已保存到草稿，发布后读者可见。")),
+            Some("icon-unchanged") => ("appearance", Some("图标与草稿一致，无需更改。")),
             Some("icon-reset") => (
                 "appearance",
                 Some("图标已从草稿移除，发布后公开图标才会消失。"),
@@ -211,7 +212,9 @@ async fn show(
             section { class: "studio-settings", aria_labelledby: "site-identity",
                 h1 { id: "site-identity", "网站设置" }
                 if let Some(notice) = notice {
-                    p { class: "studio-setting-notice", role: if status == 200 { "status" } else { "alert" }, "{notice}" }
+                    p { class: "studio-setting-notice", "data-saved-group": "{open}",
+                        role: if status == 200 { "status" } else { "alert" }, "{notice}"
+                    }
                 }
                 // The eight text and font controls share a single versioned draft.
                 // Separate forms for icons, avatars and backup never nest inside it.
@@ -537,7 +540,7 @@ pub(super) async fn change_icon(
         ),
     };
     if settings.icon_id == icon_id {
-        return redirect("/studio/settings");
+        return redirect("/studio/settings?status=icon-unchanged");
     }
     let status = if icon_id.is_some() {
         "icon"

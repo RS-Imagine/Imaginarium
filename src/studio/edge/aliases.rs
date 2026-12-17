@@ -132,7 +132,7 @@ pub(super) async fn save(
         "旧链接已登记",
         rsx! {
             section { class: "panel glass-surface studio-editor glass-reading",
-                h1 { "旧链接已登记" }
+                h1 { id: "studio-alias-confirmation", "旧链接已登记" }
                 p { role: "status", code { "{old_path}" } }
                 p { "仅当这篇稿件已发布，旧链接才会跳到当前公开地址。撤回后旧链接也不会暴露内容。" }
                 a { class: "studio-button", href: context.publication_url(id), "返回管理发布" }

@@ -890,7 +890,7 @@ pub(super) fn editor(
                     }
                     if !short {
                         footer { class: "studio-article-count studio-muted",
-                            span { id: "studio-article-count", "{fields.markdown.chars().count()} 字符" }
+                            span { id: "studio-article-count", {crate::word_count::editor_label(&fields.markdown)} }
                             span { "Markdown" }
                         }
                     }

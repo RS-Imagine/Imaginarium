@@ -4,6 +4,8 @@
 mod calendar;
 #[path = "../../../src/content_switch.rs"]
 mod content_switch;
+#[path = "history.rs"]
+mod history;
 #[path = "outline.rs"]
 mod outline;
 #[path = "progress.rs"]
@@ -11,6 +13,7 @@ mod progress;
 #[path = "search.rs"]
 mod search;
 
+use history::Visit;
 use search::Search;
 
 use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_with_timeout};
@@ -223,7 +226,8 @@ pub fn start() -> Result<()> {
         })?;
     }
     // Without native modal support the ordinary GET links and form still work.
-    let search = Search::install(&shell).ok();
+    let restored = Search::install(&shell).ok();
+    let search = restored.clone();
     let s = shell.clone();
     listen(&shell.document, "click", move |event| {
         if let Some(mouse) = event.dyn_ref::<MouseEvent>() {
@@ -259,7 +263,10 @@ pub fn start() -> Result<()> {
         })?;
     }
     let s = shell.clone();
-    listen(&shell.window, "popstate", move |_| s.cancel())?;
+    shell.traverse(restored.as_ref(), true);
+    listen(&shell.window, "popstate", move |_| {
+        s.traverse(restored.as_ref(), false)
+    })?;
     shell.nav.set_attribute("data-shell", "ready")
 }
 
@@ -343,6 +350,16 @@ impl Shell {
         if let Some(button) = self.document.get_element_by_id("article-copy") {
             let _ = button.remove_attribute("hidden");
         }
+        if self.has_source() {
+            for selector in [".article-reading .read-back", ".article-footer a"] {
+                if let Ok(Some(link)) = self.document.query_selector(selector)
+                    && let Some(label) = link.last_child()
+                {
+                    label.set_text_content(Some("返回上一页"));
+                    let _ = link.set_attribute("data-reader-back", "");
+                }
+            }
+        }
         self.progress
             .replace(progress::Progress::attach(&self.window, &self.document));
     }
@@ -392,6 +409,14 @@ impl Shell {
         let Some(raw) = link.get_attribute("href") else {
             return;
         };
+        if link.has_attribute("data-reader-back")
+            && self.has_source()
+            && self.history.back().is_ok()
+        {
+            event.prevent_default();
+            self.cancel();
+            return;
+        }
         if link.has_attribute("data-month-step") && calendar::step(&link).is_ok() {
             event.prevent_default();
             self.cancel();
@@ -440,7 +465,7 @@ impl Shell {
         if link.matches(".author-chip").unwrap_or(false)
             && let Some((next, desired)) = author_toggle(&link)
         {
-            self.read(next, String::new(), desired);
+            self.read(next, String::new(), desired, Visit::Follow);
             return;
         }
         if let Some(search) = search
@@ -484,21 +509,30 @@ impl Shell {
         } else {
             next
         };
-        if path != current || hash != self.window.location().hash()? {
-            self.history.replace_state_with_url(
-                &JsValue::NULL,
-                "",
-                Some(&format!("{path}{hash}")),
-            )?;
+        let same_view = next == *self.current.borrow();
+        if path != current
+            || hash != self.window.location().hash()?
+            || !same_view && !self.history.state()?.is_null()
+        {
+            // Headings don't create entries or erase an article's return point.
+            let state = self.replacement(next);
+            self.history
+                .replace_state_with_url(&state, "", Some(&format!("{path}{hash}")))?;
         }
         Ok(())
     }
 
     fn navigate(self: &Rc<Self>, next: String, hash: String) {
-        self.read(next, hash, Vec::new());
+        self.read(next, hash, Vec::new(), Visit::Follow);
     }
 
-    fn read(self: &Rc<Self>, next: String, hash: String, filters: Vec<(Element, bool)>) {
+    fn read(
+        self: &Rc<Self>,
+        next: String,
+        hash: String,
+        filters: Vec<(Element, bool)>,
+        visit: Visit,
+    ) {
         if hash.is_empty()
             && self
                 .loading
@@ -509,7 +543,10 @@ impl Shell {
             return;
         }
         self.cancel();
-        if *self.current.borrow() == next && !next.starts_with("/search/") {
+        if !matches!(visit, Visit::Traverse(..))
+            && *self.current.borrow() == next
+            && !next.starts_with("/search/")
+        {
             let _ = self.replace_address(&next, &hash);
             if filters.is_empty() {
                 self.position(&hash);
@@ -590,9 +627,15 @@ impl Shell {
             let _ = shell.status.remove_attribute("data-im-reading");
             shell.status.set_text_content(None);
             if result
-                .and_then(|page| shell.commit(&next, &hash, page))
+                .and_then(|page| shell.commit(&next, &hash, page, &visit))
                 .is_err()
             {
+                if matches!(visit, Visit::Traverse(..)) {
+                    // The browser has moved already. Don't leave stale content
+                    // under its new URL if an entry has since been withdrawn.
+                    let _ = shell.window.location().replace(&format!("{next}{hash}"));
+                    return;
+                }
                 shell.status.set_text_content(Some("暂时无法读取，"));
                 if let Ok(link) = shell.document.create_element("a") {
                     link.set_text_content(Some("重试"));
@@ -646,7 +689,7 @@ impl Shell {
         }
     }
 
-    fn commit(&self, next: &str, hash: &str, page: Document) -> Result<()> {
+    fn commit(&self, next: &str, hash: &str, page: Document, visit: &Visit) -> Result<()> {
         // Never adopt a redirect, error page, arbitrary head or script.
         required(page.query_selector("body.reader-site > #view-status")?)?;
         let canonical = required(page.query_selector("head link[rel=canonical]")?)?;
@@ -684,7 +727,7 @@ impl Shell {
         const META: &str = "head meta[name=description],head meta[property^='og:'],head meta[name^='twitter:'],head link[rel=canonical]";
         let metadata = page.query_selector_all(META)?;
         main.set_attribute("data-im-enter", "")?;
-        self.replace_address(next, hash)?;
+        self.record(next, hash, visit)?;
         // Keep an identical sidebar connected across list/filter/archive swaps,
         // including its focus. Never reuse a changed response or stale site text.
         let main = if let Some(context) =
@@ -748,7 +791,8 @@ impl Shell {
                 link.remove_attribute("aria-current")?;
             }
         }
-        if let Some(id) = author
+        if !matches!(visit, Visit::Traverse(..))
+            && let Some(id) = author
             && let Some(chip) = main.query_selector(&format!("a[data-im-author='{id}']"))?
         {
             content_switch::focus(chip.unchecked_ref());
@@ -756,7 +800,7 @@ impl Shell {
             if move_focus {
                 let _ = main.unchecked_ref::<HtmlElement>().focus();
             }
-            self.position(hash);
+            self.restore(visit, hash);
         }
         self.article_controls();
         Ok(())

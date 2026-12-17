@@ -34,3 +34,5 @@ mod studio_live_client;
 pub mod theme;
 #[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
 pub mod ui;
+#[cfg(target_arch = "wasm32")]
+mod word_count;

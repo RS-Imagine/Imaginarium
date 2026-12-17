@@ -33,7 +33,7 @@ rules = [
     (rf"drafts/{section}/{ident}", "title summary updated revision date authors image_refs"),
     (rf"bodies/{section}/{ident}/{ident}\.md", ""),
     (rf"publication/state/{section}/{ident}\.json",
-     "visible image_refs characters title summary slug authors published_at first_published_at date updated short_body"),
+     "visible image_refs characters words title summary slug authors published_at first_published_at date updated short_body"),
     (rf"publication/names/{section}/(?!(?:calendar|{ident})\.json)[a-zA-Z0-9_-]{{1,100}}\.json", ""),
     (rf"publication/snapshots/{section}/{ident}/{ident}\.json", ""),
     (rf"media/{ident}\.(?:png|jpg|gif|webp|avif|bmp|ico)", "filename width height layout_size"),

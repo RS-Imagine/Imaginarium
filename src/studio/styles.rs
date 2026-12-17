@@ -1981,10 +1981,29 @@ fn publish_action(css: &mut String) {
 .studio-publish:is(:active,[data-release=pending],[data-release=done]) .studio-publish-drop {
   translate:-.25rem; background:none; box-shadow:none;
 }
+#studio-workspace-status:has(> span) {
+  position:fixed; z-index:102; inset-inline:0; bottom:max(6.5rem,calc(5.75rem + env(safe-area-inset-bottom)));
+  margin:auto; width:fit-content; max-width:min(24rem,calc(100vw - 1.5rem)); height:auto;
+  clip-path:none; pointer-events:none; visibility:visible; border:1px solid var(--line);
+  padding:.65rem 1rem; border-radius:1.25rem; color:var(--accent); background:var(--paper);
+  box-shadow:0 3px 12px var(--im-shadow); text-wrap:pretty;
+}
+@media (min-width:62rem) {
+  #studio-workspace-status:has(> span) { bottom:1.5rem; }
+}
 .studio-publish[aria-disabled=true] { cursor:default; }
 .studio-publish[data-release=pending] { cursor:progress; }
 .studio-publish[data-release=pending] svg,.studio-publish[data-release=done] .publish-arrow { display:none; }
 .studio-publish[data-release=done] .publish-check { display:inline; }
+/* Preserve dimensions and accessible labels even on small touch targets. */
+.studio button[aria-busy=true]:not(.studio-publish) {
+  position:relative; cursor:progress; -webkit-text-fill-color:transparent;
+}
+.studio button[aria-busy=true]:not(.studio-publish) > * { visibility:hidden; }
+.studio button[aria-busy=true]:not(.studio-publish)::after {
+  position:absolute; inset:0; margin:auto; height:1rem; pointer-events:none;
+}
+.studio button[aria-busy=true]:not(.studio-publish)::after,
 .studio-publish[data-release=pending] .studio-publish-drop::before {
   content:""; width:1rem; aspect-ratio:1; border-radius:50%;
   border:2px solid color-mix(in srgb,currentColor 35%,transparent); border-top-color:currentColor;
@@ -1993,6 +2012,7 @@ fn publish_action(css: &mut String) {
   .studio-publish::before { transition:right .27s var(--im-ease); }
   .studio-publish-drop { transition:translate .26s var(--im-ease),box-shadow .21s; }
   .studio-publish[data-release=pending] .studio-publish-drop { animation:im-drop-join .28s both; }
+  .studio button[aria-busy=true]:not(.studio-publish)::after,
   .studio-publish[data-release=pending] .studio-publish-drop::before { animation:im-release-spin .75s linear infinite; }
   .studio-publish[data-release=done] { animation:im-release-pulse .53s var(--im-ease); }
   .studio-publish[data-release=done] .publish-check { stroke-dasharray:22; animation:im-release-check .35s ease-out; }

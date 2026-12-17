@@ -2,7 +2,6 @@
 //! The caller must enforce publication visibility and bound source size before
 //! indexing. This module never looks up or serves data itself.
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
 /// Store this with the snapshot (or under the same immutable version key).
@@ -13,53 +12,16 @@ pub(crate) struct SearchText(String);
 
 impl SearchText {
     pub(crate) fn from_public_markdown(markdown: &str) -> Self {
-        // Keep in step with markdown::render_public; unsupported extensions
-        // should be searchable as the literal text that the reader sees.
-        let options = Options::ENABLE_TABLES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_HEADING_ATTRIBUTES;
         let mut out = PlainText::default();
-        let mut images = 0usize;
-        for event in Parser::new_ext(markdown, options) {
-            match event {
-                // Never index image destinations or alternate text.
-                Event::Start(Tag::Image { .. }) => {
-                    images += 1;
-                    out.gap();
-                }
-                Event::End(TagEnd::Image) => {
-                    images -= 1;
-                    out.gap();
-                }
-                _ if images != 0 => {}
-                Event::Text(text) | Event::Code(text) => out.push(&text),
-                Event::SoftBreak
-                | Event::HardBreak
-                | Event::Rule
-                | Event::Html(_)
-                | Event::InlineHtml(_)
-                | Event::End(
-                    TagEnd::Paragraph
-                    | TagEnd::Heading(_)
-                    | TagEnd::BlockQuote(_)
-                    | TagEnd::CodeBlock
-                    | TagEnd::Item
-                    | TagEnd::List(_)
-                    | TagEnd::TableCell
-                    | TagEnd::TableRow
-                    | TagEnd::Table,
-                ) => out.gap(),
-                // Do not split continuous text at inline emphasis or link
-                // boundaries: 中国**地震**局 is still searchable as 中国地震局.
-                _ => {}
-            }
-        }
+        crate::word_count::visible_text(markdown, |chunk| match chunk {
+            Some(text) => out.push(text),
+            None => out.gap(),
+        });
         Self(out.value)
     }
 
-    /// Count visible Unicode characters, excluding whitespace, link targets and image metadata.
-    pub(crate) fn characters(&self) -> usize {
-        self.0.chars().filter(|c| !c.is_whitespace()).count()
+    pub(crate) fn words(&self) -> usize {
+        crate::word_count::from_plain_text(&self.0)
     }
 
     /// Up to 36 chars before and 76 chars after the first match, preserving

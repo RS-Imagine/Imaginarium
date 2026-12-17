@@ -1377,7 +1377,13 @@ fn article_index_styles(css: &mut String) {
     css.push_str(
         r#"
 .article-catalog .article-link h2 { font-size: clamp(1.12rem, 2vw, 1.4rem); }
-.article-tools button { border: none; cursor: pointer; font: inherit; color: var(--accent); }
+.article-info .article-tools {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px 8px; margin-bottom: 10px;
+}
+.article-info .article-tools h2 { margin: 0; }
+.article-tools button { border: none; cursor: pointer; font: inherit; font-size: .8125rem; color: var(--accent); min-height: 44px; }
+#article-copy-result:not(:empty) { display: block; margin-block: 8px; font-size: .8125rem; color: var(--muted); }
 .article-tools button[hidden], .article-info #article-progress[hidden] { display: none; }
 #article-copy-result { overflow-wrap: anywhere; user-select: all; }
 "#,
@@ -1855,10 +1861,15 @@ body:has(.dock-actions:popover-open) .reading-actions { visibility: hidden; }
   .article-layout .article-info { max-block-size: 30dvh; }
 }
 @media (width < 64rem) {
+  /* The narrow layout places sharing after the body, clear of the floating
+     outline controls. Do not repeat the article header's metadata there. */
+  .article-context { display: contents; }
+  .article-context .contents, .article-context .article-info dl,
+  .article-context .article-info:has(#article-copy[hidden]) { display: none; }
+  .article-context .article-info { padding: 12px 64px 12px 18px; }
+  .article-context .article-tools { margin: 0; }
   @supports selector(:popover-open) {
     html:has(#article_outline) { scrollbar-gutter: stable; }
-    .article-context { display: contents; }
-    .article-context .article-info, .article-context .contents:not(:popover-open) { display: none; }
     :is(.reading-actions, .contents-header) button { display: inline-flex; }
     .article-context .contents:popover-open {
       position: fixed; inset: auto 0 max(14px,env(safe-area-inset-bottom)); margin: 0 auto;

@@ -131,7 +131,10 @@ pub(super) async fn manage(
             section { class: "panel glass-surface studio-preview-panel studio-publication-panel glass-lifted", aria_labelledby: "publication-title",
                 header { class: "studio-preview-heading",
                     h2 { id: "publication-title", "{title}" }
-                    p { class: "studio-muted", "{status}" }
+                    p { class: "studio-muted",
+                        id: (live.is_none() && state.generation > 0).then_some("studio-withdraw-confirmation"),
+                        "{status}"
+                    }
                 }
                 if let Some((_, message)) = notice {
                     p { class: "studio-save-error", role: "alert", "{message}" }
@@ -400,7 +403,12 @@ async fn read_page(
             // No author filter here: start loading the visible notes as soon
             // as their index arrives, independently of site settings.
             let ((articles, _), site, (notes, short_count)) = try_join!(
-                catalog(studio, Kind::Article),
+                async {
+                    let (mut articles, more) = catalog(studio, Kind::Article).await?;
+                    let end = articles.len().min(HOME_ARTICLES);
+                    resolve_article_words(studio, &mut articles[..end], 3).await;
+                    Ok::<_, worker::Error>((articles, more))
+                },
                 site::published(studio),
                 async {
                     let (shorts, _) = catalog(studio, Kind::Short).await?;
@@ -777,7 +785,7 @@ fn home(
                                 a { href: detail_path(Kind::Article,&article.key), "{article.title}" }
                             }
                             if !article.summary.is_empty() { p { class: "feature-summary", "{article.summary}" } }
-                            {article_byline(article.dates, article.characters)}
+                            {article_byline(article.dates, article.words)}
                             {avatars.links(Kind::Article, &article.key, listed_authors(article, site))}
                             a { class: "tap-link feature-read", href: detail_path(Kind::Article,&article.key),
                                 "阅读全文" span { aria_hidden: "true", "→" }
@@ -787,7 +795,7 @@ fn home(
                     if articles.len() > 1 {
                         section { class: "panel glass-surface more-articles",
                             h2 { "更多文章" }
-                            {article_cards(&articles[1..articles.len().min(5)],false,site,&mut avatars)}
+                            {article_cards(&articles[1..articles.len().min(HOME_ARTICLES)],false,site,&mut avatars)}
                         }
                     }
                 }
@@ -833,7 +841,7 @@ fn article_cards(
                     {crate::ui::article_card_link(
                         &detail_path(Kind::Article, &entry.key),
                         &entry.title, if index { "" } else { &entry.summary },
-                        article_byline(entry.dates, entry.characters), index,
+                        article_byline(entry.dates, entry.words), index,
                     )}
                     {avatars.links(Kind::Article, &entry.key, listed_authors(entry, site))}
                 }
@@ -954,6 +962,7 @@ impl AuthorFilter {
     }
 }
 
+const HOME_ARTICLES: usize = 5;
 const ARTICLE_PAGE_SIZE: usize = 10;
 const SHORT_PAGE_SIZE: usize = 3;
 const CATALOG_BATCH: u32 = 128;
@@ -1034,7 +1043,7 @@ async fn read_numbered(
                 if let Some((canonical, snapshot)) = studio.data.published(kind, &row.id).await?
                     && canonical == row.key
                 {
-                    row.characters = Some(snapshot.characters());
+                    row.words = Some(snapshot.words());
                     row.authors = Some(
                         snapshot
                             .fields
@@ -1074,6 +1083,16 @@ async fn read_numbered(
     article_index(studio, view, rows, page, partial, filter, &site).await
 }
 
+// Resolve just the visible cards. Never read drafts, rewrite old gates
+// or show an obsolete character count when a legacy lookup is unavailable.
+async fn resolve_article_words(studio: &Studio, rows: &mut [PublishedEntry], concurrency: usize) {
+    stream::iter(rows.iter_mut().filter(|row| row.words.is_none()))
+        .for_each_concurrent(concurrency, |row| async move {
+            let _ = studio.data.fill_article_words(row).await;
+        })
+        .await;
+}
+
 async fn article_index(
     studio: &Studio,
     view: ReaderView,
@@ -1092,27 +1111,7 @@ async fn article_index(
     let offset = (page - 1) * ARTICLE_PAGE_SIZE;
     let end = total.min(offset + ARTICLE_PAGE_SIZE);
     let rows = &mut entries[offset..end];
-    // Older native gates have no count. Resolve only this page, from the visible
-    // snapshots (never a private draft), without writing anything back on a read.
-    stream::iter(rows.iter_mut().filter(|row| row.characters.is_none()))
-        .for_each_concurrent(4, |row| async move {
-            if let Ok(Some((canonical, snapshot))) = studio.data.published(kind, &row.id).await
-                && canonical == row.key
-            {
-                row.characters = Some(snapshot.characters());
-                if row.authors.is_none() {
-                    row.authors = Some(
-                        snapshot
-                            .fields
-                            .byline()
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect(),
-                    );
-                }
-            }
-        })
-        .await;
+    resolve_article_words(studio, rows, 4).await;
     let query = filter.query(None);
     let location = |p| numbered_path(kind, p) + &query;
     reader_document(
@@ -1181,7 +1180,9 @@ async fn read_list(
                 .published_page(kind, cursor.clone(), SHORT_PAGE_SIZE as u32)
                 .await
         } else {
-            studio.data.published_list(kind, cursor.clone()).await
+            let (mut rows, next) = studio.data.published_list(kind, cursor.clone()).await?;
+            resolve_article_words(studio, &mut rows, 4).await;
+            Ok((rows, next))
         }
     })?;
     let filter = AuthorFilter::new(&entries, &site, BTreeSet::new());
@@ -1454,24 +1455,12 @@ fn public_time(dates: PublishedDates) -> Element {
     rsx! { SavedTime { at: dates.at } }
 }
 
-fn count_label(n: usize) -> String {
-    let digits = n.to_string();
-    let mut label = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            label.push(',');
-        }
-        label.push(c);
-    }
-    format!("{label} 字")
-}
-
 fn article_byline(dates: PublishedDates, count: Option<usize>) -> Element {
     rsx! {
         div { class: "byline",
             {public_time(dates)}
             if let Some(n) = count {
-                span { "全文 " {count_label(n)} }
+                span { "字数 " {crate::word_count::format_number(n)} }
             }
             if let Some(updated) = dates.updated.filter(|d| Some(*d) != dates.article_day) {
                 span { "更新于 " time { datetime: "{updated}", "{updated}" } }
@@ -1530,17 +1519,13 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
     };
     let detail =
         |page| Response::from_html(ui::reading(title, &path, page, Some(preview), view, &site));
-    let count = snapshot.characters();
+    let count = snapshot.words();
     let article = crate::ui::article_reading(
         title,
         &snapshot.fields.summary,
         rsx! {
             {authors::Avatars::default().links(kind, &canonical, authors.iter().copied())}
             {article_byline(dates, Some(count))}
-            div { class: "article-tools byline",
-                button { r#type: "button", class: "tap-link reader-button", id: "article-copy", hidden: true, "复制链接" }
-                span { id: "article-copy-result", role: "status" }
-            }
         },
         &rendered,
         list_path(kind),
@@ -1551,7 +1536,7 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
         &rendered.headings,
         &authors.join("、"),
         public_time(dates),
-        &count_label(count),
+        &crate::word_count::format_number(count),
     );
     detail(layout)
 }

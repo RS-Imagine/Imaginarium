@@ -166,6 +166,9 @@ fn render_markdown(
         ("main".to_owned(), 2usize),
         ("contents-title".to_owned(), 2),
         ("article-info-title".to_owned(), 2),
+        ("article-copy".to_owned(), 2),
+        ("article-copy-result".to_owned(), 2),
+        ("article-progress".to_owned(), 2),
     ]);
     let mut links = Vec::new();
     let mut images = Vec::new();

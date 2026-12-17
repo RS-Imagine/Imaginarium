@@ -41,6 +41,27 @@ struct Load {
     auto: bool,
     logout: bool,
     release: Option<Release>,
+    submitter: Option<HtmlElement>,
+    confirmation: Option<&'static str>,
+}
+
+// Keep the native label, focus and button dimensions. The request owns its
+// visual state, including when an obsolete read is aborted or a POST fails.
+struct PendingButton(Element);
+
+impl PendingButton {
+    fn start(button: &Element) -> Self {
+        let _ = button.set_attribute("aria-busy", "true");
+        let _ = button.set_attribute("aria-disabled", "true");
+        Self(button.clone())
+    }
+}
+
+impl Drop for PendingButton {
+    fn drop(&mut self) {
+        let _ = self.0.remove_attribute("aria-busy");
+        let _ = self.0.remove_attribute("aria-disabled");
+    }
 }
 
 const EDITOR_FIELDS: &[&str] = &[
@@ -68,6 +89,8 @@ struct Shell {
     edited_while_posting: Cell<bool>,
     composing: Cell<bool>,
     short_list_read: Cell<bool>,
+    word_timer: Cell<Option<i32>>,
+    word_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     search_timer: Cell<Option<i32>>,
     search_callback: RefCell<Option<Closure<dyn FnMut()>>>,
     search_form: RefCell<Option<HtmlFormElement>>,
@@ -109,6 +132,8 @@ fn start() -> Result<()> {
         edited_while_posting: Cell::new(false),
         composing: Cell::new(false),
         short_list_read: Cell::new(false),
+        word_timer: Cell::new(None),
+        word_callback: RefCell::new(None),
         search_timer: Cell::new(None),
         search_callback: RefCell::new(None),
         search_form: RefCell::new(None),
@@ -121,6 +146,20 @@ fn start() -> Result<()> {
         split: RefCell::new(None),
         preview_observer: RefCell::new(None),
     });
+    let weak = Rc::downgrade(&shell);
+    *shell.word_callback.borrow_mut() = Some(Closure::<dyn FnMut()>::new(move || {
+        let Some(s) = weak.upgrade() else { return };
+        s.word_timer.set(None);
+        if !s.composing.get()
+            && let Some(count) = s.doc.get_element_by_id("studio-article-count")
+            && let Some(source) = s
+                .doc
+                .get_element_by_id("draft-markdown")
+                .and_then(|x| x.dyn_into::<HtmlTextAreaElement>().ok())
+        {
+            count.set_text_content(Some(&crate::word_count::editor_label(&source.value())));
+        }
+    }));
     let weak = Rc::downgrade(&shell);
     *shell.search_callback.borrow_mut() = Some(Closure::<dyn FnMut()>::new(move || {
         let Some(s) = weak.upgrade() else {
@@ -626,7 +665,7 @@ impl Shell {
             .filter(|button| button.matches(".studio-publish").unwrap_or(false))
             .map(|button| Release::new(button, &url, &data))
             .transpose()?;
-        if let Some(submitter) = submitter
+        if let Some(submitter) = &submitter
             && let Some(name) = submitter.get_attribute("name").filter(|s| !s.is_empty())
         {
             data.append_with_str(&name, &submitter.get_attribute("value").unwrap_or_default())?;
@@ -656,14 +695,41 @@ impl Shell {
                 None
             }
         };
-        let logout = posting && url.pathname() == "/studio/logout";
+        let path = url.pathname();
+        let logout = posting && path == "/studio/logout";
+        let draft = form.id() == "studio-edit-form";
+        // Ctrl/Cmd+S has no native submitter. Never animate a manual action
+        // for background autosaves or take over the publication receipt UI.
+        let submitter = if auto || release.is_some() {
+            None
+        } else if draft && submitter.is_none() {
+            form.query_selector("button[type=submit]:not([name])")?
+                .and_then(|button| button.dyn_into().ok())
+        } else {
+            submitter
+        };
+        let confirmation = match path.as_str() {
+            _ if !posting || release.is_some() || auto => None,
+            "/studio/media" => Some("#studio-rename-confirmation"),
+            "/studio/settings" => Some("[data-saved-group=''][role=status]"),
+            "/studio/settings/icon" | "/studio/settings/icon/reset" => {
+                Some("[data-saved-group=appearance][role=status]")
+            }
+            "/studio/authors" => Some("[data-saved-group=byline][role=status]"),
+            _ if draft && !withdraw => Some("#studio-save-confirmation"),
+            _ if path.ends_with("/legacy-link") => Some("#studio-alias-confirmation"),
+            _ if path.ends_with("/publication") => Some("#studio-withdraw-confirmation"),
+            _ => None,
+        };
         self.load(
             url,
             body,
             Load {
                 posting,
                 search,
-                draft: form.id() == "studio-edit-form",
+                draft,
+                submitter,
+                confirmation,
                 withdraw,
                 auto,
                 logout,
@@ -984,10 +1050,15 @@ impl Shell {
         {
             let _ = main.set_attribute("aria-busy", "true");
         }
+        let pending = mode
+            .submitter
+            .as_ref()
+            .map(|button| PendingButton::start(button));
         let before = self.editor_values();
         spawn_local(async move {
             let url_path = url.pathname();
             let result = s.receive(url, body, mode.posting, false).await;
+            drop(pending);
             if version != s.generation.get() {
                 return;
             }
@@ -1043,15 +1114,24 @@ impl Shell {
             }
             match outcome {
                 Ok(()) => {
-                    if mode.release.is_none() && !mode.refresh {
+                    if let Some(notice) = mode.confirmation
+                        && !s.leaving.get()
+                        && (!mode.draft || !s.dirty())
+                        && let Ok(Some(content)) = s.doc.query_selector(notice)
+                        && let Some(text) = content.text_content()
+                    {
+                        s.confirm(&text);
+                    } else if mode.release.is_none() && !mode.refresh {
                         s.status("工作台已更新。");
                     }
                     if mode.withdraw {
-                        s.autosave_status(if s.dirty() {
+                        let message = if s.dirty() {
                             "已取消发布，仍有未保存修改。"
                         } else {
                             "已取消发布。"
-                        });
+                        };
+                        s.autosave_status(message);
+                        s.confirm(message);
                         return;
                     }
                     if mode.draft {
@@ -1369,6 +1449,25 @@ impl Shell {
         {
             return Err(error());
         }
+        // A successful fetch alone doesn't prove the write succeeded. Keep
+        // the current form if a redirect omitted its server confirmation.
+        if let Some(notice) = mode.confirmation
+            && (status != 200
+                || incoming
+                    .query_selector(notice)
+                    .map_err(|_| error())?
+                    .is_none())
+        {
+            return Err("未收到操作确认，已保留输入。请先核对结果再重试。".into());
+        }
+        if mode.withdraw
+            && !matches!(
+                incoming.query_selector("#studio-edit-form[data-withdrawn]"),
+                Ok(Some(_))
+            )
+        {
+            return Err("取消发布未确认，请先核对公开版本。".into());
+        }
         if let Some(release) = &mode.release {
             release.check(status, receipt.as_deref(), &incoming, self, newer)?;
             if release.site() {
@@ -1682,12 +1781,31 @@ impl Shell {
             let length = markdown.chars().filter(|c| !c.is_whitespace()).count();
             count.set_text_content(Some(&format!("{length} 字")));
         }
-        if let Some(count) = self.doc.get_element_by_id("studio-article-count") {
-            count.set_text_content(Some(&format!("{} 字符", markdown.chars().count())));
-        }
         let error = crate::markdown::check_source(&markdown).err();
+        if let Some(timer) = self.word_timer.take() {
+            self.win.clear_timeout_with_handle(timer);
+        }
+        if let Some(count) = self.doc.get_element_by_id("studio-article-count") {
+            // Never parse a large document on every keystroke. The callback
+            // resolves the current editor, not a retained copy of a draft.
+            if error.is_some() {
+                count.set_text_content(Some("字数 —"));
+            } else if markdown.len() > 16 * 1024
+                && let Some(callback) = self.word_callback.borrow().as_ref()
+                && let Ok(timer) = self
+                    .win
+                    .set_timeout_with_callback_and_timeout_and_arguments_0(
+                        callback.as_ref().unchecked_ref(),
+                        180,
+                    )
+            {
+                self.word_timer.set(Some(timer));
+            } else {
+                count.set_text_content(Some(&crate::word_count::editor_label(&markdown)));
+            }
+        }
         source.set_custom_validity(error.unwrap_or_default());
-        // Validation and counts stay live; parsing, HTML, fonts and private
+        // Validation and counts stay live; rendering, fonts and private
         // media belong only to a visible preview. Never detach the textarea.
         let Some(page) = self.doc.get_element_by_id("studio-live-page") else {
             return;
@@ -1775,6 +1893,25 @@ impl Shell {
         {
             e.set_text_content(Some(message));
             e.set_hidden(message.is_empty());
+        }
+    }
+
+    fn confirm(&self, message: &str) {
+        // The submitter may have been replaced by a fresh server-rendered
+        // card. Show its receipt near the viewport, not just above the fold.
+        if let Some(status) = self.doc.get_element_by_id("studio-workspace-status")
+            && let Ok(notice) = self.doc.create_element("span")
+        {
+            notice.set_text_content(Some(message));
+            status.replace_children_with_node_1(&notice);
+            // Only dismiss this receipt, never a subsequent request's status.
+            let dismiss = Closure::once_into_js(move || notice.remove());
+            let _ = self
+                .win
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    dismiss.unchecked_ref(),
+                    3200,
+                );
         }
     }
 

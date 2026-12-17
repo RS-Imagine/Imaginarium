@@ -1,7 +1,7 @@
 //! Public search is a transient layer, not a history entry. Keep rendering,
 //! indexing and publication rules on the same Dioxus endpoint as GET /search/.
 use super::*;
-use std::cell::Cell;
+use std::{cell::Cell, collections::VecDeque};
 use web_sys::{FocusOptions, HtmlDialogElement, KeyboardEvent};
 
 pub(super) struct Search {
@@ -14,6 +14,10 @@ pub(super) struct Search {
     composing: Cell<bool>,
     timer: Cell<Option<i32>>,
     pending: RefCell<Option<AbortController>>,
+    current_path: RefCell<String>,
+    // Keep search terms out of browser history. Store a bounded set of
+    // page-local bookmarks, not old search results or article text.
+    bookmarks: RefCell<VecDeque<(u32, String, i32)>>,
 }
 
 impl Search {
@@ -30,6 +34,8 @@ impl Search {
             composing: Cell::default(),
             timer: Cell::default(),
             pending: RefCell::default(),
+            current_path: RefCell::default(),
+            bookmarks: RefCell::default(),
         });
         let form = get("reader-search-form")?;
         let p = pane.clone();
@@ -167,8 +173,60 @@ impl Search {
             }
             return true;
         }
+        if link.has_attribute("data-reader-search-result") && article_detail(&url.pathname()) {
+            let token = {
+                let mut saved = self.bookmarks.borrow_mut();
+                let id = saved.back().map_or(1, |(id, _, _)| id + 1);
+                let y = self
+                    .results
+                    .closest(".search-scroll")
+                    .ok()
+                    .flatten()
+                    .map_or(0, |el| el.scroll_top());
+                if saved.len() == 8 {
+                    saved.pop_front();
+                }
+                saved.push_back((id, self.current_path.borrow().clone(), y));
+                id
+            };
+            self.close();
+            self.shell.read(
+                url.pathname() + &url.search(),
+                url.hash(),
+                Vec::new(),
+                Visit::SearchResult(token),
+            );
+            return true;
+        }
         self.close();
         false
+    }
+
+    pub(super) fn restore(self: &Rc<Self>, token: u32) {
+        let Some((_, path, y)) = self
+            .bookmarks
+            .borrow()
+            .iter()
+            .find(|(id, _, _)| *id == token)
+            .cloned()
+        else {
+            return;
+        };
+        let opener = self
+            .shell
+            .document
+            .query_selector("[data-reader-search-open]")
+            .ok()
+            .flatten();
+        if let Ok(url) = Url::new_with_base(
+            &path,
+            &self.shell.window.location().href().unwrap_or_default(),
+        ) && let Some(q) = url.search_params().get("q")
+            && self.open(opener)
+        {
+            self.input.set_value(&q);
+            self.fetch_page(path, y);
+        }
     }
 
     fn key(&self, key: &KeyboardEvent) {
@@ -283,6 +341,10 @@ impl Search {
     }
 
     fn request(self: &Rc<Self>, path: String) {
+        self.fetch_page(path, 0);
+    }
+
+    fn fetch_page(self: &Rc<Self>, path: String, offset: i32) {
         if !self.dialog.open() || !path.starts_with("/search/?") {
             return;
         }
@@ -300,7 +362,9 @@ impl Search {
             }
             p.pending.take();
             p.clear_results();
-            if page.and_then(|doc| p.render(doc)).is_err() {
+            if page.and_then(|doc| p.render(doc, offset)).is_ok() {
+                p.current_path.replace(path);
+            } else {
                 p.status.set_text_content(Some("暂时无法搜索，请重试。"));
                 if let Ok(button) = p.shell.document.create_element("button") {
                     let _ = button.set_attribute("type", "button");
@@ -312,7 +376,7 @@ impl Search {
         });
     }
 
-    fn render(&self, page: Document) -> Result<()> {
+    fn render(&self, page: Document, offset: i32) -> Result<()> {
         let body = required(page.get_element_by_id("reader-search-response"))?;
         if body.query_selector("script,iframe,object,embed")?.is_some() {
             return Err(JsValue::UNDEFINED);
@@ -324,7 +388,7 @@ impl Search {
         body.remove_attribute("id")?;
         self.results.append_child(&body)?;
         if let Some(scroll) = self.results.closest(".search-scroll")? {
-            scroll.set_scroll_top(0);
+            scroll.set_scroll_top(offset);
         }
         Ok(())
     }

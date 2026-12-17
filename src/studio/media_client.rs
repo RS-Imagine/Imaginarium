@@ -178,9 +178,7 @@ impl Shell {
         };
         notice.set_attribute("hidden", "")?;
         card.set_attribute("aria-busy", "true")?;
-        button.set_attribute("aria-disabled", "true")?;
-        let label = button.text_content();
-        button.set_text_content(Some("删除中"));
+        let pending = PendingButton::start(&button);
         lock(true);
         self.invalidate();
         self.error("");
@@ -191,8 +189,7 @@ impl Shell {
             let response = shell.receive(url, Some(data.into()), true, true).await;
             shell.posting.set(false);
             lock(false);
-            button.set_text_content(label.as_deref());
-            let _ = button.remove_attribute("aria-disabled");
+            drop(pending);
             let _ = card.remove_attribute("aria-busy");
             if !card.is_connected() {
                 return;
@@ -224,6 +221,7 @@ impl Shell {
                             let _ = control.focus();
                         }
                     }
+                    shell.confirm("已永久删除图片。");
                     "已永久删除图片。"
                 }
                 Ok((_, _, 401 | 403, _)) => "登录或表单已失效，请重新登录。",
@@ -273,6 +271,9 @@ impl Shell {
             return panel.matches(":popover-open").unwrap_or(false);
         }
         if let Ok(Some(button)) = element.closest("[data-copy-media]") {
+            if button.has_attribute("aria-busy") {
+                return true;
+            }
             if let Some(input) = button
                 .closest(".studio-media-card, .studio-media-reference")
                 .ok()
@@ -281,7 +282,9 @@ impl Shell {
                 && let Ok(input) = input.dyn_into::<HtmlInputElement>()
             {
                 let clipboard = self.win.navigator().clipboard();
+                let pending = PendingButton::start(&button);
                 spawn_local(async move {
+                    let _pending = pending;
                     if !clipboard.is_undefined()
                         && !clipboard.is_null()
                         && JsFuture::from(clipboard.write_text(&input.value()))
@@ -411,11 +414,21 @@ impl Shell {
         let seq = self.picker_generation.get().wrapping_add(1);
         self.picker_generation.set(seq);
         self.picker_status("正在读取图库…");
+        let pending = if params.has("q") && !params.has("cursor") {
+            panel
+                .query_selector("#studio-media-search button[type=submit]")
+                .ok()
+                .flatten()
+                .map(|button| PendingButton::start(&button))
+        } else {
+            None
+        };
         let _ = panel.set_attribute("aria-busy", "true");
         let _ = panel.set_attribute("inert", "");
         let s = self.clone();
         spawn_local(async move {
             let response = s.receive(url, None, false, true).await;
+            drop(pending);
             if !dialog.is_connected() || s.picker_generation.get() != seq {
                 return;
             }
@@ -893,14 +906,19 @@ impl Shell {
         };
         if gallery {
             self.invalidate();
+            self.error("");
             self.posting.set(true);
         }
-        upload.ready("上传中…", false);
+        let pending = PendingButton::start(&upload.submit);
+        let _ = upload.submit.set_attribute("disabled", "");
         upload.lock(true);
         let s = self.clone();
         spawn_local(async move {
-            if upload.run(&s, url).await.is_err() && upload.active() {
+            let result = upload.run(&s, url).await;
+            drop(pending);
+            if result.is_err() && upload.active() {
                 upload.lock(false);
+                upload.ready("请核对图库", false);
                 upload
                     .status
                     .set_text_content(Some("上传中断，请先在图库核对，再重新选择。"));

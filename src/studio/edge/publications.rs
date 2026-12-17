@@ -1,5 +1,8 @@
 //! R2 publication state. A conditional write of one gate controls both list and detail visibility.
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, VecDeque},
+};
 
 use serde::{Deserialize, Serialize};
 use worker::{Include, Result};
@@ -55,10 +58,10 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn characters(&self) -> usize {
+    pub(super) fn words(&self) -> usize {
         self.searchable.as_ref().map_or_else(
-            || SearchText::from_public_markdown(&self.fields.markdown).characters(),
-            SearchText::characters,
+            || crate::word_count::from_markdown(&self.fields.markdown),
+            SearchText::words,
         )
     }
 
@@ -98,7 +101,8 @@ pub(super) struct PublishedEntry {
     pub(super) title: String,
     pub(super) summary: String,
     pub(super) dates: PublishedDates,
-    pub(super) characters: Option<usize>,
+    pub(super) words: Option<usize>,
+    legacy_word_version: Option<String>,
     /// Older releases omitted byline metadata. Their published snapshots are still readable.
     pub(super) authors: Option<Vec<String>>,
     short_snapshot: Option<ListedSnapshot>,
@@ -130,7 +134,56 @@ pub(super) enum Transition {
     Image(&'static str),
 }
 
+// Only a small numeric memo for old public gates. No text, credentials,
+// visibility decisions or request objects survive a read. An R2 upload has
+// a unique version, so edits, republishing and withdrawals cannot reuse it.
+thread_local! {
+    static LEGACY_WORDS: RefCell<VecDeque<(String, usize)>> = const { RefCell::new(VecDeque::new()) };
+}
+
 impl Repository {
+    pub(super) async fn fill_article_words(&self, entry: &mut PublishedEntry) -> Result<()> {
+        let kind = Kind::Article;
+        let gate = self.publication(kind, &entry.id).await?;
+        let Some(visible) = gate.visible else {
+            return Ok(());
+        };
+        if gate.slug.as_deref().unwrap_or(&entry.id) != entry.key {
+            return Ok(());
+        }
+        let version = entry.legacy_word_version.as_deref();
+        let Some(snapshot) = self
+            .current_snapshot(kind, &entry.id, &visible, |head| {
+                version.is_some_and(|v| head.version() == v)
+            })
+            .await?
+        else {
+            return Ok(());
+        };
+        let count = snapshot.words();
+        entry.words = Some(count);
+        if entry.authors.is_none() {
+            entry.authors = Some(
+                snapshot
+                    .fields
+                    .byline()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        if let Some(version) = version {
+            LEGACY_WORDS.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= 64 {
+                    cache.pop_front();
+                }
+                cache.push_back((version.to_owned(), count));
+            });
+        }
+        Ok(())
+    }
+
     pub(super) async fn publication(&self, kind: Kind, id: &str) -> Result<Publication> {
         let found = self.record::<Publication>(&state_key(kind, id)).await?;
         Ok(found.map_or_else(Publication::default, |(_, state)| state))
@@ -266,7 +319,7 @@ impl Repository {
                 ),
             ]);
             if kind == Kind::Article {
-                metadata.insert("characters".into(), snapshot.characters().to_string());
+                metadata.insert("words".into(), snapshot.words().to_string());
             }
             if let Some(value) = &original.date {
                 metadata.insert("date".to_owned(), value.clone());
@@ -518,11 +571,31 @@ impl Repository {
             } else {
                 None
             };
+            // Legacy "characters" included punctuation and counted English
+            // letters. Never treat it as the current count, even if nonzero.
+            let mut words = meta.remove("words").and_then(|n| n.parse().ok());
+            let legacy_word_version = (kind == Kind::Article && words.is_none())
+                .then(|| object.version())
+                .filter(|version| !version.is_empty());
+            // If a gate also lacks authors, we still need its snapshot for
+            // the byline. A memo hit must not hide the authors on a warm read.
+            if meta.contains_key("authors")
+                && let Some(version) = &legacy_word_version
+            {
+                words = LEGACY_WORDS.with(|cache| {
+                    cache
+                        .borrow()
+                        .iter()
+                        .find(|(v, _)| v == version)
+                        .map(|(_, n)| *n)
+                });
+            }
             entries.push(PublishedEntry {
                 id: id.to_owned(),
                 key,
                 short_snapshot,
-                characters: meta.remove("characters").and_then(|n| n.parse().ok()),
+                words,
+                legacy_word_version,
                 authors: meta
                     .remove("authors")
                     .map(|value| serde_json::from_str(&value).map_err(|_| invalid_object()))
