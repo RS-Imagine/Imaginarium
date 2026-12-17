@@ -583,9 +583,14 @@ pub(crate) fn article_reading(
     summary: &str,
     byline: Element,
     markdown: &markdown::Markdown,
+    cover: Option<(Element, &str)>,
     list_url: &str,
     back_label: &str,
 ) -> Element {
+    let (photo, body) = match cover {
+        Some((image, rest)) => (Some(image), rest),
+        None => (None, markdown.html.as_str()),
+    };
     rsx! {
         article { class: "panel glass-surface article-reading glass-reading",
             div { class: "article-inner",
@@ -593,6 +598,7 @@ pub(crate) fn article_reading(
                     span { aria_hidden: "true", "←" }
                     "{back_label}"
                 }
+                {photo}
                 header { class: "article-headline",
                     h1 { "{title}" }
                     if !summary.trim().is_empty() {
@@ -606,8 +612,8 @@ pub(crate) fn article_reading(
                 }
                 if markdown.html.trim().is_empty() {
                     p { class: "page-summary", "正文为空。" }
-                } else {
-                    div { class: "prose markdown-body article-prose", dangerous_inner_html: markdown.html.as_str() }
+                } else if !body.trim().is_empty() {
+                    div { class: "prose markdown-body article-prose", dangerous_inner_html: body }
                 }
                 footer { class: "article-footer",
                     a { class: "tap-link reader-button", href: "{list_url}",

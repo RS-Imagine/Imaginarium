@@ -102,6 +102,8 @@ pub(super) struct PublishedEntry {
     pub(super) summary: String,
     pub(super) dates: PublishedDates,
     pub(super) words: Option<usize>,
+    // A preview hint only. The public download still verifies its live gate.
+    pub(super) cover: Option<String>,
     gate_version: String,
     /// Older releases omitted byline metadata. Their published snapshots are still readable.
     pub(super) authors: Option<Vec<String>>,
@@ -721,7 +723,20 @@ impl Repository {
                         .map(|(_, n)| *n)
                 });
             }
+            // Existing image_refs is a set, not editorial order. Only one image
+            // makes a cover unambiguous. Never load snapshots to decorate a list.
+            let cover = if kind == Kind::Article {
+                meta.get("image_refs")
+                    .and_then(|value| serde_json::from_str::<[String; 1]>(value).ok())
+                    .and_then(|[key]| {
+                        crate::studio_identifiers::MediaRef::from_snapshot_key(&key)
+                            .map(|file| file.filename())
+                    })
+            } else {
+                None
+            };
             entries.push(PublishedEntry {
+                cover,
                 id: id.to_owned(),
                 key,
                 short_snapshot,

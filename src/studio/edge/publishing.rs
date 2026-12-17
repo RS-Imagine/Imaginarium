@@ -788,6 +788,111 @@ fn publication_xml(xml: Option<String>, mime: &str) -> Result<Response> {
     Ok(response)
 }
 
+/// Both viewport layouts render a single, linked cover. The author is its
+/// sibling: keyboard focus, text selection and author links remain independent.
+fn photo_nook(
+    src: &str,
+    href: &str,
+    heading: &str,
+    kind: Kind,
+    credit: Element,
+    hero: bool,
+) -> Element {
+    use crate::ui::{Glyph, OutlineIcon};
+    let icon = if kind == Kind::Article {
+        Glyph::Article
+    } else {
+        Glyph::Notes
+    };
+    let class = if hero {
+        "nook-frame nook-hero"
+    } else {
+        "nook-frame"
+    };
+    let loading = if hero { "eager" } else { "lazy" };
+    rsx! {
+        div { class,
+            a { class: "nook-photo", href: "{href}", aria_label: "{heading}",
+                span { class: "nook-cut",
+                    img { src: "{src}", loading, decoding: "async", alt: "" }
+                    span { class: "nook-tag", OutlineIcon { icon } {kind.label()} }
+                    span { class: "nook-caption", "{heading}" }
+                }
+            }
+            {credit}
+        }
+    }
+}
+
+fn credit_date(dates: PublishedDates) -> String {
+    if let Some(day) = dates.article_day {
+        return day.to_string();
+    }
+    ui::beijing_time(dates.at)
+        .map(|at| at.format("%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn featured_article(
+    article: &PublishedEntry,
+    site: &SiteSettings,
+    avatars: &mut authors::Avatars,
+) -> Element {
+    let path = detail_path(Kind::Article, &article.key);
+    let names = listed_authors(article, site);
+    let credit = avatars.credit(
+        Kind::Article,
+        &article.key,
+        &names,
+        &credit_date(article.dates),
+    );
+    let heading = rsx! {
+        h2 { id: "writing-title", class: "feature-title",
+            a { href: "{path}", "{article.title}" }
+        }
+        if !article.summary.is_empty() { p { class: "feature-summary", "{article.summary}" } }
+        {article_byline(article.dates, article.words, false)}
+    };
+    if let Some(file) = &article.cover {
+        return rsx! {
+            {photo_nook(&format!("{path}media/{file}"), &path, "阅读全文 →", Kind::Article, credit, true)}
+            div { class: "feature-description", {heading} }
+        };
+    }
+    rsx! {
+        div { class: "nook-frame nook-text",
+            div { class: "nook-cut",
+                {heading}
+                a { class: "tap-link feature-read", href: "{path}",
+                    "阅读全文" span { aria_hidden: "true", "→" }
+                }
+            }
+            {credit}
+        }
+    }
+}
+
+fn featured_note(
+    note: &Note,
+    source: &str,
+    body: &str,
+    site: &SiteSettings,
+    avatars: &mut authors::Avatars,
+) -> Element {
+    let names = site.byline(note.authors.iter().map(String::as_str).collect());
+    let credit = avatars.credit(Kind::Short, &note.key, &names, &credit_date(note.dates));
+    let path = format!("/shorts/#note-{}", note.key);
+    rsx! {
+        article { class: "nook-highlight note-card", id: "note-{note.key}",
+            span { id: "note:{note.key}", aria_hidden: "true" }
+            {photo_nook(source, &path, "查看短记 →", Kind::Short, credit, true)}
+            if !body.trim().is_empty() {
+                div { class: "prose markdown-body note-body", dangerous_inner_html: body }
+            }
+        }
+    }
+}
+
 fn home(
     articles: &[PublishedEntry],
     shorts: &[Note],
@@ -801,6 +906,31 @@ fn home(
         ui::{AboutEntry, Glyph, OutlineIcon},
     };
     let mut avatars = authors::Avatars::default();
+    // Promote only a real published picture. Never fetch extra posts, invent
+    // artwork for prose or turn a short note into a separate detail page.
+    let article_photo = articles
+        .first()
+        .is_some_and(|article| article.cover.is_some());
+    let highlight = if article_photo || shorts.len() < 2 {
+        None
+    } else {
+        shorts
+            .iter()
+            .find_map(|note| note.lead().map(|photo| (note, photo)))
+    };
+    let mut writers = BTreeSet::new();
+    let faces: Vec<_> = articles
+        .iter()
+        .take(HOME_ARTICLES)
+        .flat_map(|entry| {
+            listed_authors(entry, site)
+                .into_iter()
+                .map(move |name| (&entry.key, name))
+        })
+        .filter(|(_, name)| writers.insert(*name))
+        .take(6)
+        .collect();
+    let compact = article_photo && faces.len() > 1;
     rsx! {
         div { class: "home",
             header { class: "page-heading home-heading",
@@ -809,21 +939,26 @@ fn home(
             }
             div { class: "reader-columns home-columns",
                 div { class: "reader-stack home-writing",
+                    if faces.len() > 1 {
+                        div { class: "nook-index",
+                            nav { class: "nook-writers", aria_label: "近期文章作者",
+                                for (key, name) in faces {
+                                    {avatars.links(Kind::Article, key, [name])}
+                                }
+                            }
+                            if compact { a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" } }
+                        }
+                    }
+                    if let Some((note,photo)) = highlight { {featured_note(note,photo.src,photo.rest,site,&mut avatars)} }
                     section { class: "panel glass-surface feature-panel glass-lifted glass-glint-track", aria_labelledby: "writing-title",
-                        div { class: "panel-heading",
-                            p { class: "section-label feature-kicker", OutlineIcon { icon: Glyph::Article } "文章" }
-                            a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" }
+                        if !compact {
+                            div { class: "panel-heading",
+                                p { class: "section-label feature-kicker", OutlineIcon { icon: Glyph::Article } "文章" }
+                                a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" }
+                            }
                         }
                         if let Some(article) = articles.first() {
-                            h2 { id: "writing-title", class: "feature-title",
-                                a { href: detail_path(Kind::Article,&article.key), "{article.title}" }
-                            }
-                            if !article.summary.is_empty() { p { class: "feature-summary", "{article.summary}" } }
-                            {article_byline(article.dates, article.words)}
-                            {avatars.links(Kind::Article, &article.key, listed_authors(article, site))}
-                            a { class: "tap-link feature-read", href: detail_path(Kind::Article,&article.key),
-                                "阅读全文" span { aria_hidden: "true", "→" }
-                            }
+                            {featured_article(article, site, &mut avatars)}
                         } else { {ui::home_empty(Kind::Article,article_next.as_deref())} }
                     }
                     if articles.len() > 1 {
@@ -846,7 +981,9 @@ fn home(
                         }
                         if shorts.is_empty() { {ui::home_empty(Kind::Short,short_next.as_deref())} }
                         for note in shorts {
-                            div { class: "short-preview", {short_card(note, site, &mut avatars, true)} }
+                            if !highlight.is_some_and(|(lead,_)| lead.key == note.key) {
+                                div { class: "short-preview", {short_card(note, site, &mut avatars, NoteSlot::Preview)} }
+                            }
                         }
                     }
                 }
@@ -872,12 +1009,20 @@ fn article_cards(
         ul { class: "article-list", role: "list",
             for entry in entries {
                 li { key: "{entry.key}",
+                    if let Some(file) = &entry.cover {
+                        {photo_nook(
+                            &format!("{}media/{file}",detail_path(Kind::Article,&entry.key)),
+                            &detail_path(Kind::Article,&entry.key),
+                            "阅读全文 →",Kind::Article,
+                            avatars.credit(Kind::Article,&entry.key,&listed_authors(entry,site),&credit_date(entry.dates)),false
+                        )}
+                    }
                     {crate::ui::article_card_link(
                         &detail_path(Kind::Article, &entry.key),
                         &entry.title, if index { "" } else { &entry.summary },
-                        article_byline(entry.dates, entry.words), index,
+                        article_byline(entry.dates, entry.words, entry.cover.is_none()), index,
                     )}
-                    {avatars.links(Kind::Article, &entry.key, listed_authors(entry, site))}
+                    if entry.cover.is_none() { {avatars.links(Kind::Article, &entry.key, listed_authors(entry, site))} }
                 }
             }
         }
@@ -987,7 +1132,9 @@ impl AuthorFilter {
                     for (name, id) in choices {
                         a { class: "tap-link author-chip", role: "button", "data-im-author": "{id}",
                             aria_pressed: self.selected.contains(id).to_string(),
-                            href: format!("{path}{}", self.query(Some(id))), "{name}"
+                            href: format!("{path}{}", self.query(Some(id))),
+                            span { aria_hidden: "true", {name.chars().next().unwrap_or_default().to_string()} }
+                            "{name}"
                         }
                     }
                 }
@@ -1405,6 +1552,45 @@ struct Note {
     html: String,
 }
 
+#[derive(Clone, Copy)]
+struct LeadPhoto<'a> {
+    src: &'a str,
+    image: &'a str,
+    rest: &'a str,
+}
+
+// Accept only a complete, stand-alone image from the existing *public*
+// Markdown renderer. Never pull a linked image, inline illustration or an
+// arbitrary external URL out of its context. All other HTML stays verbatim.
+fn leading_photo<'a>(html: &'a str, kind: Kind, key: &str) -> Option<LeadPhoto<'a>> {
+    let (image, rest) = html.strip_prefix("<p>")?.split_once("</p>")?;
+    let attrs = image.strip_prefix("<img src=\"")?.strip_suffix('>')?;
+    if attrs.contains(['<', '>']) {
+        return None;
+    }
+    let (src, _) = attrs.split_once('"')?;
+    let path = format!("{}media/", detail_path(kind, key));
+    crate::studio_identifiers::MediaRef::parse(src.strip_prefix(&path)?)?;
+    Some(LeadPhoto { src, image, rest })
+}
+
+impl Note {
+    fn lead(&self) -> Option<LeadPhoto<'_>> {
+        leading_photo(&self.html, Kind::Short, &self.key)
+    }
+
+    fn postcard(&self) -> bool {
+        self.lead().is_some_and(|photo| {
+            let body = photo.rest.trim();
+            body.is_empty()
+                || body
+                    .strip_prefix("<p>")
+                    .and_then(|s| s.strip_suffix("</p>"))
+                    .is_some_and(|s| !s.contains('<') && s.chars().count() <= 24)
+        })
+    }
+}
+
 fn published_note(
     studio: &Studio,
     key: String,
@@ -1457,7 +1643,11 @@ fn short_timeline(notes: &[Note], site: &SiteSettings) -> Element {
         div { class: "note-feed",
             for group in notes.chunk_by(|a,b| note_date(a) == note_date(b)) {
                 div { class: "note-group", id: "shorts-day-{note_date(&group[0])}",
-                    for note in group { {short_card(note, site, &mut avatars, false)} }
+                    h2 { class: "note-day", {note_date(&group[0]).format("%Y 年 %-m 月 %-d 日").to_string()} }
+                    for (i,note) in group.iter().enumerate() {
+                        {short_card(note, site, &mut avatars, if i+2>=group.len() && group.len()>=2 &&
+                            group[group.len()-2..].iter().all(Note::postcard) { NoteSlot::Pair } else { NoteSlot::Timeline })}
+                    }
                 }
             }
         }
@@ -1470,16 +1660,47 @@ fn note_date(note: &Note) -> NaiveDate {
         .date_naive()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteSlot {
+    Timeline,
+    Preview,
+    Pair,
+}
+
 fn short_card(
     note: &Note,
     site: &SiteSettings,
     avatars: &mut authors::Avatars,
-    preview: bool,
+    slot: NoteSlot,
 ) -> Element {
+    let preview = slot == NoteSlot::Preview;
     let names = site.byline(note.authors.iter().map(String::as_str).collect());
+    let class = if slot == NoteSlot::Pair {
+        "note-card nook-pair"
+    } else {
+        "note-card"
+    };
     rsx! {
-        article { class: "note-card", id: "note-{note.key}",
+        article { class, id: "note-{note.key}",
             span { id: "note:{note.key}", aria_hidden: "true" }
+            if let Some(LeadPhoto { src, image, rest }) = note.lead() {
+                div { class: "nook-frame nook-entry",
+                    a { href: if preview { format!("/shorts/#note-{}",note.key) } else { src.to_owned() },
+                        class: if preview { "nook-photo short-target" } else { "nook-photo" },
+                        aria_label: if preview { "查看短记" } else { "查看原图" },
+                        span { class: "nook-cut", dangerous_inner_html: image }
+                    }
+                    {avatars.credit(Kind::Short, &note.key, &names, &credit_date(note.dates))}
+                }
+                if !rest.trim().is_empty() {
+                    div { class: "prose markdown-body note-body", dangerous_inner_html: rest }
+                }
+                if slot == NoteSlot::Pair {
+                    if let Some(at) = ui::beijing_time(note.dates.at) {
+                        time { class: "nook-time", datetime: at.to_rfc3339(), title: "北京时间", {at.format("%H:%M").to_string()} }
+                    }
+                }
+            } else {
             header { class: "note-header byline",
                 {avatars.links(Kind::Short, &note.key, names)}
                 if let Some(at) = ui::beijing_time(note.dates.at) {
@@ -1495,6 +1716,7 @@ fn short_card(
                 }
             }
             div { class: "prose markdown-body note-body", dangerous_inner_html: note.html.as_str() }
+            }
         }
     }
 }
@@ -1506,10 +1728,10 @@ fn public_time(dates: PublishedDates) -> Element {
     rsx! { SavedTime { at: dates.at } }
 }
 
-fn article_byline(dates: PublishedDates, count: Option<usize>) -> Element {
+fn article_byline(dates: PublishedDates, count: Option<usize>, show_date: bool) -> Element {
     rsx! {
         div { class: "byline",
-            {public_time(dates)}
+            if show_date { {public_time(dates)} }
             if let Some(n) = count {
                 span { "字数 " {crate::word_count::format_number(n)} }
             }
@@ -1574,14 +1796,27 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
     let detail =
         |page| Response::from_html(ui::reading(title, &path, page, Some(preview), view, &site));
     let count = snapshot.words();
+    let mut avatars = authors::Avatars::default();
+    let lead = leading_photo(&rendered.html, kind, &canonical).map(|photo| {
+        let cover = rsx! {
+            div { class: "nook-frame nook-detail",
+                a { href: "{photo.src}", class: "nook-photo", aria_label: "查看原图",
+                    span { class: "nook-cut", dangerous_inner_html: photo.image }
+                }
+                {avatars.credit(kind, &canonical, &authors, &credit_date(dates))}
+            }
+        };
+        (cover, photo.rest)
+    });
     let article = crate::ui::article_reading(
         title,
         &snapshot.fields.summary,
         rsx! {
-            {authors::Avatars::default().links(kind, &canonical, authors.iter().copied())}
-            {article_byline(dates, Some(count))}
+            if lead.is_none() { {avatars.links(kind, &canonical, authors.iter().copied())} }
+            {article_byline(dates, Some(count), lead.is_none())}
         },
         &rendered,
+        lead,
         list_path(kind),
         "返回文章列表",
     );

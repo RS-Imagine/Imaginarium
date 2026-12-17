@@ -2,133 +2,19 @@ mod content_motion;
 pub(crate) mod liquid_glass;
 mod search;
 pub use liquid_glass::{FILTER_PATH as GLASS_FILTER_PATH, optics as glass_optics};
-use std::fmt::{Display, Write};
+use std::fmt::Write;
+pub(crate) mod nook;
+mod tokens;
+use tokens::*;
 
 mod list_marker;
 pub use list_marker::{LIST_MARKER_PATH, list_marker_stylesheet};
 
-#[derive(Clone, Copy)]
-struct Color(u8, u8, u8);
-
-impl Display for Color {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(output, "#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
-    }
-}
-
-struct Elevation {
-    color: Color,
-    panel_opacity: f32,
-    dock_opacity: f32,
-}
-
-struct Palette {
-    paper: Color,
-    surface: Color,
-    rail: Color,
-    ink: Color,
-    muted: Color,
-    accent: Color,
-    on_accent: Color,
-    line: Color,
-    wash: Color,
-    selected: Color,
-    elevation: Elevation,
-}
-
-const LIGHT: Palette = Palette {
-    paper: Color(250, 246, 240),
-    surface: Color(255, 254, 252),
-    rail: Color(243, 235, 225),
-    ink: Color(43, 32, 25),
-    muted: Color(107, 88, 73),
-    accent: Color(111, 68, 42),
-    on_accent: Color(255, 251, 245),
-    line: Color(234, 223, 212),
-    wash: Color(244, 236, 226),
-    selected: Color(231, 217, 200),
-    elevation: Elevation {
-        color: Color(88, 58, 35),
-        panel_opacity: 0.07,
-        dock_opacity: 0.14,
-    },
-};
-const DARK: Palette = Palette {
-    paper: Color(23, 19, 16),
-    surface: Color(35, 27, 22),
-    rail: Color(52, 39, 31),
-    ink: Color(247, 236, 225),
-    muted: Color(207, 184, 163),
-    accent: Color(240, 185, 144),
-    on_accent: Color(64, 38, 23),
-    line: Color(73, 55, 44),
-    wash: Color(54, 40, 32),
-    selected: Color(79, 57, 43),
-    elevation: Elevation {
-        color: Color(0, 0, 0),
-        panel_opacity: 0.28,
-        dock_opacity: 0.44,
-    },
-};
-
-struct Shell {
-    tablet_min_rem: u8,
-    context_min_rem: u8,
-    full_rail_min_rem: u8,
-    compact_rail_px: u16,
-    full_rail_px: u16,
-    compact_context_px: u16,
-    full_context_px: u16,
-    full_gap_px: u8,
-    mobile_header_px: u8,
-    desktop_header_px: u8,
-    dock_height_px: u8,
-    dock_target_px: u8,
-    dock_edge_px: u8,
-    dock_offset_px: u8,
-}
-
-const SHELL: Shell = Shell {
-    tablet_min_rem: 48,
-    context_min_rem: 64,
-    full_rail_min_rem: 80,
-    compact_rail_px: 56,
-    full_rail_px: 220,
-    compact_context_px: 260,
-    full_context_px: 304,
-    full_gap_px: 22,
-    mobile_header_px: 76,
-    desktop_header_px: 80,
-    dock_height_px: 62,
-    dock_target_px: 52,
-    dock_edge_px: 21,
-    dock_offset_px: 21,
-};
-
-const TAP_TARGET_PX: u16 = 44;
-const NAV_CAPACITY: u8 = 5;
-const RAIL_GAP_PX: u16 = 4;
-const DISPLAY_FACE: &str = "'Noto Serif CJK SC', 'Songti SC', 'Noto Serif SC', 'SimSun', serif";
 pub(crate) const READING_FACE: &str = "var(--reading-override, var(--display-face))";
-const BODY_FACE: &str =
-    "system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif";
 
 pub fn stylesheet() -> String {
     let mut css = String::new();
-    palettes(&mut css);
-
-    // Only editorial content uses this token. The brand, navigation, metadata
-    // and editor controls retain their original faces in either mode.
-    rule(
-        &mut css,
-        ":root",
-        &[("--display-face", &format!("IM-serif, {DISPLAY_FACE}"))],
-    );
-    rule(
-        &mut css,
-        "[data-reading-font=sans]",
-        &[("--reading-override", &format!("IM-sans, {BODY_FACE}"))],
-    );
+    tokens::append(&mut css);
     shell_styles(&mut css);
     reading_link_surfaces(&mut css);
     reader_feedback(&mut css);
@@ -175,16 +61,21 @@ pub fn stylesheet() -> String {
         &mut css,
         ".reader-search button",
         &[
-            ("background", "var(--accent)"),
-            ("color", "var(--surface)"),
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
             ("cursor", "pointer"),
         ],
     );
     rule(
         &mut css,
+        ".reader-search button:hover",
+        &[("background", "var(--accent-hover)")],
+    );
+    rule(
+        &mut css,
         ".reader-search :focus-visible",
         &[
-            ("outline", "2px solid var(--accent)"),
+            ("outline", "2px solid var(--accent-focus)"),
             ("outline-offset", "2px"),
         ],
     );
@@ -204,13 +95,6 @@ pub fn stylesheet() -> String {
 
     writeln!(css, "@media (min-width: {}rem) {{", SHELL.tablet_min_rem).unwrap();
     desktop_navigation(&mut css);
-    rule(
-        &mut css,
-        ".home .page-heading h1",
-        &[("font-size", "1.25rem")],
-    );
-    rule(&mut css, ".feature-title", &[("font-size", "2.125rem")]);
-    rule(&mut css, ".article-link h3", &[("font-size", "1.25rem")]);
     css.push_str("}\n");
 
     writeln!(css, "@media (min-width: {}rem) {{", SHELL.context_min_rem).unwrap();
@@ -237,34 +121,7 @@ pub fn stylesheet() -> String {
     );
     rule(&mut css, ".home-writing", &[("grid-area", "writing")]);
     rule(&mut css, ".home-context", &[("grid-area", "updates")]);
-    rule(&mut css, ".home-heading", &[("margin-block-end", "16px")]);
-    rule(
-        &mut css,
-        ".home-intro",
-        &[
-            ("grid-area", "intro"),
-            ("background", "var(--surface)"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "var(--panel-radius)"),
-            ("padding", "var(--inset)"),
-            ("box-shadow", "var(--panel-shadow)"),
-        ],
-    );
-    rule(
-        &mut css,
-        ".home-intro h2",
-        &[("display", "block"), ("font-size", "1.0625rem")],
-    );
-    rule(
-        &mut css,
-        ".home-intro .page-summary",
-        &[
-            ("font-family", READING_FACE),
-            ("line-height", "1.75"),
-            ("font-size", ".9375rem"),
-            ("margin-block-start", ".5rem"),
-        ],
-    );
+    rule(&mut css, ".home-intro", &[("grid-area", "intro")]);
     rule(&mut css, ".compact-contents", &[("display", "none")]);
     rule(&mut css, ".article-reading", &[("padding", "30px")]);
     rule(&mut css, ".outline-jump", &[("display", "inline-flex")]);
@@ -378,7 +235,6 @@ pub fn stylesheet() -> String {
             ("text-align", "start"),
         ],
     );
-    rule(&mut css, ".feature-title", &[("font-size", "2.25rem")]);
     rule(&mut css, ".article-reading", &[("padding", "38px 42px")]);
     css.push_str("}\n");
 
@@ -393,6 +249,7 @@ pub fn stylesheet() -> String {
     content_motion::append(&mut css);
     search::append(&mut css, SHELL.full_rail_min_rem);
     theme_control(&mut css);
+    nook::append(&mut css);
     css
 }
 
@@ -422,29 +279,29 @@ fn reader_feedback(css: &mut String) {
         ".glass-app",
         &[
             ("-webkit-tap-highlight-color", "transparent"),
-            ("accent-color", "var(--accent)"),
+            ("accent-color", "var(--accent-fill)"),
         ],
     );
     rule(
         css,
         ":where(a[href], label[for]):is(:active, [data-press])",
         &[
-            ("color", "var(--ink)"),
+            ("color", "var(--accent)"),
             ("text-decoration-thickness", ".14em"),
         ],
     );
     rule(
         css,
         ":is(.reader-button, .studio-button, .studio-tool, .studio-action, .studio-live-toolbar button, summary):not(:disabled):is(:active, [data-press])",
-        &[("background-color", "var(--selected)")],
+        &[("background-color", "var(--accent-soft)")],
     );
     rule(
         css,
         ":is(.feature-read, .studio-button.is-primary, .reader-search button):not(:disabled):is(:active, [data-press])",
-        &[(
-            "background-color",
-            "color-mix(in srgb, var(--accent) 85%, var(--ink))",
-        )],
+        &[
+            ("background-color", "var(--accent-hover)"),
+            ("color", "var(--accent-on-fill)"),
+        ],
     );
     css.push_str("}\n@media (any-pointer: coarse) and (forced-colors: none) {\n");
     rule(
@@ -452,102 +309,33 @@ fn reader_feedback(css: &mut String) {
         ".primary-nav a:not([aria-current]):hover",
         &[("background", "transparent"), ("color", "var(--muted)")],
     );
-    rule(
-        css,
-        ".primary-nav a:is(:active, [data-press])[href]",
-        &[
-            ("box-shadow", "inset 0 0 0 2px var(--accent)"),
-            ("background-color", "var(--selected)"),
-            ("color", "var(--accent)"),
-            ("transition", "none"),
-        ],
-    );
     css.push_str("}\n");
 }
 
-// Borrow horizontal room from the panel inset for article link feedback.
+// The existing real links are the hit targets, even without Wasm.
 fn reading_link_surfaces(css: &mut String) {
-    let card = ".article-catalog .article-list > li";
-    let article = ".article-catalog .article-link";
-    // The card includes two independent targets: the article and its author links.
     rule(
         css,
-        card,
+        ".short-target",
         &[
-            ("margin-inline", "-8px"),
-            ("padding-inline", "8px"),
-            ("border-block", "6px solid transparent"),
-            ("background-clip", "padding-box"),
-            ("border-radius", "18px"),
-            (
-                "background-color",
-                "color-mix(in srgb, var(--wash) 32%, var(--surface))",
-            ),
+            ("color", "inherit"),
+            ("text-decoration", "none"),
+            ("border-radius", "8px"),
+            ("display", "inline-flex"),
+            ("align-items", "center"),
+            ("min-block-size", "44px"),
         ],
     );
     rule(
         css,
-        article,
-        &[
-            ("margin-inline", "-8px"),
-            ("padding", "18px 8px 8px"),
-            ("border-radius", "12px"),
-            ("outline-offset", "0"),
-        ],
-    );
-    css.push_str("@media (hover: hover) and (pointer: fine) {\n");
-    rule(
-        css,
-        &format!("{card}:has(> .article-link:hover)"),
-        &[("background-color", "var(--wash)")],
-    );
-    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
-    rule(
-        css,
-        card,
-        &[("transition", "background-color 180ms ease-out")],
+        ".short-target:is(:hover,:focus-visible)",
+        &[("text-decoration", "underline")],
     );
     rule(
         css,
-        &format!("{card}:has(> .article-link:is(:active, [data-press]))"),
-        &[("transition-duration", "40ms")],
+        "body:has(.primary-nav[data-shell=ready]) :is(.feature-panel:has(.feature-title), .short-preview, .article-list > li)",
+        &[("cursor", "pointer")],
     );
-    css.push_str("}\n}\n");
-    css.push_str(r#"
-.short-target { color: inherit; text-decoration: none; border-radius: 8px; }
-.short-target:is(:hover,:focus-visible) { text-decoration: underline; }
-@media (any-pointer: coarse) {
-  .short-target { display: inline-flex; align-items: center; min-block-size: 44px; }
-}
-.more-articles .article-list > li { border-radius: 16px; }
-body:has(.primary-nav[data-shell=ready]) :is(.feature-panel:has(.feature-title), .short-preview, .article-list > li) {
-  cursor: pointer;
-}
-@media (hover: hover) and (pointer: fine) {
-  body:has(.primary-nav[data-shell=ready])
-    :is(.feature-panel:has(.feature-title), .short-preview, .article-list > li):hover:not(:has(.author-chip:hover,.panel-heading a:hover,.note-body a:hover)) {
-    background-color: var(--wash);
-  }
-}
-"#);
-    // Keep the existing global 3px outline and never animate the focus cue.
-    rule(
-        css,
-        &format!("{card}:has(> .article-link:focus-visible)"),
-        &[("background-color", "var(--wash)"), ("transition", "none")],
-    );
-    rule(
-        css,
-        &format!("{card}:has(> .article-link:is(:active, [data-press]))"),
-        &[("background-color", "var(--selected)")],
-    );
-    css.push_str("@media (hover: none), (pointer: coarse) {\n");
-    rule(
-        css,
-        &format!("{article}:hover:not(:active, [data-press], :focus-visible) h2"),
-        &[("color", "inherit"), ("text-decoration", "none")],
-    );
-    css.push_str("}\n");
 }
 
 fn shell_styles(css: &mut String) {
@@ -555,17 +343,12 @@ fn shell_styles(css: &mut String) {
         css,
         ":root",
         &[
-            ("--gutter", "clamp(16px, 2vw, 32px)"),
-            ("--inset", "clamp(20px, 2.4vw, 32px)"),
-            ("--panel-radius", "32px"),
-            ("--stack-gap", "20px"),
-            ("--column-gap", "16px"),
             ("--header-height", &format!("{}px", SHELL.mobile_header_px)),
-            // Targets, 4px padding and a 1px border on each side.
+            // Targets plus equal insets on both sides.
             // Reserve one extra label line for the calendar and final link.
             (
                 "--dock-height",
-                &format!("max({}px, calc(45px + 1rem))", SHELL.dock_height_px),
+                &format!("max({}px, calc(48px + 1rem))", SHELL.dock_height_px),
             ),
             (
                 "--dock-bottom",
@@ -576,7 +359,7 @@ fn shell_styles(css: &mut String) {
             ("--dock-offset", &format!("{}px", SHELL.dock_offset_px)),
             (
                 "--dock-space",
-                "calc(var(--dock-height) + var(--dock-bottom) + 1rem + 16px)",
+                "max(var(--screen-bottom),calc(var(--dock-height) + var(--dock-bottom) + 1rem + 16px))",
             ),
             ("scroll-padding-block-end", "var(--dock-space)"),
         ],
@@ -590,12 +373,27 @@ fn shell_styles(css: &mut String) {
             ("background", "var(--paper)"),
             ("color", "var(--ink)"),
             ("font-family", BODY_FACE),
-            ("font-size", "14px"),
+            ("font-size", "var(--body-size)"),
             ("line-height", "1.5"),
             ("overflow-wrap", "anywhere"),
         ],
     );
     rule(css, "h1, h2, h3, p", &[("margin", "0")]);
+    rule(
+        css,
+        ":where(h1,h2,h3, .wordmark, .workspace-brand, .reader-button, .author-chip)",
+        &[("font-family", "var(--rounded)")],
+    );
+    rule(
+        css,
+        ":where(time, .item-count, .article-info, .note-day)",
+        &[("font-variant-numeric", "tabular-nums")],
+    );
+    rule(
+        css,
+        ".reader-site :where(.wordmark,.workspace-brand)",
+        &[("font-weight", "800")],
+    );
     rule(
         css,
         "a",
@@ -608,7 +406,7 @@ fn shell_styles(css: &mut String) {
         css,
         ":focus-visible",
         &[
-            ("outline", "3px solid var(--accent)"),
+            ("outline", "3px solid var(--accent-focus)"),
             ("outline-offset", "3px"),
         ],
     );
@@ -640,7 +438,7 @@ fn shell_styles(css: &mut String) {
         css,
         ".frame",
         &[
-            ("max-width", "1880px"),
+            ("max-width", "1220px"),
             ("margin-inline", "auto"),
             ("min-width", "0"),
             (
@@ -674,7 +472,7 @@ fn shell_styles(css: &mut String) {
         ".workspace-brand",
         &[
             ("gap", ".5rem"),
-            ("font-size", "clamp(1.125rem,6vw,1.5rem)"),
+            ("font-size", "var(--hero-size)"),
             ("font-weight", "700"),
             ("letter-spacing", "-.025em"),
             ("color", "var(--ink)"),
@@ -707,7 +505,7 @@ fn shell_styles(css: &mut String) {
             ("border-radius", ".6rem"),
             ("background", "var(--surface)"),
             ("color", "var(--accent)"),
-            ("font-family", DISPLAY_FACE),
+            ("font-family", "var(--rounded)"),
             ("font-weight", "700"),
             ("flex", "none"),
         ],
@@ -728,7 +526,10 @@ fn shell_styles(css: &mut String) {
             ("content", "''"),
             ("position", "fixed"),
             ("inset", "auto 0 0"),
-            ("height", "calc(var(--dock-space) - 1rem)"),
+            (
+                "height",
+                "calc(var(--dock-fade) + env(safe-area-inset-bottom))",
+            ),
             (
                 "background",
                 "linear-gradient(to bottom, transparent, var(--paper) 60%)",
@@ -764,10 +565,12 @@ fn shell_styles(css: &mut String) {
             ("margin-inline", "auto"),
             ("min-block-size", "var(--dock-height)"),
             ("background", "var(--surface)"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "40px"),
+            ("border", "0"),
+            ("border-radius", "var(--pill)"),
+            ("font-family", "var(--rounded)"),
+            ("font-weight", "700"),
             ("box-shadow", "var(--dock-shadow)"),
-            ("padding", "4px"),
+            ("padding", "var(--dock-pad)"),
             ("z-index", "4"),
         ],
     );
@@ -784,7 +587,7 @@ fn shell_styles(css: &mut String) {
             ("gap", "1px"),
             ("border-radius", "28px"),
             ("text-decoration", "none"),
-            ("font-size", ".75rem"),
+            ("font-size", "var(--tab-size)"),
             ("line-height", "1.3"),
             ("color", "var(--muted)"),
         ],
@@ -799,11 +602,7 @@ fn shell_styles(css: &mut String) {
             ("flex", "none"),
         ],
     );
-    rule(
-        css,
-        ".primary-nav .ui-icon",
-        &[("width", "28px"), ("height", "28px")],
-    );
+
     rule(
         css,
         ".primary-nav .nav-label",
@@ -821,20 +620,17 @@ fn shell_styles(css: &mut String) {
     rule(
         css,
         ".primary-nav a:hover",
-        &[("background", "var(--wash)"), ("color", "var(--accent)")],
+        &[
+            ("background", "var(--accent-quiet)"),
+            ("color", "var(--accent)"),
+        ],
     );
     rule(
         css,
         ".primary-nav a[aria-current]",
         &[
-            ("background", "var(--wash)"),
-            // Match the composited list marker on routes without its stylesheet.
-            (
-                "background-color",
-                "color-mix(in srgb, var(--accent) 14%, transparent)",
-            ),
+            ("background", "var(--accent-soft)"),
             ("color", "var(--accent)"),
-            ("font-weight", "600"),
         ],
     );
     rule(
@@ -884,10 +680,9 @@ fn desktop_navigation(css: &mut String) {
             ("scrollbar-width", "thin"),
             (
                 "padding",
-                "max(18px, env(safe-area-inset-top)) 4px max(24px, env(safe-area-inset-bottom))",
+                "max(18px, env(safe-area-inset-top)) 8px max(24px, env(safe-area-inset-bottom))",
             ),
             ("background", "var(--rail)"),
-            ("border-inline-end", "1px solid var(--line)"),
         ],
     );
     rule(css, ".masthead::after", &[("display", "none")]);
@@ -921,16 +716,12 @@ fn desktop_navigation(css: &mut String) {
         &[
             ("position", "static"),
             ("grid-template-columns", "minmax(0, 1fr)"),
-            ("padding", "0"),
             ("margin", "14px 0 0"),
             ("min-block-size", "0"),
             ("--rail-gap", &format!("{RAIL_GAP_PX}px")),
             ("gap", "var(--rail-gap)"),
             ("flex", "none"),
             ("max-width", "none"),
-            ("background", "transparent"),
-            ("border", "0"),
-            ("box-shadow", "none"),
         ],
     );
     rule(
@@ -942,38 +733,7 @@ fn desktop_navigation(css: &mut String) {
             ("justify-content", "center"),
             ("padding-inline", "6px"),
             ("gap", "12px"),
-            ("font-size", ".9375rem"),
-            ("min-block-size", &format!("{TAP_TARGET_PX}px")),
-            ("border-radius", "10px"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav .ui-icon",
-        &[("width", "24px"), ("height", "24px")],
-    );
-    rule(
-        css,
-        ".primary-nav a[aria-current]",
-        &[
-            ("background", "var(--selected)"),
-            (
-                "background-color",
-                "color-mix(in srgb, var(--ink) 8%, transparent)",
-            ),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav a[aria-current]::before",
-        &[
-            ("content", "''"),
-            ("position", "absolute"),
-            ("inset-inline-start", "0"),
-            ("inset-block", "14px"),
-            ("width", "3px"),
-            ("border-radius", "3px"),
-            ("background", "var(--accent)"),
+            ("font-size", "var(--pill-name-size)"),
         ],
     );
 }
@@ -994,24 +754,39 @@ fn page_styles(css: &mut String) {
     rule(css, ".reader-stack", &[("gap", "var(--stack-gap)")]);
     rule(
         css,
-        ".panel",
+        ".panel, .home-intro",
         &[
             ("background", "var(--surface)"),
-            ("border", "1px solid var(--line)"),
+            ("border", "0"),
             ("border-radius", "var(--panel-radius)"),
-            ("box-shadow", "var(--panel-shadow)"),
             ("padding", "var(--inset)"),
             ("min-width", "0"),
         ],
     );
-    rule(css, ".page-heading", &[("margin-block", "0 16px")]);
     rule(
         css,
-        ".page-heading h1, .panel-heading h1",
+        ".page-heading",
+        &[("margin-block", "0 var(--stack-gap)")],
+    );
+    rule(
+        css,
+        ".page-heading h1, .panel-heading h1, .timeline-heading > h1",
         &[
-            ("font-size", "1.625rem"),
-            ("line-height", "1.5"),
+            ("font-size", "var(--display-size)"),
+            ("font-family", "var(--rounded)"),
+            ("font-weight", "800"),
+            ("line-height", "1.15"),
             ("letter-spacing", "-.025em"),
+            ("text-wrap", "balance"),
+        ],
+    );
+    rule(
+        css,
+        ".reader-kicker",
+        &[
+            ("font", "700 var(--eyebrow-size)/1.25 var(--rounded)"),
+            ("color", "var(--muted)"),
+            ("margin-block-end", "3px"),
         ],
     );
     rule(
@@ -1026,24 +801,72 @@ fn page_styles(css: &mut String) {
     );
     rule(
         css,
-        ".home .page-heading h1",
+        ".home-intro h2, .site-context h2, .more-articles h2",
+        &[("font-size", "var(--card-title-size)")],
+    );
+    rule(
+        css,
+        ".home-intro .page-summary",
+        &[("margin-top", "8px"), ("line-height", "1.6")],
+    );
+    rule(
+        css,
+        ".reader-site :is(.feature-panel:has(.feature-title),.more-articles,.home-short,.article-catalog,.shorts-layout .shorts-stream)",
+        &[("background", "transparent"), ("padding", "0")],
+    );
+    rule(
+        css,
+        ".nook-highlight + .feature-panel",
+        &[("margin-top", "-10px")],
+    );
+    rule(
+        css,
+        ".reader-site :is(.article-catalog,.more-articles) .article-list, .home-short, .note-feed, .note-group",
         &[
-            ("font-family", READING_FACE),
-            ("font-size", "1.0625rem"),
-            ("line-height", "1.6"),
+            ("display", "grid"),
+            ("grid-template-columns", "minmax(0,1fr)"),
+            ("gap", "var(--card-gap)"),
         ],
     );
     rule(
         css,
-        ".home .page-summary",
+        ".article-list",
+        &[("margin-block-start", "var(--card-gap)")],
+    );
+    rule(
+        css,
+        ".article-list li, .note-feed .note-card, .short-preview",
         &[
-            ("margin-block-start", "0"),
-            ("font-size", ".8125rem"),
-            ("line-height", "1.5"),
+            ("min-width", "0"),
+            ("padding", "var(--inset)"),
+            ("border-radius", "var(--panel-radius)"),
+            ("background", "var(--surface)"),
         ],
     );
-    rule(css, ".home-heading", &[("margin-block-end", "4px")]);
-    rule(css, ".home-intro h2", &[("display", "none")]);
+    rule(
+        css,
+        ".article-list li:has(.nook-frame), .note-feed .note-card:has(.nook-entry), .short-preview:has(.nook-entry)",
+        &[("padding", "0"), ("background", "transparent")],
+    );
+    rule(
+        css,
+        ".article-list li:has(.nook-frame) > :is(.article-link,.byline), .feature-description",
+        &[("padding-inline", "4px")],
+    );
+    rule(
+        css,
+        ".feature-description, .article-list .nook-frame + .article-link",
+        &[("margin-top", "var(--card-gap)")],
+    );
+    rule(
+        css,
+        ".note-day",
+        &[
+            ("font", "700 var(--day-size)/1.25 var(--rounded)"),
+            ("letter-spacing", "-.02em"),
+            ("margin-block-start", "12px"),
+        ],
+    );
     rule(
         css,
         ".about-entry",
@@ -1121,15 +944,17 @@ fn page_styles(css: &mut String) {
             ("justify-content", "space-between"),
             ("flex-wrap", "wrap"),
             ("gap", "0 12px"),
-            ("padding-bottom", "8px"),
-            ("border-bottom", "1px solid var(--line)"),
+            ("padding-bottom", "0"),
         ],
     );
     rule(css, ".panel-heading h2", &[("font-size", "1.0625rem")]);
     rule(
         css,
         ".panel-heading a",
-        &[("font-size", ".75rem"), ("text-decoration", "none")],
+        &[
+            ("font-size", "var(--meta-size)"),
+            ("text-decoration", "none"),
+        ],
     );
     rule(
         css,
@@ -1153,7 +978,7 @@ fn page_styles(css: &mut String) {
             ("display", "flex"),
             ("align-items", "center"),
             ("gap", "7px"),
-            ("font-size", ".75rem"),
+            ("font", "700 var(--card-title-size)/1.2 var(--rounded)"),
         ],
     );
     rule(
@@ -1165,10 +990,10 @@ fn page_styles(css: &mut String) {
         css,
         ".feature-title",
         &[
-            ("font-family", READING_FACE),
-            ("font-size", "1.625rem"),
-            ("line-height", "1.35"),
-            ("margin-top", "12px"),
+            ("font-family", "var(--rounded)"),
+            ("font-size", "var(--hero-size)"),
+            ("line-height", "1.28"),
+            ("letter-spacing", "-.02em"),
             ("text-wrap", "balance"),
         ],
     );
@@ -1187,11 +1012,11 @@ fn page_styles(css: &mut String) {
         ".feature-summary",
         &[
             ("max-width", "52ch"),
-            ("font-family", READING_FACE),
-            ("font-size", ".9375rem"),
-            ("line-height", "1.75"),
-            ("color", "var(--muted)"),
-            ("margin-block", "12px 16px"),
+            ("font-family", "var(--body-face)"),
+            ("font-size", "var(--body-size)"),
+            ("line-height", "1.6"),
+            ("color", "var(--text)"),
+            ("margin-block", "8px 10px"),
         ],
     );
     rule(
@@ -1205,30 +1030,27 @@ fn page_styles(css: &mut String) {
             ("font-size", ".8125rem"),
             ("font-weight", "600"),
             ("text-decoration", "none"),
-            ("background", "var(--accent)"),
-            ("color", "var(--on-accent)"),
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
         ],
     );
     rule(
         css,
         ".feature-read:hover",
-        &[(
-            "background",
-            "color-mix(in srgb, var(--accent) 92%, var(--ink))",
-        )],
+        &[("background", "var(--accent-hover)")],
     );
 
-    rule(css, ".more-articles", &[("padding-bottom", "12px")]);
+    rule(
+        css,
+        ".more-articles h2",
+        &[("margin-bottom", "var(--card-gap)")],
+    );
     rule(
         css,
         ".article-list, .article-archive-list, .contents ul",
         &[("list-style", "none"), ("padding", "0"), ("margin", "0")],
     );
-    rule(
-        css,
-        ".article-list li + li, .short-preview + .short-preview",
-        &[("border-top", "1px solid var(--line)")],
-    );
+
     rule(
         css,
         ".article-link",
@@ -1236,7 +1058,7 @@ fn page_styles(css: &mut String) {
             ("display", "grid"),
             ("grid-template-columns", "minmax(0, 1fr) auto"),
             ("gap", "6px 12px"),
-            ("padding-block", "24px 8px"),
+            ("padding-block", "0 6px"),
             ("min-block-size", &format!("{TAP_TARGET_PX}px")),
             ("text-decoration", "none"),
             ("color", "var(--ink)"),
@@ -1257,7 +1079,7 @@ fn page_styles(css: &mut String) {
     rule(
         css,
         ".article-list > li > .byline:last-child",
-        &[("padding-block-end", "8px")],
+        &[("padding-block-end", "0")],
     );
     rule(
         css,
@@ -1268,8 +1090,7 @@ fn page_styles(css: &mut String) {
             ("font-size", "1.125rem"),
         ],
     );
-    rule(css, ".short-preview", &[("padding-block", "14px")]);
-    rule(css, ".short-preview:last-child", &[("padding-bottom", "0")]);
+
     rule(
         css,
         ".context-link",
@@ -1319,8 +1140,8 @@ fn page_styles(css: &mut String) {
         ".author-chip",
         &[
             ("padding", "2px 8px"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "100vmax"),
+            ("border", "0"),
+            ("border-radius", "var(--pill)"),
             ("line-height", "1.5"),
             ("overflow-wrap", "anywhere"),
         ],
@@ -1330,9 +1151,10 @@ fn page_styles(css: &mut String) {
         ".reader-button",
         &[
             ("gap", ".5rem"),
-            ("border-radius", "14px"),
+            ("border-radius", "var(--pill)"),
             ("padding-inline", "14px"),
-            ("background", "var(--wash)"),
+            ("background", "var(--accent-soft)"),
+            ("color", "var(--accent)"),
             ("text-decoration", "none"),
         ],
     );
@@ -1340,7 +1162,7 @@ fn page_styles(css: &mut String) {
     rule(
         css,
         ".reader-button:hover",
-        &[("background-color", "var(--selected)")],
+        &[("background-color", "var(--accent-quiet)")],
     );
     css.push_str("}\n");
 }
@@ -1355,15 +1177,15 @@ fn author_styles(css: &mut String) {
   inline-size: 20px; block-size: 20px; border-radius: 50%; object-fit: cover; flex: none;
 }
 /* Draw the pill inside its link, leaving the full touch target clickable. */
-a.author-chip {
+a.author-chip:where(:not(.nook-credit)) {
   --chip-inset: 0px;
   position: relative; isolation: isolate; gap: 4px; justify-content: center;
   min-inline-size: 28px; max-inline-size: 100%; min-block-size: 28px;
   padding: calc(4px + var(--chip-inset)) 7px; border: 0; border-radius: 14px; text-decoration: none;
 }
-a.author-chip::before {
+a.author-chip:where(:not(.nook-credit))::before {
   content: ""; position: absolute; inset: var(--chip-inset) 0; z-index: -1;
-  border: 1px solid var(--line); border-radius: inherit;
+  background: var(--paper); border-radius: inherit;
 }
 .published-authors .author-chip { padding-inline-start: 4px; }
 .note-header .author-chip {
@@ -1371,22 +1193,51 @@ a.author-chip::before {
 }
 .note-header .author-chip::before { border-color: transparent; }
 @media (hover: hover) and (pointer: fine) {
-  a.author-chip:hover::before { background: var(--wash); }
+  a.author-chip:where(:not(.nook-credit)):hover::before { background: var(--wash); }
 }
-a.author-chip:is([aria-pressed="true"], :focus-visible, :active, [data-press])::before {
-  background: var(--selected); border-color: var(--accent);
+a.author-chip:where(:not(.nook-credit)):is([aria-pressed="true"], :focus-visible, :active, [data-press])::before {
+  background: var(--selected);
 }
+:is(.article-filters,.short-filters) a.author-chip {
+  --chip-inset: 3px; min-height: 44px; padding-inline: 6px 13px; gap: 6px; border-radius: var(--pill);
+  color: var(--accent); font-size: var(--pill-name-size); font-weight: 700;
+}
+:is(.article-filters,.short-filters).byline {
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding: 5px; margin: 5px -5px 9px;
+  max-inline-size: calc(100% + 10px); font-weight: 600;
+}
+:is(.article-filters,.short-filters) > * { flex: none; }
+:is(.article-filters,.short-filters) a.author-chip span {
+  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; flex: none;
+  background: var(--accent-soft); color: var(--accent); font-size: var(--chip-size);
+}
+:is(.article-filters,.short-filters) a.author-chip::before { background: var(--surface); }
 :is(.article-filters,.short-filters) a.author-chip[aria-pressed="true"] {
-  color: var(--accent);
+  color: var(--accent-on-fill);
 }
+:is(.article-filters,.short-filters) a.author-chip[aria-pressed="true"]::before {
+  background: var(--accent-fill);
+}
+:is(.article-filters,.short-filters) a.author-chip[aria-pressed="true"]:is(:hover,:active,[data-press])::before {
+  background: var(--accent-hover);
+}
+:is(.article-filters,.short-filters) a.author-chip[aria-pressed="false"]:hover::before {
+  background: var(--accent-quiet);
+}
+@media (forced-colors: active) {
+  :is(.article-filters,.short-filters) a.author-chip[aria-pressed="true"]:not(:focus-visible) {
+    outline: 2px solid Highlight; outline-offset: -3px;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   :is(.article-filters,.short-filters) a.author-chip::before {
-    transition: background-color .17s var(--im-release), border-color .17s var(--im-release);
+    transition: background-color .17s var(--im-release);
   }
 }
 @media (any-pointer: coarse), (width < 64rem) {
-  a.author-chip { --chip-inset: 8px; min-inline-size: 44px; min-block-size: 44px; }
-  .article-filters, .short-filters, .published-authors { margin-block: 0; row-gap: 0; }
+  a.author-chip:where(:not(.nook-credit)) { --chip-inset: 8px; min-inline-size: 44px; min-block-size: 44px; }
+  .published-authors { margin-block: 0; row-gap: 0; }
 }
 "#,
     );
@@ -1395,7 +1246,7 @@ a.author-chip:is([aria-pressed="true"], :focus-visible, :active, [data-press])::
 fn article_index_styles(css: &mut String) {
     css.push_str(
         r#"
-.article-catalog .article-link h2 { font-size: clamp(1.12rem, 2vw, 1.4rem); }
+.article-catalog .article-link h2 { font-size: var(--day-size); }
 .article-info .article-tools {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 4px 8px; margin-bottom: 10px;
@@ -1427,7 +1278,7 @@ fn article_index_styles(css: &mut String) {
     rule(
         css,
         ".article-archive-list > li",
-        &[("border-block-end", "1px solid var(--line)")],
+        &[("border-block-end", "0")],
     );
     rule(
         css,
@@ -1457,7 +1308,7 @@ fn article_index_styles(css: &mut String) {
         css,
         ".article-archive-link h3",
         &[
-            ("font-family", READING_FACE),
+            ("font-family", "var(--rounded)"),
             ("font-size", "1rem"),
             ("font-weight", "600"),
             ("line-height", "1.5"),
@@ -1491,19 +1342,15 @@ pub fn article_link_title(css: &mut String, tag: &str) {
         css,
         &format!(".article-link {tag}"),
         &[
-            ("font-family", READING_FACE),
-            ("font-size", "1.0625rem"),
+            ("font-family", "var(--rounded)"),
+            ("font-size", "var(--card-title-size)"),
             ("line-height", "1.55"),
         ],
     );
 }
 
 fn article_styles(css: &mut String) {
-    rule(
-        css,
-        ".article-reading",
-        &[("padding", "28px clamp(18px, 5.65vw, 22px)")],
-    );
+    rule(css, ".article-reading", &[("padding", "var(--inset)")]);
     rule(
         css,
         ".article-inner",
@@ -1548,22 +1395,19 @@ fn article_styles(css: &mut String) {
         css,
         ".article-headline",
         &[
-            (
-                "padding-block",
-                "clamp(1.5rem, 2vw, 1.75rem) clamp(1.375rem, 2vw, 1.625rem)",
-            ),
+            ("padding-block", "12px 0"),
             ("margin-block-end", "clamp(1.375rem, 2vw, 1.75rem)"),
-            ("border-bottom", "1px solid var(--line)"),
+            ("border-bottom", "0"),
         ],
     );
     rule(
         css,
         ".article-headline h1, .about-reading h1",
         &[
-            ("font-family", READING_FACE),
-            ("font-size", "clamp(1.6875rem, 2.85vw, 2.125rem)"),
-            ("font-weight", "600"),
-            ("line-height", "1.5"),
+            ("font-family", "var(--rounded)"),
+            ("font-size", "var(--display-size)"),
+            ("font-weight", "800"),
+            ("line-height", "1.2"),
             ("letter-spacing", "-.025em"),
             ("overflow-wrap", "anywhere"),
             ("text-wrap", "balance"),
@@ -1575,8 +1419,8 @@ fn article_styles(css: &mut String) {
         ".article-deck",
         &[
             ("margin-block-start", "clamp(.75rem, 1.2vw, 1.0625rem)"),
-            ("font-family", READING_FACE),
-            ("font-size", "1.125rem"),
+            ("font-family", "var(--body-face)"),
+            ("font-size", "var(--body-size)"),
             ("line-height", "1.7"),
             ("color", "var(--muted)"),
         ],
@@ -1847,8 +1691,8 @@ fn article_styles(css: &mut String) {
 }
 .contents-header { display: flex; align-items: center; justify-content: space-between; }
 .article-context .contents a[aria-current=location] {
-  color: var(--accent); background-color: var(--selected);
-  box-shadow: inset 3px 0 var(--accent);
+  color: var(--accent); background-color: var(--accent-soft);
+  box-shadow: inset 3px 0 var(--accent-border);
 }
 .reading-actions {
   display: flex; flex-direction: column; gap: 12px; position: fixed; z-index: 4;
@@ -1967,7 +1811,7 @@ fn markdown_styles(css: &mut String) {
             ("display", "block"),
             ("max-width", "100%"),
             ("height", "auto"),
-            ("border-radius", ".5rem"),
+            ("border-radius", "var(--tile-radius)"),
         ],
     );
     rule(
@@ -2040,10 +1884,10 @@ fn note_styles(css: &mut String) {
 .timeline-intro { margin-top: 10px; color: var(--muted); font-size: .8125rem; }
 .empty-notes { padding: 14px; border-radius: 12px; background: var(--wash); color: var(--muted); }
 .note-card { padding-block: 16px 20px; scroll-margin-top: 20px; }
-.note-group + .note-group, .note-card + .note-card { border-top: 1px solid var(--line); }
+.note-group + .note-group { margin-block-start: 12px; }
 .note-group { scroll-margin-block-start: 22px; }
 .note-header { justify-content: space-between; gap: 0 10px; margin-bottom: 8px; }
-.note-title { margin-top: 2px; font-family: var(--reading-override, var(--display-face)); font-size: 1.125rem; }
+.note-title { margin-top: 2px; font-family: var(--rounded); font-size: var(--card-title-size); }
 .note-card .prose { font-size: 1rem; }
 .note-body {
   font-family: var(--reading-override, var(--display-face));
@@ -2056,8 +1900,11 @@ fn note_styles(css: &mut String) {
 .note-body table { display: block; overflow-x: auto; }
 .note-body p { text-align: justify; text-justify: inter-ideograph; text-align-last: start; }
 .short-preview .note-card { padding-block: 0; }
+.note-card:has(.nook-entry) .note-body { padding-inline: 4px; margin-top: var(--card-gap); }
+.note-card:has(.nook-entry) { border-radius: var(--panel-radius); }
+.short-preview .note-body { font-family: var(--body-face); line-height: 1.65; color: var(--text); }
 .short-preview .note-body { font-size: .9375rem; }
-.note-card:target, .note-group:target > .note-card:first-child { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 8px; }
+.note-card:target, .note-group:target > .note-card:first-of-type { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 8px; }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes short-locate {
     0%,55% {
@@ -2066,7 +1913,7 @@ fn note_styles(css: &mut String) {
     }
     to { background: transparent; box-shadow: none; }
   }
-  .note-group:focus > .note-card:first-child, .note-feed .note-card:focus { animation: short-locate 1.5s ease-out; border-radius: 12px; }
+  .note-group:focus > .note-card:first-of-type, .note-feed .note-card:focus { animation: short-locate 1.5s ease-out; border-radius: 12px; }
   html:has(.note-group:focus) { scroll-behavior: smooth; }
 }
 
@@ -2089,7 +1936,7 @@ fn note_styles(css: &mut String) {
 .calendar-month { padding-inline: 8px 2px; white-space: nowrap; }
 .calendar-nav .month-step, .calendar-close {
   display: grid; place-items: center; border-radius: 50%; width: 28px; min-block-size: 28px;
-  padding: 0; border: 0; font-size: 1.25rem; line-height: 1; color: var(--ink);
+  padding: 0; border: 0; font-size: 1.25rem; line-height: 1; color: var(--accent);
 }
 .calendar-nav .month-step[aria-disabled=true] { opacity: .35; cursor: default; }
 .calendar-nav .month-step[href]:is(:hover,:focus-visible), .calendar-close:hover {
@@ -2102,19 +1949,19 @@ fn note_styles(css: &mut String) {
 .weekday { color: var(--muted); font-size: .6875rem; }
 .calendar-day {
   display: grid; place-items: center; width: 100%; aspect-ratio: 1; min-block-size: 0;
-  border-radius: 50%; font-size: .75rem; text-decoration: none; color: var(--muted);
+  border-radius: var(--day-radius); font-size: .75rem; text-decoration: none; color: var(--muted); background: var(--paper);
 }
 a.calendar-day {
-  --heat: 15%; background: color-mix(in srgb, var(--accent) var(--heat), var(--surface));
+  --heat: 15%; background: color-mix(in srgb, var(--accent-fill) var(--heat), var(--surface));
   font-weight: 600; color: var(--ink);
 }
 a.calendar-day[data-level="2"] { --heat: 32%; }
 a.calendar-day[data-level="3"] { --heat: 50%; }
-a.calendar-day[data-level="4"] { --heat: 92%; color: var(--on-accent); }
+a.calendar-day[data-level="4"] { --heat: 92%; color: var(--accent-on-fill); }
 a.calendar-day:is(:hover,:focus-visible) { filter: brightness(.93); }
-a.calendar-day:is(:active,[data-press]) { background: var(--accent); color: var(--on-accent); }
-.calendar-day[aria-current=date] { box-shadow: inset 0 0 0 1.5px var(--accent); }
-a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0 3px var(--accent); }
+a.calendar-day:is(:active,[data-press]) { background: var(--accent-fill); color: var(--accent-on-fill); }
+.calendar-day[aria-current=date] { box-shadow: inset 0 0 0 2.5px var(--accent-border); }
+a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0 3px var(--accent-border); }
 .calendar-close, .narrow-calendar { display: none; }
 @media (min-width: 64rem) {
   .calendar-panel { position: sticky; inset-block-start: 24px; }
@@ -2129,7 +1976,7 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
   }
   .narrow-calendar {
     position: fixed; right: max(24px,env(safe-area-inset-right)); bottom: calc(80px + env(safe-area-inset-bottom));
-    justify-content: center; width: 44px; height: 44px; border: 1px solid var(--line);
+    justify-content: center; width: 44px; height: 44px; border: 0;
     border-radius: 50%; background: var(--surface); color: var(--accent); padding: 0;
     box-shadow: var(--dock-shadow); cursor: pointer; text-decoration: none; z-index: 4;
   }
@@ -2178,13 +2025,13 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
 fn theme_control(css: &mut String) {
     css.push_str(r#"
 .theme-toggle, #theme-panel button {
-  border: 0; color: var(--accent); background: transparent; font: inherit; cursor: pointer;
+  border: 0; background: var(--surface); font: inherit; cursor: pointer;
 }
 .theme-toggle {
+  color: var(--ink);
   display: grid; place-items: center; flex: none; width: 44px; height: 44px;
   padding: 0; border-radius: 50%; anchor-name: --theme-trigger;
 }
-.glass-app .theme-toggle { --im-depth: 0 2px 8px var(--im-shadow); }
 :root:not([data-theme-ready]) .theme-toggle { visibility: hidden; }
 .theme-toggle .nav-label { display: none; }
 .theme-toggle .ui-icon { grid-area: 1 / 1; opacity: calc(1 - var(--moon)); }
@@ -2199,13 +2046,14 @@ fn theme_control(css: &mut String) {
 }
 #theme-panel:popover-open { display: grid; }
 #theme-panel button {
+  color: var(--accent);
   display: flex; gap: .6rem; align-items: center; min-height: 44px; padding: 6px 12px;
   border-radius: 18px; text-align: start; outline-offset: -3px;
 }
-#theme-panel button[aria-pressed=true] { background: var(--selected); font-weight: 620; }
+#theme-panel button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); font-weight: 620; }
 #theme-panel button[aria-pressed=true]::after { content: "✓"; margin-inline-start: auto; }
 @media (hover: hover) {
-  #theme-panel button[aria-pressed=false]:hover { background: var(--wash); }
+  #theme-panel button[aria-pressed=false]:hover { background: var(--accent-quiet); }
 }
 @media (min-width: 48rem) {
   .studio #theme-panel {
@@ -2245,48 +2093,6 @@ fn theme_control(css: &mut String) {
   .theme-toggle, #theme-panel { border: 1px solid CanvasText; }
 }
 "#);
-}
-
-fn palettes(css: &mut String) {
-    palette(css, ":root", "light", &LIGHT);
-    palette(css, ":root[data-theme=dark]", "dark", &DARK);
-    css.push_str("@media (prefers-color-scheme: dark) {\n");
-    palette(css, ":root:not([data-theme=light])", "dark", &DARK);
-    css.push_str("}\n");
-}
-
-fn palette(css: &mut String, selector: &str, scheme: &str, colors: &Palette) {
-    writeln!(css, "{selector} {{\n  color-scheme: {scheme};").unwrap();
-    writeln!(css, "  --moon: {};", u8::from(scheme == "dark")).unwrap();
-    for (name, value) in [
-        ("paper", colors.paper),
-        ("surface", colors.surface),
-        ("rail", colors.rail),
-        ("ink", colors.ink),
-        ("muted", colors.muted),
-        ("accent", colors.accent),
-        ("on-accent", colors.on_accent),
-        ("line", colors.line),
-        ("wash", colors.wash),
-        ("selected", colors.selected),
-    ] {
-        writeln!(css, "  --{name}: {value};").unwrap();
-    }
-    let elevation = &colors.elevation;
-    let Color(r, g, b) = elevation.color;
-    writeln!(
-        css,
-        "  --panel-shadow: 0 4px 20px rgb({r} {g} {b} / {});",
-        elevation.panel_opacity
-    )
-    .unwrap();
-    writeln!(
-        css,
-        "  --dock-shadow: 0 12px 36px rgb({r} {g} {b} / {});",
-        elevation.dock_opacity
-    )
-    .unwrap();
-    css.push_str("}\n");
 }
 
 pub(crate) fn rule(css: &mut String, selector: &str, declarations: &[(&str, &str)]) {

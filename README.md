@@ -60,7 +60,7 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `src/ui.rs`、`src/theme/`、`src/theme.rs` | Dioxus 组件与 Rust 生成的样式，前台和 Studio 共用玻璃材质及明暗主题。 |
+| `src/ui.rs`、`src/theme/`、`src/theme.rs` | Dioxus 组件与 Rust 生成的样式。前台和 Studio 在手机与桌面共用 `src/theme/tokens.rs` 的明暗主题；凹角卡片参考 [Corner Nook](https://stringers.io/styles/cards/corner-nook.md)，暖色配色参考 [Caramel Drawer](https://stringers.io/styles/cards/caramel-drawer.md)。 |
 | `reader/shell/` | 读者端 Rust/Wasm 增强，负责同页切换和交互反馈。 |
 | `src/studio/` | 写作界面、登录、路由、R2 读写及公开版本渲染。 |
 | `build-worker.sh`、`wrangler.json` | 编译资源和 Worker，声明入口与绑定。 |

@@ -65,6 +65,46 @@ pub(super) fn list_url(kind: Kind, id: &str, page: usize) -> String {
 pub(super) struct Avatars(HashMap<String, String>);
 
 impl Avatars {
+    fn image(&mut self, kind: Kind, post: &str, id: String) -> String {
+        self.0
+            .entry(id)
+            .or_insert_with_key(|id| {
+                format!("{}author-avatar/{id}", routes::detail_path(kind, post))
+            })
+            .clone()
+    }
+
+    /// Keep the 146×44 footprint for joint bylines without clipping a name
+    /// into another link. The disclosure works with no browser module loaded.
+    pub(super) fn credit(&mut self, kind: Kind, post: &str, names: &[&str], date: &str) -> Element {
+        let Some(&first) = names.first() else {
+            return rsx! { span { class: "nook-credit", "{date}" } };
+        };
+        let people = names.join("、");
+        let count = names.len();
+        let face = self.image(kind, post, id(first));
+        let head = rsx! {
+            img { src: "{face}", width: "32", height: "32", alt: "", loading: "lazy" }
+            span {
+                strong { if count == 1 { "{first}" } else { "{count} 位作者" } }
+                small { "{date}" }
+            }
+        };
+        if count == 1 {
+            return rsx! {
+                a { class: "nook-credit author-chip", href: list_url(kind, &id(first), 1), title: "{first} · {date}",
+                    {head}
+                }
+            };
+        }
+        rsx! {
+            details { class: "nook-group",
+                summary { class: "nook-credit", title: "{people}", aria_label: "查看全部署名：{people}，{date}", {head} }
+                {self.links(kind, post, names.iter().copied())}
+            }
+        }
+    }
+
     pub(super) fn links<'a>(
         &mut self,
         kind: Kind,
@@ -76,10 +116,8 @@ impl Avatars {
             .map(|name| {
                 let id = id(name);
                 let list = list_url(kind, &id, 1);
-                let avatar = self.0.entry(id).or_insert_with_key(|id| {
-                    format!("{}author-avatar/{id}", routes::detail_path(kind, post))
-                });
-                (name.to_owned(), list, avatar.clone())
+                let avatar = self.image(kind, post, id);
+                (name.to_owned(), list, avatar)
             })
             .collect::<Vec<_>>();
         rsx! {

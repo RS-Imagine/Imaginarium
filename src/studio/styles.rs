@@ -60,7 +60,7 @@ fn short_notes(css: &mut String) {
     css.push_str(
         r#"
 #studio-short-workbench {
-  display: grid; gap: clamp(.875rem,1.5vw,1.5rem); align-items: start;
+  display: grid; gap: var(--stack-gap); align-items: start;
   grid-template-columns: minmax(0,1.35fr) minmax(21rem,1fr);
 }
 #studio-short-list, #studio-short-composer, .studio-short-editor { min-width: 0; }
@@ -76,29 +76,29 @@ fn short_notes(css: &mut String) {
 #studio-short-list .studio-title-filter input { min-width: 0; }
 #studio-short-list .studio-title-filter > label { font-size: .875rem; color: var(--muted); }
 #studio-short-list .studio-draft-list {
-  display: grid; gap: .875rem; max-height: max(17rem,calc(100dvh - 17.75rem)); overflow: auto;
+  display: grid; gap: var(--card-gap); max-height: max(17rem,calc(100dvh - 17.75rem)); overflow: auto;
   scrollbar-width: thin; padding: .25rem; margin: -.25rem; scroll-padding: .25rem;
 }
 .studio-short-card {
-  display: grid; gap: .625rem; padding: .875rem 1rem; overflow-wrap: anywhere;
-  border: 1px solid var(--line); border-radius: var(--panel-radius); background: var(--surface);
+  display: grid; gap: var(--card-gap); padding: var(--inset); overflow-wrap: anywhere;
+  border-radius: var(--tile-radius); background: var(--surface);
   scroll-margin-block: .75rem;
 }
 .studio-short-card:has(.studio-short-body[aria-current]) {
-  border-color: var(--accent); box-shadow: 0 0 0 3px var(--selected);
+  background: var(--accent-soft); --studio-soft: var(--surface); --muted: var(--accent);
 }
 .studio-short-meta, .studio-short-card .studio-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem;
-  font-size: .8125rem;
+  font-size: var(--meta-size);
 }
-.studio-short-meta strong { color: var(--muted); font-weight: 550; }
+.studio-short-meta strong { color: var(--ink); font: 700 var(--pill-name-size)/1.25 var(--rounded); }
 .studio-short-meta .studio-publication-badge { max-width: 100%; white-space: nowrap; }
 .studio-short-card .studio-button { font-size: .875rem; padding-inline: .75rem; }
 .studio-short-body {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
-  line-height: 1.7; color: var(--ink); text-decoration: none; white-space: pre-line;
+  font-size: var(--body-size); line-height: 1.65; color: var(--text); text-decoration: none; white-space: pre-line;
 }
-.studio-short-body:hover { color: var(--accent); }
+.studio-short-body:hover { color: var(--cocoa-deep); }
 #studio-short-composer { scroll-margin-top: .75rem; }
 .studio-short-editor { width: min(100%,42rem); margin-inline: auto; gap: .625rem; }
 .studio-short-editor .studio-editor { padding: clamp(.875rem,1.45vw,1.4rem); gap: .875rem; }
@@ -120,7 +120,7 @@ fn short_notes(css: &mut String) {
 @media (width < 48rem) {
   /* Flatten only the list boxes. The one real editor follows the selected
      card. For a new note all cards follow the editor, below the toolbar. */
-  #studio-short-workbench { grid-template-columns: minmax(0,1fr); gap: .875rem; }
+  #studio-short-workbench { grid-template-columns: minmax(0,1fr); gap: var(--card-gap); }
   #studio-short-list, #studio-short-list :is(.studio-short-list,.studio-list-panel,.studio-draft-list) { display: contents; }
   #studio-short-list :is(.studio-list-masthead,.studio-list-heading,.studio-title-filter) { margin-bottom: 0; }
   #studio-short-composer { order: 1; }
@@ -128,7 +128,6 @@ fn short_notes(css: &mut String) {
   #studio-short-list .studio-draft-list:not(:has(.studio-short-body[aria-current])) .studio-short-card,
   .studio-short-card:has(.studio-short-body[aria-current]) ~ .studio-short-card,
   #studio-short-list :is(.studio-pager,.studio-empty) { order: 2; }
-  #studio-short-list .studio-short-card { padding: .75rem; }
   .studio-short-editor .studio-save-state { min-height: 0; }
   @media (prefers-reduced-motion:no-preference) {
     html:has(#studio-short-composer[data-open]) { scroll-behavior: smooth; }
@@ -136,7 +135,7 @@ fn short_notes(css: &mut String) {
 }
 @media (prefers-reduced-motion:no-preference) {
   #studio-short-composer[data-open] > :not(dialog) { animation: im-read-arrive 150ms ease-out; }
-  .studio-short-card { transition: border-color 150ms, box-shadow 150ms; }
+  .studio-short-card { transition: background-color 150ms; }
 }
 "#,
     );
@@ -168,7 +167,10 @@ fn article_status(css: &mut String) {
     rule(
         css,
         ".studio-publication-badge[data-tone=published]",
-        &[("background", "var(--wash)"), ("color", "var(--accent)")],
+        &[
+            ("background", "var(--accent-soft)"),
+            ("color", "var(--accent)"),
+        ],
     );
     rule(
         css,
@@ -176,9 +178,9 @@ fn article_status(css: &mut String) {
         &[
             (
                 "background",
-                "color-mix(in srgb, #c17a23 14%, var(--surface))",
+                "color-mix(in srgb, var(--caramel) 18%, var(--surface))",
             ),
-            ("color", "color-mix(in srgb, #c17a23 32%, var(--ink))"),
+            ("color", "var(--cocoa-deep)"),
         ],
     );
     rule(
@@ -186,11 +188,16 @@ fn article_status(css: &mut String) {
         ".studio-publication-badge[data-tone=unknown]",
         &[("color", "var(--muted)")],
     );
+    rule(
+        css,
+        ".studio-publication-badge[data-tone=changed]::before",
+        &[("background", "var(--caramel)")],
+    );
     css.push_str("@media (min-width: 48rem) {\n");
     rule(
         css,
         ".studio-publication-list .studio-draft-row, .studio-publication-list .studio-list-caption",
-        &[("grid-template-columns", "minmax(0, 1fr) 8rem 9rem 4rem")],
+        &[("grid-template-columns", "minmax(0, 1fr) 8rem 9rem 4.5rem")],
     );
     css.push_str("}\n");
 }
@@ -213,10 +220,7 @@ fn article_filters(css: &mut String) {
         &[
             ("display", "grid"),
             ("grid-template-columns", "repeat(3, minmax(0, 1fr))"),
-            ("gap", "2px"),
-            ("padding", "3px"),
-            ("border-radius", "16px"),
-            ("background", "var(--wash)"),
+            ("gap", ".375rem"),
         ],
     );
     let segment = ".studio-publication-filters .studio-button";
@@ -225,26 +229,24 @@ fn article_filters(css: &mut String) {
         segment,
         &[
             ("padding-inline", "4px"),
-            ("border-color", "transparent"),
-            ("background", "transparent"),
+            ("background", "var(--surface)"),
             ("color", "var(--ink)"),
-            ("font-weight", "500"),
+            ("font-size", "var(--eyebrow-size)"),
+            ("font-variant-numeric", "tabular-nums"),
         ],
     );
     rule(
         css,
         &format!("{segment}:hover"),
-        &[("background", "var(--surface)")],
+        &[("background", "var(--accent-quiet)")],
     );
     // The server-applied filter remains distinct from keyboard focus.
     rule(
         css,
         &format!("{segment}[aria-pressed='true']"),
         &[
-            ("background", "var(--surface)"),
-            ("border-color", "var(--accent)"),
-            ("color", "var(--accent)"),
-            ("font-weight", "700"),
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
         ],
     );
     rule(
@@ -351,9 +353,10 @@ fn live_editor(css: &mut String) {
         ".studio-live-switch:not([hidden])",
         &[
             ("display", "inline-flex"),
-            ("padding", ".2rem"),
-            ("background", "var(--wash)"),
-            ("border-radius", "999px"),
+            ("gap", ".25rem"),
+            ("padding", ".1875rem"),
+            ("background", "var(--paper)"),
+            ("border-radius", "var(--pill)"),
         ],
     );
     rule(
@@ -363,7 +366,7 @@ fn live_editor(css: &mut String) {
             ("min-height", "44px"),
             ("border", "0"),
             ("padding-inline", "1.125rem"),
-            ("font", "inherit"),
+            ("font", "700 var(--eyebrow-size)/1.25 var(--rounded)"),
             ("cursor", "pointer"),
             ("color", "var(--muted)"),
             ("background", "transparent"),
@@ -373,9 +376,8 @@ fn live_editor(css: &mut String) {
         css,
         ".studio-live-switch button[aria-pressed=true]",
         &[
-            ("color", "var(--accent)"),
-            ("background", "var(--surface)"),
-            ("font-weight", "650"),
+            ("color", "var(--accent-on-fill)"),
+            ("background", "var(--accent-fill)"),
         ],
     );
     rule(
@@ -389,8 +391,7 @@ fn live_editor(css: &mut String) {
         &[
             ("min-width", "0"),
             ("padding", "clamp(.75rem, 1.5vw, 1.25rem)"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "1rem"),
+            ("border-radius", "var(--nook-radius)"),
             ("background", "var(--paper)"),
         ],
     );
@@ -474,8 +475,7 @@ fn draft_navigation(css: &mut String) {
             ("gap", ".2rem"),
             ("min-block-size", "44px"),
             ("padding", ".45rem .6rem"),
-            ("border-radius", ".65rem"),
-            ("border-inline-start", "3px solid transparent"),
+            ("border-radius", "var(--day-radius)"),
             ("color", "var(--ink)"),
             ("text-decoration", "none"),
         ],
@@ -484,15 +484,18 @@ fn draft_navigation(css: &mut String) {
         css,
         ".studio-picker-item[aria-current=page]",
         &[
-            ("background", "var(--selected)"),
-            ("border-inline-start-color", "var(--accent)"),
-            ("color", "var(--accent)"),
+            ("background", "var(--accent-soft)"),
+            ("color", "var(--ink)"),
+            ("--muted", "var(--accent)"),
         ],
     );
     rule(
         css,
         "a.studio-picker-item:hover",
-        &[("background", "var(--wash)"), ("color", "var(--accent)")],
+        &[
+            ("background", "var(--accent-quiet)"),
+            ("color", "var(--accent)"),
+        ],
     );
     rule(
         css,
@@ -546,30 +549,19 @@ fn article_editor(css: &mut String) {
             ("gap", ".4rem"),
             ("display", "flex"),
             ("flex-wrap", "nowrap"),
+            ("background", "var(--paper)"),
+            ("border-radius", "var(--pill)"),
         ],
     );
-    // Match the ambient scene so scrolled text stays legible even without backdrop filters.
+    // Keep focus targets clear of the one sticky action row. No background
+    // layer on the fixed header: the page canvas itself separates the text.
     css.push_str(
         r#"
-/* Clear the 44px action row, its padding and the focus ring. */
 .studio-article-editor .studio-editor-document :is(input,textarea) {
   scroll-margin-block-start: calc(44px + 1.85rem + env(safe-area-inset-top,0px));
 }
-/* Without the client, allow the toolbar to scroll away while editing
-   the heading, rather than covering the browser's focused input. */
 .studio-shell:not([data-workbench-ready]) .studio-article-editor:has(.studio-editor-document :focus) .studio-editor-heading {
   position: relative; top: auto;
-}
-.studio-article-editor .studio-editor-heading::before {
-  content: ""; position: absolute; inset: -.375rem -.5rem; z-index: -1; pointer-events: none;
-  background: var(--im-ambient,none),var(--paper);
-  background-size: 100vw 100dvh; background-position: calc(50% - var(--rail-width,0px) / 2) top;
-  mask-image: linear-gradient(transparent,black 20%,black 80%,transparent),
-              linear-gradient(90deg,transparent,black .65rem,black calc(100% - .65rem),transparent);
-  mask-composite: intersect;
-}
-@media (prefers-reduced-transparency: reduce) {
-  .studio-article-editor .studio-editor-heading::before { background: var(--paper); }
 }
 "#,
     );
@@ -625,7 +617,6 @@ fn article_editor(css: &mut String) {
         &[
             ("min-width", "0"),
             ("background", "transparent"),
-            ("border-color", "transparent"),
             ("padding", ".5rem"),
             ("min-height", "clamp(18rem,51dvh,32rem)"),
         ],
@@ -664,16 +655,19 @@ fn article_editor(css: &mut String) {
     );
     css.push_str(r#"
 #studio-article-context {
-  padding: .35rem 1rem; font-size: .875rem; line-height: 1.5; container-type: inline-size;
+  display: grid; gap: var(--card-gap); padding: 0; background: transparent;
+  font-size: .875rem; line-height: 1.5; container-type: inline-size;
 }
-#studio-article-context > * { padding-block: .25rem; }
-#studio-article-context > * + * { border-block-start: 1px solid var(--line); }
-#studio-article-context h2 { font-size: 1rem; font-weight: 680; }
+#studio-article-context > * {
+  padding: .5rem var(--inset); border-radius: var(--tile-radius); background: var(--surface);
+}
+#studio-article-context h2 { font: 700 var(--card-title-size)/1.2 var(--rounded); }
 #studio-article-context > details > summary, .studio-release-heading, .studio-release-actions {
   display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 44px;
 }
 #studio-article-context > details > summary { margin-inline: -.5rem; padding-inline: .5rem .75rem; }
-#studio-article-context > details[open] > summary { margin-bottom: .25rem; }
+#studio-article-context > details[open] > summary { margin-bottom: .5rem; }
+#studio-article-context > details[open] { padding-bottom: var(--inset); }
 #studio-article-context .studio-editor-actions { gap: .5rem; }
 #studio-article-context .studio-field, #studio-byline-tools { min-width: 0; grid-template-columns: minmax(0,1fr); }
 #studio-article-context .studio-field { gap: .25rem; }
@@ -693,15 +687,15 @@ fn article_editor(css: &mut String) {
 .studio-release-heading, .studio-release-actions { flex-wrap: wrap; }
 .studio-release-heading .studio-publication-badge {
   display: inline-grid; grid-template-columns: .3125rem auto;
-  max-width: 100%; background: var(--wash);
+  max-width: 100%; background: var(--accent-soft);
 }
 .studio-article-release .is-danger { color: color-mix(in srgb,#d23337 58%,var(--ink)); }
 .studio-article-release small { display: block; padding-bottom: .45rem; }
 #studio-byline-tools summary {
   display: flex; align-items: center; gap: .6rem; min-height: 44px;
 }
-:where(#studio-byline-tools) > summary { background: var(--wash); padding: .5rem .75rem; }
-#studio-byline-current { flex: 1; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(#studio-byline-tools) > summary { background: var(--accent-soft); padding: .5rem .75rem; }
+#studio-byline-current { flex: 1; color: var(--cocoa-deep); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #studio-byline-options { margin-top: .45rem; }
 .studio-byline-row {
   display: flex; gap: .4rem; flex-wrap: wrap; max-height: min(35dvh,16rem); overflow: auto;
@@ -712,8 +706,10 @@ fn article_editor(css: &mut String) {
   max-width: 100%; overflow-wrap: anywhere; font-size: .875rem; padding-inline: .75rem;
 }
 #studio-byline-tools .studio-button[aria-pressed=true] {
-  color: var(--on-accent); background-color: var(--accent); border-color: var(--accent);
-  background-image: var(--im-glint); --im-gleam: rgb(255 255 255 / .28);
+  color: var(--accent-on-fill); background: var(--accent-fill);
+}
+@media (hover: hover) and (pointer: fine) {
+  #studio-byline-tools .studio-button[aria-pressed=true]:hover { background: var(--accent-hover); }
 }
 .studio-byline-row .studio-button::before {
   content: ""; width: .4rem; height: .7rem; margin: -.15rem .5rem 0 0;
@@ -776,7 +772,7 @@ fn article_editor(css: &mut String) {
         css,
         ".studio-editor-panes[data-live-view=split] .studio-live-page",
         &[
-            ("border-inline-start-color", "var(--line)"),
+            ("border-inline-start", "1px solid var(--line)"),
             ("border-radius", "0"),
         ],
     );
@@ -825,48 +821,49 @@ fn article_editor(css: &mut String) {
         ".studio-article-editor .studio-live-switch button",
         &[("padding-inline", ".1rem"), ("font-size", ".8rem")],
     );
-    css.push_str("}");
+    css.push_str("} @media (width < 22rem) {\n");
+    rule(
+        css,
+        ".studio-article-editor .studio-editor-heading",
+        &[
+            ("flex-wrap", "wrap"),
+            ("border-radius", "var(--nook-radius)"),
+            ("position", "static"),
+        ],
+    );
+    css.push_str("}\n");
 }
 
 fn preferences(css: &mut String) {
     css.push_str(r#"
-@supports not selector(:popover-open) {
-  .studio-nav .dock-more { display: contents; }
+.studio-settings, .studio-settings .studio-setting-list {
+  display: grid; gap: var(--card-gap); grid-template-columns: minmax(0,1fr);
 }
-@supports selector(:popover-open) {
-  .studio-nav .dock-more > a {
-    display: grid; place-content: center; place-self: stretch; min-block-size: 0;
-    width: auto; margin: -1px; padding: 0; border-radius: 50%;
-  }
-}
-.studio-nav .dock-more > a[aria-current]:not(:focus-visible) {
-  color: var(--accent); background-color: var(--selected);
-  outline: 1px solid var(--accent); outline-offset: -5px;
-}
-.studio-settings {
-  display: grid; gap: .75rem; grid-template-columns: minmax(0,1fr);
-  max-width: 42rem; margin-inline: auto; padding-top: clamp(.25rem,1vw,.75rem);
-}
+.studio-settings { max-width: 42rem; margin-inline: auto; padding-top: .5rem; }
+.studio-settings > h1 { margin-bottom: .75rem; }
 .studio-setting-notice { color: var(--accent); font-weight: 600; }
-.studio-settings .studio-setting-list { padding: .25rem .5rem; }
-.studio-setting-list > details + details { border-top: 1px solid var(--line); }
-.studio-setting-list summary {
-  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: .625rem; align-items: center;
-  padding: .5rem clamp(.5rem,2vw,1rem); min-height: 3rem;
+.studio-settings .studio-setting-list { padding: 0; background: transparent; }
+.studio-setting-list > details {
+  border-radius: var(--panel-radius); padding: .375rem; background: var(--surface);
 }
-.studio-setting-list summary > .ui-icon { color: var(--accent); }
-.studio-setting-list summary strong { font-size: .9375rem; font-weight: 640; }
-.studio-setting-list [open] > summary { color: var(--accent); background: var(--wash); }
+.studio-setting-list summary {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  gap: var(--card-gap); align-items: center;
+  padding: .375rem .75rem .375rem .375rem; min-height: 3rem;
+}
+.studio-setting-list summary > .ui-icon {
+  color: var(--cocoa-deep); background: var(--sand); border-radius: 50%;
+  width: 2.25rem; height: 2.25rem; padding: .5rem;
+}
+.studio-setting-list summary strong { font: 700 var(--card-title-size)/1.2 var(--rounded); }
+.studio-setting-list [open] > summary > .ui-icon { color: var(--accent-on-fill); background: var(--accent-fill); }
 .studio-setting-fields, .studio-setting-pair {
   display: grid; grid-template-columns: minmax(0,1fr); gap: .75rem;
 }
-details > .studio-setting-fields { padding: .75rem clamp(.5rem,2vw,1rem) 1rem; }
+details > .studio-setting-fields { padding: .75rem var(--card-gap); }
 .studio-setting-fields .studio-field { gap: .25rem; }
-.studio-setting-fields :is(small,label) { font-size: .8125rem; }
-.studio-setting-fields > h3, .studio-icon-setting, .studio-setting-pair {
-  border-top: 1px solid var(--line); padding-top: .75rem;
-}
-.studio-setting-fields h3 { font-size: .9375rem; }
+.studio-setting-fields :is(small,label) { font-size: var(--meta-size); }
+.studio-setting-fields h3 { font: 700 var(--pill-name-size)/1.25 var(--rounded); }
 input[form=site-form]:not(:focus) { text-overflow: ellipsis; }
 #reading-font { padding-block: .25rem; }
 @media (min-width: 40rem) {
@@ -899,12 +896,12 @@ input[form=site-form]:not(:focus) { text-overflow: ellipsis; }
   display: grid; place-items: center; position: relative; flex: none;
   width: 48px; height: 48px; padding: 0; border-radius: 50%; border: none;
   font: inherit; font-weight: 650; font-size: 1.25rem; cursor: pointer;
-  background: var(--wash); color: var(--accent); box-shadow: 0 0 0 1px var(--line);
+  background: var(--wash); color: var(--cocoa-deep);
 }
 .studio-author-avatar img { border-radius: inherit; width: 100%; height: 100%; object-fit: cover; }
 [data-workbench-ready] .studio-author-avatar::after {
   content: "+"; display: grid; place-content: center; position: absolute; right: -2px; bottom: -2px;
-  width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--on-accent);
+  width: 18px; height: 18px; border-radius: 50%; background: var(--accent-fill); color: var(--accent-on-fill);
   font-size: .875rem; border: 2px solid var(--paper);
 }
 .studio-author-row label { flex-basis: 100%; min-width: 0; }
@@ -913,7 +910,7 @@ input[form=site-form]:not(:focus) { text-overflow: ellipsis; }
 .studio-author-row:not(:has(img[src])) .studio-author-reset,
 [data-workbench-ready] .studio-author-row:not([data-im-changed]) [data-registered=true] { display: none; }
 .studio-author-row[data-im-changed] .studio-author-avatar,
-.studio-author-avatar:is(:hover,:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
+.studio-author-avatar:is(:hover,:focus-visible) { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .studio-setting-list details[open] > .studio-setting-fields { animation: im-surface-in .18s var(--im-ease); }
 }
@@ -950,7 +947,22 @@ fn mobile_workspace(css: &mut String) {
 fn layout(css: &mut String) {
     // The masthead is fixed on desktop and contains only a fixed dock on
     // phones. Reserve its space in the workspace, not on the login page.
-    rule(css, "body.studio", &[("padding-inline-start", "0")]);
+    rule(
+        css,
+        "body.studio",
+        &[
+            ("padding-inline-start", "0"),
+            ("--studio-soft", "var(--surface)"),
+            ("font-variant-numeric", "tabular-nums"),
+        ],
+    );
+    // Controls on a card are inset in warm paper. Controls on canvas
+    // use a white capsule. No per-page colour overrides or edge shadows.
+    rule(
+        css,
+        ".studio :is(.panel,.studio-short-card,.studio-media-card,.studio-draft-row)",
+        &[("--studio-soft", "var(--paper)")],
+    );
     rule(
         css,
         ".studio-shell",
@@ -1010,7 +1022,7 @@ fn layout(css: &mut String) {
             ("display", "grid"),
             ("gap", ".25rem"),
             ("padding", ".625rem"),
-            ("border-radius", "1.375rem"),
+            ("border-radius", "var(--tile-radius)"),
         ],
     );
     rule(
@@ -1034,9 +1046,9 @@ fn layout(css: &mut String) {
             ("height", "2.75rem"),
             ("flex", "none"),
             ("border-radius", ".875rem"),
-            ("background", "var(--accent)"),
-            ("color", "var(--on-accent)"),
-            ("font-family", "Georgia, serif"),
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
+            ("font-family", "var(--rounded)"),
             ("font-size", "1.3rem"),
             ("font-weight", "700"),
         ],
@@ -1088,18 +1100,22 @@ fn layout(css: &mut String) {
             ("align-items", "center"),
             ("justify-content", "space-between"),
             ("flex-wrap", "wrap"),
-            ("gap", ".875rem"),
-            ("margin-bottom", "1.125rem"),
+            ("gap", "var(--card-gap)"),
+            ("margin-bottom", "var(--stack-gap)"),
         ],
     );
     rule(
         css,
         ".studio h1:where(:not(.article-headline h1))",
         &[
-            ("font-size", "clamp(1.375rem, 2vw, 1.65rem)"),
-            ("letter-spacing", "-.035em"),
-            ("line-height", "1.3"),
+            ("font", "800 var(--display-size)/1.1 var(--rounded)"),
+            ("letter-spacing", "-.05rem"),
         ],
+    );
+    rule(
+        css,
+        ".studio-editor-heading-copy h1",
+        &[("font-size", "var(--hero-size)")],
     );
     rule(css, ".studio-page-heading p", &[("margin-top", ".375rem")]);
     rule(css, ".studio-muted", &[("color", "var(--muted)")]);
@@ -1131,13 +1147,19 @@ fn layout(css: &mut String) {
 }
 
 fn controls(css: &mut String) {
-    // Flat controls share their hit shape with the theme's press and focus
-    // rings. Glass pills keep their own silhouette, including <summary> pills.
     let action = ".studio :where(summary,.studio-action,.studio-tool,.studio-live-toolbar button):not(.studio-button)";
     rule(
         css,
-        &format!("{action}, .studio-publication-filters .studio-button"),
-        &[("border-radius", ".8125rem"), ("outline-offset", "-3px")],
+        action,
+        &[
+            ("border-radius", "var(--nook-radius)"),
+            ("outline-offset", "-3px"),
+        ],
+    );
+    rule(
+        css,
+        ".studio .studio-setting-list summary, .studio .studio-live-switch button",
+        &[("border-radius", "var(--pill)")],
     );
     css.push_str(
         r#"
@@ -1159,7 +1181,7 @@ fn controls(css: &mut String) {
         css,
         &format!("{action}:hover:where(:not(:disabled,[aria-pressed=true],:active,[data-press]))"),
         &[
-            ("background-color", "var(--wash)"),
+            ("background-color", "var(--accent-quiet)"),
             ("color", "var(--accent)"),
         ],
     );
@@ -1173,37 +1195,33 @@ fn controls(css: &mut String) {
             ("justify-content", "center"),
             ("min-height", "44px"),
             ("padding", ".5rem .875rem"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "999px"),
-            ("color", "var(--accent)"),
-            ("background", "var(--surface)"),
-            ("font", "inherit"),
-            ("font-weight", "600"),
+            ("border", "0"),
+            ("border-radius", "var(--pill)"),
+            ("gap", ".25rem"),
+            ("color", "var(--cocoa-deep)"),
+            ("background", "var(--studio-soft)"),
+            ("font", "700 var(--pill-name-size)/1.25 var(--rounded)"),
             ("text-decoration", "none"),
             ("cursor", "pointer"),
         ],
     );
     rule(
         css,
-        ".studio-button:hover",
-        &[("background", "var(--wash)")],
+        ".studio-button:where(:hover:not(:disabled))",
+        &[("background", "var(--accent-quiet)")],
     );
     rule(
         css,
         ".studio-button.is-primary",
         &[
-            ("color", "var(--on-accent)"),
-            ("background", "var(--accent)"),
-            ("border-color", "var(--accent)"),
+            ("color", "var(--accent-on-fill)"),
+            ("background", "var(--accent-fill)"),
         ],
     );
     rule(
         css,
-        ".studio-button.is-primary:hover",
-        &[(
-            "background",
-            "color-mix(in srgb, var(--accent), var(--ink) 10%)",
-        )],
+        ".studio-button.is-primary:hover:not(:disabled)",
+        &[("background", "var(--accent-hover)")],
     );
     rule(
         css,
@@ -1212,7 +1230,7 @@ fn controls(css: &mut String) {
     );
     rule(css, ".studio-login-form", &[("margin-top", ".375rem")]);
     rule(css, ".studio-login-form button", &[("margin-top", ".5rem")]);
-    // One glass surface. Scroll only the results, so a pinned opaque header
+    // One continuous surface. Scroll only the results, so a pinned opaque header
     // never has to cover moving content (editor, avatars and site icon).
     rule(
         css,
@@ -1224,7 +1242,6 @@ fn controls(css: &mut String) {
         ".studio-media-picker[open]",
         &[
             ("--picker-inset", "clamp(.75rem, 2vw, 1.375rem)"),
-            ("--im-lifted", "var(--surface)"),
             ("display", "flex"),
             ("flex-direction", "column"),
             ("width", "min(95vw, 53rem)"),
@@ -1273,7 +1290,7 @@ fn controls(css: &mut String) {
             ("display", "grid"),
             ("min-width", "0"),
             ("grid-template-columns", "minmax(0,1fr)"),
-            ("gap", ".875rem"),
+            ("gap", "var(--card-gap)"),
         ],
     );
     rule(css, "#studio-media-upload", &[("gap", ".5rem")]);
@@ -1302,10 +1319,10 @@ fn controls(css: &mut String) {
 .studio-shell:not([data-workbench-ready]) [data-copy-media] { display: none; }
 .studio-file-choice input::file-selector-button {
   padding: .375rem .75rem; color: var(--accent); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 99px; font: inherit; cursor: pointer;
+  border: 0; border-radius: var(--pill); font: inherit; cursor: pointer;
 }
 #studio-media-upload .studio-media-row > button { flex: 1 1 auto; }
-[data-workbench-ready] .studio-file-choice { flex: 1 1 auto; }
+[data-workbench-ready] .studio-file-choice { flex: 1 1 auto; overflow: hidden; }
 [data-workbench-ready] .studio-file-choice > span {
   display: inline-flex; align-items: center; gap: .375rem;
 }
@@ -1346,19 +1363,19 @@ fn controls(css: &mut String) {
 [data-workbench-ready] .studio-file-choice input[type=file] {
   position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; padding: 0;
 }
-.studio-file-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+.studio-file-choice:has(:focus-visible) { outline: 2px solid var(--accent-focus); outline-offset: 3px; }
 #studio-media-upload :is(button:disabled, .studio-file-choice:has(input:disabled)) {
   opacity: .63; cursor: default;
 }
 #studio-upload-status, #studio-upload-files { overflow-wrap: anywhere; }
 #studio-upload-files {
   max-height: 10rem; overflow: auto; margin: 0; padding: .25rem .75rem;
-  list-style: none; font-size: .875rem; border-radius: .75rem; background: var(--wash);
+  list-style: none; font-size: .875rem; border-radius: .75rem; background: var(--wash); --muted: var(--accent);
 }
 #studio-upload-files li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .5rem; padding-block: .25rem; }
 #studio-upload-files span { flex: 1 0 min(6rem, 100%); min-width: 0; }
 #studio-upload-files small { margin-inline-start: auto; max-width: 100%; font-size: .8125rem; color: var(--muted); }
-#studio-upload-files [data-path] small { color: var(--accent); }
+#studio-upload-files [data-path] small { color: var(--ink); }
 [data-workbench-ready] .studio-media-card > input[readonly]:not([data-manual]) { display: none; }
 .studio-media-tools, .studio-media-tools form {
   display: flex; gap: .375rem; min-width: 0; margin-top: .25rem;
@@ -1386,9 +1403,8 @@ fn controls(css: &mut String) {
 }
 .studio-media-usage:has(:popover-open) button::after { rotate: 225deg; }
 .studio-media-usage-panel {
-  --im-floating: color-mix(in srgb,var(--surface) 97%,transparent);
   width: max-content; max-width: min(21rem,90vw); max-height: 40dvh; overflow: auto;
-  padding: .625rem .875rem; border-radius: .875rem; color: var(--ink); line-height: 1.7;
+  padding: .625rem .875rem; border-radius: var(--nook-radius); color: var(--ink); line-height: 1.7;
 }
 @supports (anchor-scope: --usage) and (bottom: anchor(top)) {
   .studio-media-usage-panel {
@@ -1422,7 +1438,11 @@ fn controls(css: &mut String) {
             ("overflow", "hidden"),
         ],
     );
-    rule(css, ".studio-media-card > small", &[("font-size", ".8rem")]);
+    rule(
+        css,
+        ".studio-media-card > small",
+        &[("font-size", "var(--meta-size)")],
+    );
     rule(
         css,
         "#studio-picker-status:not(:empty)",
@@ -1439,7 +1459,7 @@ fn controls(css: &mut String) {
   display: grid; gap: 3rem .75rem; padding-block: .5rem 2rem;
 }
 .studio-picker-skeleton span {
-  height: 9rem; border-radius: 1rem; background: var(--selected);
+  height: 9rem; border-radius: var(--tile-radius); background: var(--selected);
 }
 .studio-picker-skeleton span::after {
   content: ""; display: block; width: 62%; height: .75rem; border-radius: 1rem;
@@ -1457,9 +1477,9 @@ fn controls(css: &mut String) {
             ("display", "grid"),
             (
                 "grid-template-columns",
-                "repeat(auto-fill,minmax(min(100%,12rem),1fr))",
+                "repeat(auto-fill,minmax(min(100%,16rem),1fr))",
             ),
-            ("gap", ".75rem"),
+            ("gap", "var(--card-gap)"),
             ("margin", "0"),
             ("padding", "0"),
             ("list-style", "none"),
@@ -1473,8 +1493,12 @@ fn controls(css: &mut String) {
             ("flex-direction", "column"),
             ("gap", ".375rem"),
             ("min-width", "0"),
-            ("padding", ".75rem"),
-            ("border-radius", ".875rem"),
+            ("--media-height", "10.5rem"),
+            ("--media-inset", ".75rem"),
+            ("position", "relative"),
+            ("container", "media / inline-size"),
+            ("padding", "var(--media-inset)"),
+            ("border-radius", "var(--panel-radius)"),
             ("overflow-wrap", "anywhere"),
         ],
     );
@@ -1484,12 +1508,13 @@ fn controls(css: &mut String) {
         &[
             ("display", "block"),
             ("width", "100%"),
-            ("height", "8rem"),
+            ("height", "var(--media-height)"),
             ("object-fit", "contain"),
-            ("background", "var(--paper)"),
-            ("border-radius", ".625rem"),
+            ("background", "var(--sand)"),
+            ("border-radius", "var(--tile-radius)"),
         ],
     );
+    gallery_styles(css);
     rule(
         css,
         ".studio-workspace-status",
@@ -1535,15 +1560,49 @@ fn controls(css: &mut String) {
             ("min-width", "0"),
             ("min-height", "44px"),
             ("padding", ".625rem .75rem"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", ".75rem"),
+            ("border", "0"),
+            ("border-radius", "var(--nook-radius)"),
             ("background", "var(--paper)"),
             ("color", "var(--ink)"),
             ("font", "inherit"),
             ("font-size", "1rem"),
         ],
     );
+    rule(
+        css,
+        ".studio input[type=search]",
+        &[
+            ("background", "var(--well)"),
+            ("border-radius", "var(--pill)"),
+        ],
+    );
     rule(css, ".studio textarea", &[("resize", "vertical")]);
+    css.push_str(
+        r#"
+  // These rings are inset over the CTA, not over the light/dark canvas.
+  // Keep the system Highlight in forced color mode.
+  @media (forced-colors: none) {
+    .studio-publication-filters .studio-button[aria-pressed=true]:focus-visible,
+    .studio-live-switch button[aria-pressed=true]:focus-visible,
+    #studio-immersive[aria-pressed=true]:focus-visible { outline-color: var(--accent-on-fill); }
+  }
+"#,
+    );
+    css.push_str("@media (forced-colors: active) {\n");
+    rule(
+        css,
+        ".studio :is(input:not([type=hidden]), textarea, select, .studio-button, .studio-live-switch button)",
+        &[("border", "1px solid ButtonText")],
+    );
+    rule(
+        css,
+        ".studio :is([aria-pressed=true], .studio-draft-row:has([aria-current]))",
+        &[
+            ("outline", "2px solid Highlight"),
+            ("outline-offset", "-3px"),
+        ],
+    );
+    css.push_str("}\n");
     rule(
         css,
         ".studio-back",
@@ -1563,6 +1622,79 @@ fn controls(css: &mut String) {
     );
 }
 
+fn gallery_styles(css: &mut String) {
+    rule(
+        css,
+        ".studio .studio-editor:has(> #studio-media-library)",
+        &[
+            ("background", "transparent"),
+            ("padding", "0"),
+            ("--studio-soft", "var(--surface)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-media-card > strong",
+        &[("font", "700 var(--pill-name-size)/1.35 var(--rounded)")],
+    );
+    rule(
+        css,
+        "#studio-picker-panel .studio-media-grid",
+        &[(
+            "grid-template-columns",
+            "repeat(auto-fill,minmax(min(100%,10.5rem),1fr))",
+        )],
+    );
+    rule(
+        css,
+        "#studio-picker-panel .studio-media-card",
+        &[
+            ("background", "var(--paper)"),
+            ("--studio-soft", "var(--surface)"),
+        ],
+    );
+
+    // Preserve the uncut preview in narrow cards, in the picker, and when
+    // references cannot be verified. The status stays outside the image link.
+    css.push_str(
+        "@supports (mask:linear-gradient(black,black)) { @container media (min-width:14rem) {\n",
+    );
+    theme::nook::cut(
+        css,
+        ".studio-media-card:has(> :is(.studio-media-usage,[data-usage=free])) > a > img",
+    );
+    rule(
+        css,
+        ".studio-media-card > :is(.studio-media-usage, [data-usage=free])",
+        &[
+            ("position", "absolute"),
+            ("left", "var(--media-inset)"),
+            (
+                "top",
+                "calc(var(--media-inset) + var(--media-height) - var(--author-height))",
+            ),
+            ("display", "grid"),
+            ("place-items", "center"),
+            ("width", "var(--author-width)"),
+            ("height", "var(--author-height)"),
+            ("background", "var(--paper)"),
+            ("color", "var(--cocoa-deep)"),
+            ("border-radius", "var(--pill)"),
+            ("font", "700 var(--chip-size)/1.25 var(--rounded)"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-media-usage button",
+        &[
+            ("width", "100%"),
+            ("height", "100%"),
+            ("justify-content", "center"),
+        ],
+    );
+    css.push_str("} }\n");
+}
+
 fn content(css: &mut String) {
     rule(
         css,
@@ -1580,7 +1712,7 @@ fn content(css: &mut String) {
             ("display", "grid"),
             ("grid-template-columns", "minmax(0, 1fr)"),
             ("align-items", "start"),
-            ("gap", "1.25rem"),
+            ("gap", "var(--stack-gap)"),
         ],
     );
     rule(css, ".studio-list-panel", &[("min-width", "0")]);
@@ -1588,20 +1720,22 @@ fn content(css: &mut String) {
         css,
         ".studio-list-heading",
         &[
-            ("display", "grid"),
-            ("gap", ".25rem"),
-            ("margin-bottom", "1rem"),
+            ("display", "flex"),
+            ("align-items", "baseline"),
+            ("flex-wrap", "wrap"),
+            ("gap", "var(--card-gap)"),
+            ("margin-bottom", "var(--card-gap)"),
         ],
     );
     rule(
         css,
         ".studio-list-heading h2",
-        &[("font-size", "clamp(1.25rem, 1.8vw, 1.45rem)")],
+        &[("font", "700 var(--day-size)/1.15 var(--rounded)")],
     );
     rule(
         css,
         "#studio-applied-keyword",
-        &[("overflow-wrap", "anywhere")],
+        &[("overflow-wrap", "anywhere"), ("flex-basis", "100%")],
     );
     rule(
         css,
@@ -1612,14 +1746,18 @@ fn content(css: &mut String) {
             ("text-underline-offset", ".2em"),
         ],
     );
-    rule(css, ".studio-list-context h2", &[("font-size", "1.05rem")]);
+    rule(
+        css,
+        ".studio-list-context h2",
+        &[("font", "700 var(--card-title-size)/1.2 var(--rounded)")],
+    );
     rule(
         css,
         ".studio-title-filter",
         &[
             ("display", "grid"),
-            ("gap", ".375rem"),
-            ("padding", ".25rem .625rem .75rem"),
+            ("gap", "var(--card-gap)"),
+            ("padding", "0 0 var(--inset)"),
         ],
     );
     rule(
@@ -1635,7 +1773,11 @@ fn content(css: &mut String) {
     rule(
         css,
         ".studio .studio-list-surface",
-        &[("padding", "clamp(.65rem, 1.4vw, 1.2rem)")],
+        &[
+            ("padding", "0"),
+            ("background", "transparent"),
+            ("--studio-soft", "var(--surface)"),
+        ],
     );
     rule(
         css,
@@ -1654,8 +1796,7 @@ fn content(css: &mut String) {
             ("gap", ".5rem .85rem"),
             ("color", "var(--muted)"),
             ("font-size", ".75rem"),
-            ("padding", ".5rem .625rem"),
-            ("border-bottom", "1px solid var(--line)"),
+            ("padding", ".5rem var(--inset)"),
         ],
     );
     rule(
@@ -1663,22 +1804,20 @@ fn content(css: &mut String) {
         ".studio-list-panel .studio-draft-row",
         &[
             ("min-height", "5rem"),
-            ("padding-inline", ".625rem"),
-            ("gap", ".5rem .85rem"),
+            ("padding-inline", "var(--inset)"),
+            ("gap", ".25rem .85rem"),
+            ("background", "var(--surface)"),
+            ("border-radius", "var(--tile-radius)"),
         ],
     );
     rule(
         css,
         ".studio-list-panel .studio-draft-row:has([data-select-article][aria-current])",
         &[
-            ("background", "var(--selected)"),
-            ("border-radius", "1.125rem"),
+            ("background", "var(--accent-soft)"),
+            ("--studio-soft", "var(--surface)"),
+            ("--muted", "var(--accent)"),
         ],
-    );
-    rule(
-        css,
-        ".studio-list-panel .studio-draft-row:has([data-select-article][aria-current]) + .studio-draft-row",
-        &[("border-top-color", "transparent")],
     );
     rule(
         css,
@@ -1686,17 +1825,19 @@ fn content(css: &mut String) {
         &[
             ("justify-self", "start"),
             ("padding", ".2rem .55rem"),
-            ("border-radius", "999px"),
-            ("background", "var(--surface)"),
+            ("border-radius", "var(--pill)"),
+            ("background", "var(--paper)"),
             ("color", "var(--accent)"),
-            ("font-size", ".75rem"),
+            ("font-size", "var(--chip-size)"),
         ],
     );
     rule(
         css,
         ".studio-empty",
         &[
-            ("padding", "clamp(1.375rem, 4vw, 2.5rem) .5rem"),
+            ("padding", "var(--inset)"),
+            ("background", "var(--surface)"),
+            ("border-radius", "var(--panel-radius)"),
             ("color", "var(--muted)"),
         ],
     );
@@ -1732,13 +1873,16 @@ fn content(css: &mut String) {
     );
     rule(
         css,
-        ".studio-draft-row + .studio-draft-row",
-        &[("border-top", "1px solid var(--line)")],
+        ".studio-draft-row + .studio-draft-row, .studio-draft-list + .studio-muted",
+        &[("margin-block-start", "var(--card-gap)")],
     );
     rule(
         css,
         ".studio-draft-name :is(h2, h3)",
-        &[("font-size", ".95rem"), ("overflow-wrap", "anywhere")],
+        &[
+            ("font", "700 var(--card-title-size)/1.25 var(--rounded)"),
+            ("overflow-wrap", "anywhere"),
+        ],
     );
     rule(
         css,
@@ -1754,7 +1898,10 @@ fn content(css: &mut String) {
     rule(
         css,
         ".studio-draft-name a:hover",
-        &[("color", "var(--accent)"), ("text-decoration", "underline")],
+        &[
+            ("color", "var(--cocoa-deep)"),
+            ("text-decoration", "underline"),
+        ],
     );
     rule(
         css,
@@ -1816,10 +1963,11 @@ fn content(css: &mut String) {
         css,
         ".studio-editor-document input#draft-title",
         &[
-            ("font-size", "clamp(1.4rem, 2.5vw, 1.9rem)"),
-            ("font-weight", "700"),
+            (
+                "font",
+                "800 clamp(var(--hero-size), 2.5vw, var(--display-size))/1.2 var(--rounded)",
+            ),
             ("padding-inline", ".2rem"),
-            ("border-color", "transparent"),
             ("background", "transparent"),
         ],
     );
@@ -1827,10 +1975,13 @@ fn content(css: &mut String) {
         css,
         ".studio-editor-document textarea#draft-summary",
         &[
-            ("min-height", "2.75rem"),
+            // Keep whole lines visible; the native two-row fallback stays resizable.
+            ("line-height", "1.5"),
+            ("min-height", "3rem"),
+            ("field-sizing", "content"),
+            ("max-height", "9rem"),
             ("color", "var(--muted)"),
-            ("padding-inline", ".2rem"),
-            ("border-color", "transparent"),
+            ("padding", "0 .2rem"),
             ("background", "transparent"),
         ],
     );
@@ -1864,7 +2015,7 @@ fn content(css: &mut String) {
             ("width", "fit-content"),
             ("max-width", "100%"),
             ("padding", ".2rem"),
-            ("border-radius", "1.5rem"),
+            ("border-radius", "var(--pill)"),
             ("background", "var(--wash)"),
             ("margin-bottom", ".75rem"),
         ],
@@ -1877,7 +2028,7 @@ fn content(css: &mut String) {
             ("align-items", "center"),
             ("min-height", "44px"),
             ("padding-inline", ".9rem"),
-            ("border-radius", "999px"),
+            ("border-radius", "var(--pill)"),
             ("text-decoration", "none"),
             ("color", "var(--muted)"),
             ("font-size", ".875rem"),
@@ -1887,8 +2038,8 @@ fn content(css: &mut String) {
         css,
         ".studio-editor-views a[aria-current]",
         &[
-            ("background", "var(--surface)"),
-            ("color", "var(--ink)"),
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
             ("font-weight", "650"),
         ],
     );
@@ -1964,20 +2115,22 @@ fn content(css: &mut String) {
     );
 }
 
-// The shape changes, not the hit area. Both surfaces use the reader's
-// tinted-glass tokens; no canvas, absolute page overlay or animation clock.
+// The split action and progress ring stay in one hit target. The two flat
+// pieces join while publishing and the receipt keeps its original animation.
 fn publish_action(css: &mut String) {
     css.push_str(r#"
 .studio.glass-app .studio-button.studio-publish {
   --drop: 2.25rem;
-  --fill: color-mix(in srgb,var(--accent) 97%,transparent);
+  --fill: var(--accent-fill);
   isolation:isolate; position:relative; gap:.32rem; min-height:44px;
   padding:0; border:none; background:none; box-shadow:none; white-space:nowrap;
 }
+@media (hover: hover) and (pointer: fine) {
+  .studio.glass-app .studio-button.studio-publish:not([aria-disabled=true]):hover { --fill: var(--accent-hover); }
+}
 .studio-publish::before,.studio-publish-drop {
   border-radius:inherit;
-  background:var(--im-glint),linear-gradient(158deg,color-mix(in srgb,var(--im-light) 36%,transparent),transparent 50%),var(--fill);
-  box-shadow:inset 0 1px 1px #fff6,inset 0 -1px 1px var(--im-edge),0 3px 9px var(--im-shadow);
+  background:var(--fill);
 }
 .studio-publish::before {
   content:""; position:absolute; inset:2px calc(var(--drop) + .32rem) 2px 0; z-index:-1;
@@ -1988,14 +2141,14 @@ fn publish_action(css: &mut String) {
 }
 .studio-publish:is(:active,[data-release=pending],[data-release=done])::before { right:0; }
 .studio-publish:is(:active,[data-release=pending],[data-release=done]) .studio-publish-drop {
-  translate:-.25rem; background:none; box-shadow:none;
+  translate:-.25rem; background:none;
 }
 #studio-workspace-status:has(> span) {
   position:fixed; z-index:102; inset-inline:0; bottom:max(6.5rem,calc(5.75rem + env(safe-area-inset-bottom)));
   margin:auto; width:fit-content; max-width:min(24rem,calc(100vw - 1.5rem)); height:auto;
-  clip-path:none; pointer-events:none; visibility:visible; border:1px solid var(--line);
-  padding:.65rem 1rem; border-radius:1.25rem; color:var(--accent); background:var(--paper);
-  box-shadow:0 3px 12px var(--im-shadow); text-wrap:pretty;
+  clip-path:none; pointer-events:none; visibility:visible;
+  padding:.65rem 1rem; border-radius:var(--pill); color:var(--accent-on-fill); background:var(--accent-fill);
+  box-shadow:var(--dock-shadow); text-wrap:pretty;
 }
 @media (min-width:62rem) {
   #studio-workspace-status:has(> span) { bottom:1.5rem; }
@@ -2019,7 +2172,7 @@ fn publish_action(css: &mut String) {
 }
 @media (prefers-reduced-motion:no-preference) {
   .studio-publish::before { transition:right .27s var(--im-ease); }
-  .studio-publish-drop { transition:translate .26s var(--im-ease),box-shadow .21s; }
+  .studio-publish-drop { transition:translate .26s var(--im-ease); }
   .studio-publish[data-release=pending] .studio-publish-drop { animation:im-drop-join .28s both; }
   .studio button[aria-busy=true]:not(.studio-publish)::after,
   .studio-publish[data-release=pending] .studio-publish-drop::before { animation:im-release-spin .75s linear infinite; }
@@ -2033,7 +2186,7 @@ fn publish_action(css: &mut String) {
   @keyframes im-release-spin { to { rotate:360deg; } }
   @keyframes im-release-check { from { stroke-dashoffset:22; } }
   @keyframes im-release-pulse {
-    28% { scale:1.045; filter:brightness(1.14); --im-glint-x:50%; --im-glint-strength:1; }
+    28% { scale:1.045; }
   }
 }
 "#);
@@ -2054,19 +2207,24 @@ fn article_tools(css: &mut String) {
   display: flex; align-items: center; justify-content: center; gap: .35rem;
   min-width: 0; min-height: 44px;
 }
+@media (hover: hover) and (pointer: fine) {
+  .studio-live-switch button[aria-pressed=true]:hover, #studio-immersive[aria-pressed=true]:hover { background: var(--accent-hover); }
+}
 .studio-article-editor .studio-live-toolbar .ui-icon { width: 20px; height: 20px; }
 @media (forced-colors: none) {
-  .studio-article-editor :is(textarea,input)::selection { background: var(--accent); color: var(--on-accent); }
+  .studio-article-editor :is(textarea,input)::selection { background: var(--accent-fill); color: var(--accent-on-fill); }
 }
 @media (prefers-reduced-motion:no-preference) {
   .studio-format-tools button, #studio-immersive { transition: background-color .18s, scale .2s var(--im-release); }
-  .studio-format-tools button:active, #studio-immersive:active { scale: .92; }
+  .studio-format-tools button:active, #studio-immersive:active { scale: .97; }
 }
 :where(#studio-immersive) {
   grid-column: -2; grid-row: 1; min-width: 44px; font: inherit; font-size: .875rem;
-  background: var(--wash); color: var(--accent); box-shadow: inset 0 0 0 1px var(--im-edge);
+  background: var(--paper); color: var(--accent);
 }
-#studio-immersive[aria-pressed=true] { padding-inline: .75rem; font-weight: 600; }
+#studio-immersive[aria-pressed=true] {
+  padding-inline: .75rem; font-weight: 600; background: var(--accent-fill); color: var(--accent-on-fill);
+}
 #studio-immersive[aria-pressed=false] :is(span,path:last-child),
 #studio-immersive[aria-pressed=true] path:first-child,
 .studio-article-editor:has([data-live-view=preview]) .studio-format-tools,
