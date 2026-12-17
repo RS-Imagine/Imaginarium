@@ -71,7 +71,9 @@ html:has(#reader-search-dialog[open]) { overflow: hidden; }
 #reader-search-input::placeholder { color: var(--muted); opacity: 1; }
 #reader-search-dialog :is(button,a):focus-visible { outline-offset: -3px; }
 #reader-search-dialog .search-tray { display: grid; grid-template-rows: 0fr; }
-#reader-search-dialog[data-has-query] .search-tray { grid-template-rows: 1fr; }
+#reader-search-dialog:is([data-has-query],:has([aria-invalid=true])) .search-tray { grid-template-rows: 1fr; }
+#search-hint:empty { display: none; }
+#search-hint { color: var(--accent); font-size: .875rem; }
 #reader-search-dialog .search-scroll {
   min-height: 0; max-height: min(32rem,var(--search-room)); overflow-y: auto;
   overscroll-behavior: contain; scrollbar-width: thin; scroll-padding: .5rem;

@@ -110,6 +110,27 @@ fn target(event: &Event, selector: &str) -> Option<Element> {
         .ok()?
 }
 
+// Use the card's real keyboard link rather than covering selectable text or
+// Markdown with a stretched anchor. Only plain clicks on inert space qualify.
+fn card_link(event: &MouseEvent, window: &Window) -> Option<Element> {
+    let card = target(event, ".feature-panel, .short-preview, .article-list > li")?;
+    if target(
+        event,
+        "a, button, input, textarea, select, label, summary, [contenteditable]",
+    )
+    .is_some()
+        || window
+            .get_selection()
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.is_collapsed())
+    {
+        return None;
+    }
+    card.query_selector(".feature-title a, .short-target, .article-link")
+        .ok()?
+}
+
 fn jump_to_legacy_short(window: &Window) -> Result<bool> {
     let location = window.location();
     if let Some(href) = super::legacy_note_href(&location.pathname()?, &location.hash()?) {
@@ -257,12 +278,21 @@ pub fn start() -> Result<()> {
     for event in ["input", "compositionstart"] {
         let s = shell.clone();
         listen(&shell.document, event, move |e| {
-            if target(&e, "form.reader-search #query").is_some() {
+            if let Some(field) = target(&e, "form.reader-search #query") {
                 s.cancel();
+                if field.has_attribute("aria-invalid") {
+                    let _ = field.remove_attribute("aria-invalid");
+                    if let Some(hint) = s.document.get_element_by_id("search-hint") {
+                        hint.set_text_content(None);
+                    }
+                }
             }
         })?;
     }
     let s = shell.clone();
+    if shell.current.borrow().starts_with("/search/") {
+        search::prepare_page(&shell.document);
+    }
     shell.traverse(restored.as_ref(), true);
     listen(&shell.window, "popstate", move |_| {
         s.traverse(restored.as_ref(), false)
@@ -403,7 +433,9 @@ impl Shell {
             event.prevent_default();
             return;
         }
-        let Some(link) = target(event, "a[href]:not([download]):not([target])") else {
+        let Some(link) = target(event, "a[href]:not([download]):not([target])")
+            .or_else(|| card_link(event, &self.window))
+        else {
             return;
         };
         let Some(raw) = link.get_attribute("href") else {
@@ -486,8 +518,19 @@ impl Shell {
         {
             let field =
                 required(form.query_selector("input[name=q]")?)?.dyn_into::<HtmlInputElement>()?;
+            let value = field.value();
+            let keyword = value.trim();
+            if keyword.is_empty() {
+                event.prevent_default();
+                self.cancel();
+                field.set_attribute("aria-invalid", "true")?;
+                required(self.document.get_element_by_id("search-hint"))?
+                    .set_text_content(Some("请输入关键词"));
+                field.focus()?;
+                return Ok(());
+            }
             let url = Url::new_with_base("/search/", &self.window.location().href()?)?;
-            url.search_params().set("q", &field.value());
+            url.search_params().set("q", keyword);
             event.prevent_default();
             self.navigate(url.pathname() + &url.search(), String::new());
         }
@@ -498,8 +541,10 @@ impl Shell {
     // a direct link. Keep explicit anchors and detail URLs shareable.
     fn replace_address(&self, next: &str, hash: &str) -> Result<()> {
         let current = address(&self.window)?;
-        // Calendar destinations are positions within a list, not permalinks.
-        let hash = if next.starts_with("/shorts/") && hash.starts_with("#shorts-day-") {
+        // Calendar days and homepage previews locate notes within the list.
+        let hash = if next.starts_with("/shorts/")
+            && (hash.starts_with("#shorts-day-") || hash.starts_with("#note-"))
+        {
             ""
         } else {
             hash
@@ -746,6 +791,9 @@ impl Shell {
             old.replace_with_with_node_1(&main)?;
             main
         };
+        if next.starts_with("/search/") || self.current.borrow().starts_with("/search/") {
+            search::prepare_page(&self.document);
+        }
         self.current.replace(next.to_owned());
         let prev = masthead.query_selector(".sidebar-intro")?;
         if !prev

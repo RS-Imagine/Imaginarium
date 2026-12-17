@@ -455,10 +455,23 @@ async fn read_page(
         Reader::Numbered(kind, page) => {
             read_numbered(studio, url, view, kind, page, None, None).await
         }
-        Reader::Calendar(selection) if has_cursor(url) => {
-            read_list(studio, url, view, Kind::Short, Some(selection)).await
-        }
         Reader::Calendar(selection) => {
+            // Calendar arrows and direct links share the same Beijing boundary.
+            // A different month starts on page one; keep only the author filter.
+            let today = beijing_today()?;
+            if matches!(selection, Calendar::Month(date) | Calendar::Day(date) if date > today) {
+                let month = crate::notes::month_start(today);
+                if !view.swap {
+                    let filter = author_query(author_ids(url));
+                    return redirect(&(crate::notes::calendar_url(month, false) + &filter));
+                }
+                // Same-document requests reject redirects.
+                let current = Some(Calendar::Month(month));
+                return read_numbered(studio, url, view, Kind::Short, 1, current, None).await;
+            }
+            if has_cursor(url) {
+                return read_list(studio, url, view, Kind::Short, Some(selection)).await;
+            }
             let page = url
                 .query_pairs()
                 .find(|(k, _)| k == "page")
@@ -640,7 +653,7 @@ async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Res
         let window = articles.iter().skip(start).take(SEARCH_WINDOW);
         // Two batches for a ten-article window, under the six-connection cap.
         let mut snapshots = stream::iter(window)
-            .map(|entry| studio.data.published(Kind::Article, &entry.id))
+            .map(|entry| studio.data.published_listed(Kind::Article, entry))
             .buffered(5);
         while let Some(found) = snapshots.try_next().await? {
             let Some((key, snapshot)) = found else {
@@ -670,18 +683,31 @@ async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Res
     let summary = if parsed.is_err() {
         Some("关键词或搜索页无效，请重新搜索。".to_owned())
     } else if needle.is_some() {
-        Some(if matches.is_empty() {
-            "这批文章没有匹配结果。".to_owned()
+        let result = if matches.is_empty() {
+            "没有找到相关文章。".to_owned()
         } else {
-            format!("本批匹配 {} 篇", matches.len())
+            format!("找到 {} 篇相关文章", matches.len())
+        };
+        Some(if start > 0 && start >= articles.len() {
+            "没有更多文章了。".to_owned()
+        } else if previous.is_some() || next.is_some() {
+            format!(
+                "第 {} 至 {} 篇中，{result}",
+                start + 1,
+                (start + SEARCH_WINDOW).min(articles.len())
+            )
+        } else {
+            result
         })
+    } else if url.query_pairs().any(|(key, _)| key == "q") {
+        Some("请输入关键词".to_owned())
     } else {
         None
     };
     let result_view = rsx! {
         div { id: "reader-search-response",
             if partial {
-                p { class: "timeline-intro", "公开索引超出当前读取范围，搜索可能不完整。" }
+                p { class: "timeline-intro", "有些公开文章暂未纳入搜索。" }
             }
             if let Some(summary) = &summary {
                 div { class: "panel-heading",
@@ -704,10 +730,10 @@ async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Res
             if previous.is_some() || next.is_some() || !pane {
                 nav { class: "panel-heading", aria_label: "继续浏览",
                     if let Some(previous) = previous {
-                        a { class: "tap-link", href: "{previous}", "data-reader-search-page": "", "搜索前一批" }
+                        a { class: "tap-link", href: "{previous}", "data-reader-search-page": "", "搜索较新的文章" }
                     }
                     if let Some(next) = next {
-                        a { class: "tap-link", href: "{next}", "data-reader-search-page": "", "继续搜索较早文章" }
+                        a { class: "tap-link", href: "{next}", "data-reader-search-page": "", "继续搜索较早的文章" }
                     }
                     if !pane {
                         a { class: "tap-link", href: crate::content::ARTICLES_URL, "浏览文章" }
@@ -727,12 +753,15 @@ async fn search(studio: &Studio, url: &Url, pane: bool, view: ReaderView) -> Res
                             label { r#for: "query", "标题、摘要或正文" }
                             div {
                                 input { id: "query", name: "q", r#type: "search", maxlength: "64",
-                                    value: "{keyword}", autocomplete: "off", enterkeyhint: "search", aria_describedby: "search-scope" }
+                                    value: "{keyword}", autocomplete: "off", enterkeyhint: "search",
+                                    required: true, pattern: r".*\S.*", title: "请输入关键词",
+                                    aria_describedby: "search-scope search-hint" }
                                 button { r#type: "submit", "搜索" }
                             }
+                            p { id: "search-hint", role: "status" }
                         }
                         p { id: "search-scope", class: "timeline-intro",
-                            "只搜索已发布的文章，按原公开日期从近到远，每批检索 10 篇。关键词最多 64 个字符。" }
+                            "从较新的文章开始搜索，只查公开文章。关键词最多 64 个字符。" }
                     }
                     {result_view}
                 }
@@ -812,7 +841,7 @@ fn home(
                         }
                         if shorts.is_empty() { {ui::home_empty(Kind::Short,short_next.as_deref())} }
                         for note in shorts {
-                            div { class: "short-preview", {short_card(note, site, &mut avatars)} }
+                            div { class: "short-preview", {short_card(note, site, &mut avatars, true)} }
                         }
                     }
                 }
@@ -1040,7 +1069,7 @@ async fn read_numbered(
         stream::iter(rows.iter_mut().filter(|r| r.authors.is_none()))
             .map(Ok)
             .try_for_each_concurrent(4, |row| async move {
-                if let Some((canonical, snapshot)) = studio.data.published(kind, &row.id).await?
+                if let Some((canonical, snapshot)) = studio.data.published_listed(kind, row).await?
                     && canonical == row.key
                 {
                     row.words = Some(snapshot.words());
@@ -1231,6 +1260,12 @@ async fn read_list(
     )
 }
 
+fn beijing_today() -> Result<NaiveDate> {
+    ui::beijing_time(super::now_millis() as i64)
+        .map(|at| at.date_naive())
+        .ok_or_else(invalid_object)
+}
+
 fn publication_day(entry: &PublishedEntry) -> Option<NaiveDate> {
     ui::beijing_time(entry.dates.at).map(|at| at.date_naive())
 }
@@ -1261,9 +1296,7 @@ async fn shorts_page(
         partial,
         selection,
     } = scope;
-    let today = ui::beijing_time(super::now_millis() as i64)
-        .ok_or_else(invalid_object)?
-        .date_naive();
+    let today = beijing_today()?;
     let mut dates = CalendarIndex::new();
     for (index, row) in rows.iter().enumerate() {
         let day = publication_day(row).ok_or_else(invalid_object)?;
@@ -1397,7 +1430,7 @@ async fn load_shorts(
     // Never use the excerpt as Markdown. Verify each visible gate, revision and
     // image grant, and fetch no more than a single page even on a calendar URL.
     let mut snapshots = stream::iter(rows.iter().take(SHORT_PAGE_SIZE))
-        .map(|entry| studio.data.published_short(entry))
+        .map(|entry| studio.data.published_listed(Kind::Short, entry))
         .buffered(SHORT_PAGE_SIZE);
     let mut notes = Vec::new();
     while let Some(found) = snapshots.try_next().await? {
@@ -1419,7 +1452,7 @@ fn short_timeline(notes: &[Note], site: &SiteSettings) -> Element {
         div { class: "note-feed",
             for group in notes.chunk_by(|a,b| note_date(a) == note_date(b)) {
                 div { class: "note-group", id: "shorts-day-{note_date(&group[0])}",
-                    for note in group { {short_card(note, site, &mut avatars)} }
+                    for note in group { {short_card(note, site, &mut avatars, false)} }
                 }
             }
         }
@@ -1432,7 +1465,12 @@ fn note_date(note: &Note) -> NaiveDate {
         .date_naive()
 }
 
-fn short_card(note: &Note, site: &SiteSettings, avatars: &mut authors::Avatars) -> Element {
+fn short_card(
+    note: &Note,
+    site: &SiteSettings,
+    avatars: &mut authors::Avatars,
+    preview: bool,
+) -> Element {
     let names = site.byline(note.authors.iter().map(String::as_str).collect());
     rsx! {
         article { class: "note-card", id: "note-{note.key}",
@@ -1440,7 +1478,15 @@ fn short_card(note: &Note, site: &SiteSettings, avatars: &mut authors::Avatars) 
             header { class: "note-header byline",
                 {avatars.links(Kind::Short, &note.key, names)}
                 if let Some(at) = ui::beijing_time(note.dates.at) {
-                    time { datetime: at.to_rfc3339(), title: "北京时间", {at.format("%Y-%m-%d %H:%M").to_string()} }
+                    if preview {
+                        a {
+                            class: "short-target", href: "/shorts/#note-{note.key}",
+                            aria_label: format!("在短记中查看 {}", at.format("%Y-%m-%d %H:%M")),
+                            time { datetime: at.to_rfc3339(), title: "北京时间", {at.format("%Y-%m-%d %H:%M").to_string()} }
+                        }
+                    } else {
+                        time { datetime: at.to_rfc3339(), title: "北京时间", {at.format("%Y-%m-%d %H:%M").to_string()} }
+                    }
                 }
             }
             div { class: "prose markdown-body note-body", dangerous_inner_html: note.html.as_str() }

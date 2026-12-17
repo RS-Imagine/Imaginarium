@@ -35,7 +35,7 @@ pub(super) struct Publication {
     pub(super) visible: Option<Visible>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Visible {
     snapshot: String,
     pub(super) revision: u64,
@@ -102,22 +102,21 @@ pub(super) struct PublishedEntry {
     pub(super) summary: String,
     pub(super) dates: PublishedDates,
     pub(super) words: Option<usize>,
-    legacy_word_version: Option<String>,
+    gate_version: String,
     /// Older releases omitted byline metadata. Their published snapshots are still readable.
     pub(super) authors: Option<Vec<String>>,
     short_snapshot: Option<ListedSnapshot>,
 }
 
+#[derive(Clone)]
 struct ListedSnapshot {
-    gate_version: String,
     visible: Visible,
 }
 
 impl ListedSnapshot {
-    fn from_metadata(key: &str, gate_version: String) -> Option<Self> {
+    fn from_metadata(key: &str) -> Option<Self> {
         let (snapshot, revision) = key.split_once(':')?;
-        (valid_id(snapshot) && !gate_version.is_empty()).then_some(Self {
-            gate_version,
+        valid_id(snapshot).then_some(Self {
             visible: Visible {
                 snapshot: snapshot.to_owned(),
                 revision: revision.parse().ok()?,
@@ -134,37 +133,69 @@ pub(super) enum Transition {
     Image(&'static str),
 }
 
-// Only a small numeric memo for old public gates. No text, credentials,
-// visibility decisions or request objects survive a read. An R2 upload has
-// a unique version, so edits, republishing and withdrawals cannot reuse it.
+// These are small, in-isolate routing hints from public reads. No draft,
+// session, publication decision, body, or HTML is retained. A fresh claim
+// must still identify the owner; a fresh gate version is required for every
+// response. A miss (including an isolate restart) costs the original reads.
+const READ_HINTS_LIMIT: usize = 64;
+
+struct AddressHint {
+    kind: Kind,
+    address: String,
+    id: String,
+}
+
+struct SnapshotHint {
+    kind: Kind,
+    id: String,
+    key: String,
+    version: String,
+    pointer: ListedSnapshot,
+}
+
+struct VerifiedSnapshot {
+    key: String,
+    version: String,
+    snapshot: Snapshot,
+}
+
+impl VerifiedSnapshot {
+    fn into_public(self) -> (String, Snapshot) {
+        (self.key, self.snapshot)
+    }
+}
+
 thread_local! {
+    static ADDRESS_HINTS: RefCell<VecDeque<AddressHint>> = const { RefCell::new(VecDeque::new()) };
+    static SNAPSHOT_HINTS: RefCell<VecDeque<SnapshotHint>> = const { RefCell::new(VecDeque::new()) };
+    // The old word-count memo holds numbers only and uses the exact R2 upload version.
     static LEGACY_WORDS: RefCell<VecDeque<(String, usize)>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn remember<T>(items: &mut VecDeque<T>, value: T) {
+    if items.len() >= READ_HINTS_LIMIT {
+        items.pop_front();
+    }
+    items.push_back(value);
 }
 
 impl Repository {
     pub(super) async fn fill_article_words(&self, entry: &mut PublishedEntry) -> Result<()> {
-        let kind = Kind::Article;
-        let gate = self.publication(kind, &entry.id).await?;
-        let Some(visible) = gate.visible else {
+        let Some(found) = self.published_list_snapshot(Kind::Article, entry).await? else {
             return Ok(());
         };
-        if gate.slug.as_deref().unwrap_or(&entry.id) != entry.key {
+        if entry.gate_version.is_empty()
+            || found.version != entry.gate_version
+            || found.key != entry.key
+        {
             return Ok(());
         }
-        let version = entry.legacy_word_version.as_deref();
-        let Some(snapshot) = self
-            .current_snapshot(kind, &entry.id, &visible, |head| {
-                version.is_some_and(|v| head.version() == v)
-            })
-            .await?
-        else {
-            return Ok(());
-        };
-        let count = snapshot.words();
+        let count = found.snapshot.words();
         entry.words = Some(count);
         if entry.authors.is_none() {
             entry.authors = Some(
-                snapshot
+                found
+                    .snapshot
                     .fields
                     .byline()
                     .into_iter()
@@ -172,15 +203,9 @@ impl Repository {
                     .collect(),
             );
         }
-        if let Some(version) = version {
-            LEGACY_WORDS.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                if cache.len() >= 64 {
-                    cache.pop_front();
-                }
-                cache.push_back((version.to_owned(), count));
-            });
-        }
+        LEGACY_WORDS.with(|cache| {
+            remember(&mut cache.borrow_mut(), (found.version, count));
+        });
         Ok(())
     }
 
@@ -413,7 +438,20 @@ impl Repository {
         address: &str,
         generation: Option<u64>,
     ) -> Result<Option<(String, Snapshot)>> {
+        Ok(self
+            .verified_snapshot(kind, address, generation)
+            .await?
+            .map(VerifiedSnapshot::into_public))
+    }
+
+    async fn verified_snapshot(
+        &self,
+        kind: Kind,
+        address: &str,
+        generation: Option<u64>,
+    ) -> Result<Option<VerifiedSnapshot>> {
         let owner;
+        let mut speculative = None;
         let mut is_alias = false;
         let id = if valid_id(address) {
             address
@@ -421,10 +459,27 @@ impl Repository {
             if !valid_legacy_slug(address) {
                 return Ok(None);
             }
-            let Some((_, found)) = self
-                .record::<AddressClaim>(&slug_key(kind, address))
-                .await?
-            else {
+            let hint = ADDRESS_HINTS.with(|hints| {
+                hints
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|hint| hint.kind == kind && hint.address == address)
+                    .map(|hint| hint.id.clone())
+            });
+            let claim = slug_key(kind, address);
+            let found = if let Some(hinted_id) = hint {
+                let gate = state_key(kind, &hinted_id);
+                let (claim, state) = futures_util::join!(
+                    self.record::<AddressClaim>(&claim),
+                    self.versioned_record::<Publication>(&gate),
+                );
+                speculative = Some((hinted_id, state));
+                claim?
+            } else {
+                self.record::<AddressClaim>(&claim).await?
+            };
+            let Some((_, found)) = found else {
                 return Ok(None);
             };
             if !valid_id(found.owner()) {
@@ -439,7 +494,13 @@ impl Repository {
         };
         let key = state_key(kind, id);
         for _ in 0..2 {
-            let Some((etag, state)) = self.record::<Publication>(&key).await? else {
+            // Ignore every speculative result whose owner could not be
+            // confirmed by this request's authoritative address claim read.
+            let found = match speculative.take() {
+                Some((hint, result)) if hint == id => result?,
+                _ => self.versioned_record::<Publication>(&key).await?,
+            };
+            let Some((etag, version, state)) = found else {
                 return Ok(None);
             };
             if generation.is_some_and(|expected| state.generation != expected) {
@@ -453,10 +514,46 @@ impl Repository {
                 return Ok(None);
             };
             if let Some(snapshot) = self
-                .current_snapshot(kind, id, &visible, |head| head.etag() == etag)
+                .current_snapshot(kind, id, &visible, |head| {
+                    head.etag() == etag && (version.is_empty() || head.version() == version)
+                })
                 .await?
             {
-                return Ok(Some((canonical.to_owned(), snapshot)));
+                if address != id {
+                    ADDRESS_HINTS.with(|hints| {
+                        let mut hints = hints.borrow_mut();
+                        hints.retain(|hint| hint.kind != kind || hint.address != address);
+                        remember(
+                            &mut hints,
+                            AddressHint {
+                                kind,
+                                address: address.to_owned(),
+                                id: id.to_owned(),
+                            },
+                        );
+                    });
+                }
+                if !version.is_empty() {
+                    SNAPSHOT_HINTS.with(|hints| {
+                        let mut hints = hints.borrow_mut();
+                        hints.retain(|hint| hint.kind != kind || hint.id != id);
+                        remember(
+                            &mut hints,
+                            SnapshotHint {
+                                kind,
+                                id: id.to_owned(),
+                                key: canonical.to_owned(),
+                                version: version.clone(),
+                                pointer: ListedSnapshot { visible },
+                            },
+                        );
+                    });
+                }
+                return Ok(Some(VerifiedSnapshot {
+                    key: canonical.to_owned(),
+                    version,
+                    snapshot,
+                }));
             }
         }
         Err(invalid_object())
@@ -492,24 +589,59 @@ impl Repository {
         Ok(Some(snapshot))
     }
 
-    pub(super) async fn published_short(
+    pub(super) async fn published_listed(
         &self,
+        kind: Kind,
         listed: &PublishedEntry,
     ) -> Result<Option<(String, Snapshot)>> {
-        // This pointer belongs to the visible object returned by LIST. HEAD,
-        // after reading the body, must still see that exact upload.
-        if let Some(hint) = &listed.short_snapshot
-            && let Ok(Some(snapshot)) = self
-                .current_snapshot(Kind::Short, &listed.id, &hint.visible, |head| {
-                    head.version() == hint.gate_version
+        Ok(self
+            .published_list_snapshot(kind, listed)
+            .await?
+            .map(VerifiedSnapshot::into_public))
+    }
+
+    async fn published_list_snapshot(
+        &self,
+        kind: Kind,
+        listed: &PublishedEntry,
+    ) -> Result<Option<VerifiedSnapshot>> {
+        // Reuse document routing, not document bytes. LIST supplies the
+        // current upload version, including for old records with no pointer
+        // in metadata. HEAD after the body read must still see that upload.
+        let version = &listed.gate_version;
+        if !version.is_empty() {
+            let hint = listed.short_snapshot.clone().or_else(|| {
+                SNAPSHOT_HINTS.with(|hints| {
+                    hints
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|hint| {
+                            hint.kind == kind
+                                && hint.id == listed.id
+                                && hint.key == listed.key
+                                && &hint.version == version
+                        })
+                        .map(|hint| hint.pointer.clone())
                 })
-                .await
-        {
-            return Ok(Some((listed.id.clone(), snapshot)));
+            });
+            if let Some(hint) = hint
+                && let Ok(Some(snapshot)) = self
+                    .current_snapshot(kind, &listed.id, &hint.visible, |head| {
+                        head.version() == *version
+                    })
+                    .await
+            {
+                return Ok(Some(VerifiedSnapshot {
+                    key: listed.key.clone(),
+                    version: version.clone(),
+                    snapshot,
+                }));
+            }
         }
-        // Legacy metadata has no pointer. A changed gate or unusable hint
-        // falls back to the authoritative state, including a withdrawal.
-        self.published(Kind::Short, &listed.id).await
+        // A different gate, a withdrawn note or an unusable hint falls back
+        // to a strong state read just as on a cold request.
+        self.verified_snapshot(kind, &listed.id, None).await
     }
 
     pub(super) async fn published_list(
@@ -565,28 +697,27 @@ impl Repository {
                 None => id.to_owned(),
                 _ => return Err(invalid_object()),
             };
-            let short_snapshot = if kind == Kind::Short && key == id {
+            let gate_version = object.version();
+            let short_snapshot = if kind == Kind::Short && key == id && !gate_version.is_empty() {
                 meta.get(SHORT_BODY)
-                    .and_then(|key| ListedSnapshot::from_metadata(key, object.version()))
+                    .and_then(|key| ListedSnapshot::from_metadata(key))
             } else {
                 None
             };
             // Legacy "characters" included punctuation and counted English
             // letters. Never treat it as the current count, even if nonzero.
             let mut words = meta.remove("words").and_then(|n| n.parse().ok());
-            let legacy_word_version = (kind == Kind::Article && words.is_none())
-                .then(|| object.version())
-                .filter(|version| !version.is_empty());
-            // If a gate also lacks authors, we still need its snapshot for
-            // the byline. A memo hit must not hide the authors on a warm read.
-            if meta.contains_key("authors")
-                && let Some(version) = &legacy_word_version
+            if kind == Kind::Article
+                && words.is_none()
+                && meta.contains_key("authors")
+                && !gate_version.is_empty()
             {
                 words = LEGACY_WORDS.with(|cache| {
                     cache
                         .borrow()
                         .iter()
-                        .find(|(v, _)| v == version)
+                        .rev()
+                        .find(|(v, _)| v == &gate_version)
                         .map(|(_, n)| *n)
                 });
             }
@@ -595,7 +726,7 @@ impl Repository {
                 key,
                 short_snapshot,
                 words,
-                legacy_word_version,
+                gate_version,
                 authors: meta
                     .remove("authors")
                     .map(|value| serde_json::from_str(&value).map_err(|_| invalid_object()))

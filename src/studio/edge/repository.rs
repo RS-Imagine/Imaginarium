@@ -438,6 +438,27 @@ impl Repository {
         key: &str,
         limit: u64,
     ) -> Result<Option<(String, T)>> {
+        Ok(self
+            .read_record(key, limit)
+            .await?
+            .map(|(object, data)| (object.etag(), data)))
+    }
+
+    pub(super) async fn versioned_record<T: DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<(String, String, T)>> {
+        Ok(self
+            .read_record(key, RECORD_LIMIT)
+            .await?
+            .map(|(object, data)| (object.etag(), object.version(), data)))
+    }
+
+    async fn read_record<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        limit: u64,
+    ) -> Result<Option<(Object, T)>> {
         let Some(object) = self.0.get(key).execute().await? else {
             return Ok(None);
         };
@@ -446,7 +467,7 @@ impl Repository {
         }
         let bytes = body(&object)?.bytes().await?;
         let record = serde_json::from_slice(&bytes).map_err(|_| invalid_object())?;
-        Ok(Some((object.etag(), record)))
+        Ok(Some((object, record)))
     }
 
     pub(super) async fn put_image(

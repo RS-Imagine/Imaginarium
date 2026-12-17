@@ -4,6 +4,29 @@ use super::*;
 use std::{cell::Cell, collections::VecDeque};
 use web_sys::{FocusOptions, HtmlDialogElement, KeyboardEvent};
 
+// Use native required/pattern validation until the shell can display our
+// inline status. Search links live outside the swapped reader content.
+pub(super) fn prepare_page(doc: &Document) {
+    let form = doc.query_selector("form.reader-search").ok().flatten();
+    if let Some(form) = &form {
+        let _ = form.set_attribute("novalidate", "");
+    }
+    let (popup, controls) = if form.is_some() {
+        ("false", "query")
+    } else {
+        ("dialog", "reader-search-dialog")
+    };
+    if let Ok(openers) = doc.query_selector_all("[data-reader-search-open]") {
+        for index in 0..openers.length() {
+            if let Some(node) = openers.item(index) {
+                let opener = node.unchecked_ref::<Element>();
+                let _ = opener.set_attribute("aria-haspopup", popup);
+                let _ = opener.set_attribute("aria-controls", controls);
+            }
+        }
+    }
+}
+
 pub(super) struct Search {
     shell: Rc<Shell>,
     dialog: HtmlDialogElement,
@@ -13,7 +36,7 @@ pub(super) struct Search {
     opener: RefCell<Option<HtmlElement>>,
     composing: Cell<bool>,
     timer: Cell<Option<i32>>,
-    pending: RefCell<Option<AbortController>>,
+    pending: RefCell<Option<(String, AbortController)>>,
     current_path: RefCell<String>,
     // Keep search terms out of browser history. Store a bounded set of
     // page-local bookmarks, not old search results or article text.
@@ -102,6 +125,17 @@ impl Search {
     }
 
     fn open(&self, from: Option<Element>) -> bool {
+        if let Ok(Some(field)) = self
+            .shell
+            .document
+            .query_selector("form.reader-search #query")
+        {
+            self.shell.cancel();
+            let field = field.unchecked_ref::<HtmlInputElement>();
+            let _ = field.focus();
+            field.select();
+            return true;
+        }
         if !self.dialog.open() {
             if self.dialog.show_modal().is_err() {
                 return false;
@@ -301,10 +335,11 @@ impl Search {
     }
 
     fn reset(&self) {
+        let _ = self.input.remove_attribute("aria-invalid");
         if let Some(id) = self.timer.take() {
             self.shell.window.clear_timeout_with_handle(id);
         }
-        if let Some(controller) = self.pending.take() {
+        if let Some((_, controller)) = self.pending.take() {
             controller.abort();
         }
         if self.input.value().trim().is_empty() {
@@ -334,6 +369,8 @@ impl Search {
         let keyword = value.trim();
         if keyword.is_empty() {
             self.clear();
+            let _ = self.input.set_attribute("aria-invalid", "true");
+            self.status.set_text_content(Some("请输入关键词"));
         } else if let Ok(params) = web_sys::UrlSearchParams::new() {
             params.set("q", keyword);
             self.request(format!("/search/?{}", params.to_string()));
@@ -348,16 +385,33 @@ impl Search {
         if !self.dialog.open() || !path.starts_with("/search/?") {
             return;
         }
+        // Enter may follow the debounced request. Join only a still-pending
+        // identical URL: a settled result or error is always searchable again.
+        if self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|(url, _)| *url == path)
+        {
+            let _ = self.input.focus();
+            return;
+        }
         self.reset();
         let _ = self.input.focus();
         let Ok(controller) = AbortController::new() else {
             return;
         };
-        self.pending.replace(Some(controller.clone()));
+        self.pending
+            .replace(Some((path.clone(), controller.clone())));
         let p = self.clone();
         spawn_local(async move {
             let page = p.shell.load(&path, controller.clone(), true).await;
-            if !p.dialog.open() || p.pending.borrow().as_ref() != Some(&controller) {
+            if !p.dialog.open()
+                || p.pending
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|(_, active)| active != &controller)
+            {
                 return;
             }
             p.pending.take();

@@ -237,6 +237,7 @@ fn SearchDialog() -> Element {
                 input {
                     id: "reader-search-input", name: "q", r#type: "search", maxlength: "64",
                     aria_label: "搜索文章标题、摘要或正文", aria_controls: "reader-search-results",
+                    aria_describedby: "reader-search-status",
                     placeholder: "搜索文章", autocomplete: "off", autocapitalize: "none",
                     autofocus: true, enterkeyhint: "search",
                 }

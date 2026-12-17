@@ -513,6 +513,23 @@ fn reading_link_surfaces(css: &mut String) {
         &[("transition-duration", "40ms")],
     );
     css.push_str("}\n}\n");
+    css.push_str(r#"
+.short-target { color: inherit; text-decoration: none; border-radius: 8px; }
+.short-target:is(:hover,:focus-visible) { text-decoration: underline; }
+@media (any-pointer: coarse) {
+  .short-target { display: inline-flex; align-items: center; min-block-size: 44px; }
+}
+.more-articles .article-list > li { border-radius: 16px; }
+body:has(.primary-nav[data-shell=ready]) :is(.feature-panel:has(.feature-title), .short-preview, .article-list > li) {
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  body:has(.primary-nav[data-shell=ready])
+    :is(.feature-panel:has(.feature-title), .short-preview, .article-list > li):hover:not(:has(.author-chip:hover,.panel-heading a:hover,.note-body a:hover)) {
+    background-color: var(--wash);
+  }
+}
+"#);
     // Keep the existing global 3px outline and never animate the focus cue.
     rule(
         css,
@@ -632,11 +649,13 @@ fn shell_styles(css: &mut String) {
             ),
         ],
     );
+    // Reserve the Dock below the whole page, including the optional footer.
     rule(
         css,
-        "main.frame",
-        &[("padding-bottom", "calc(var(--dock-space) + 12px)")],
+        ".reader-site",
+        &[("padding-bottom", "var(--dock-space)")],
     );
+    rule(css, "main.frame", &[("padding-bottom", "12px")]);
     rule(
         css,
         ".workspace-header",
@@ -2047,7 +2066,7 @@ fn note_styles(css: &mut String) {
     }
     to { background: transparent; box-shadow: none; }
   }
-  .note-group:focus > .note-card:first-child { animation: short-locate 1.5s ease-out; border-radius: 12px; }
+  .note-group:focus > .note-card:first-child, .note-feed .note-card:focus { animation: short-locate 1.5s ease-out; border-radius: 12px; }
   html:has(.note-group:focus) { scroll-behavior: smooth; }
 }
 
@@ -2105,6 +2124,9 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
   .calendar-grid { gap: 5px; }
 }
 @media (width < 64rem) {
+  main.frame:has(.reading-actions, .narrow-calendar) + .site-footer {
+    padding-inline-end: calc(5rem + env(safe-area-inset-right));
+  }
   .narrow-calendar {
     position: fixed; right: max(24px,env(safe-area-inset-right)); bottom: calc(80px + env(safe-area-inset-bottom));
     justify-content: center; width: 44px; height: 44px; border: 1px solid var(--line);
@@ -2141,7 +2163,7 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
     bottom: calc(152px + env(safe-area-inset-bottom));
   }
   html:has(.shorts-layout) { scroll-padding-block-end: calc(206px + env(safe-area-inset-bottom)); }
-  main.frame:has(.shorts-layout) { padding-bottom: calc(206px + env(safe-area-inset-bottom)); }
+  .reader-site:has(.shorts-layout) { padding-bottom: calc(206px + env(safe-area-inset-bottom)); }
 }
 @media (width < 23rem) {
   .calendar-drawer:popover-open { padding-inline: 12px; }

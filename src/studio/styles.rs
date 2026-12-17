@@ -551,6 +551,15 @@ fn article_editor(css: &mut String) {
     // Match the ambient scene so scrolled text stays legible even without backdrop filters.
     css.push_str(
         r#"
+/* Clear the 44px action row, its padding and the focus ring. */
+.studio-article-editor .studio-editor-document :is(input,textarea) {
+  scroll-margin-block-start: calc(44px + 1.85rem + env(safe-area-inset-top,0px));
+}
+/* Without the client, allow the toolbar to scroll away while editing
+   the heading, rather than covering the browser's focused input. */
+.studio-shell:not([data-workbench-ready]) .studio-article-editor:has(.studio-editor-document :focus) .studio-editor-heading {
+  position: relative; top: auto;
+}
 .studio-article-editor .studio-editor-heading::before {
   content: ""; position: absolute; inset: -.375rem -.5rem; z-index: -1; pointer-events: none;
   background: var(--im-ambient,none),var(--paper);

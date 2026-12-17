@@ -201,6 +201,20 @@ fn start() -> Result<()> {
             let _ = s.save_editor(false);
         }
     })?;
+    // WebKit may leave a focused field under the sticky toolbar even with
+    // scroll-margin. Only realign on focus, never while the reader scrolls.
+    let s = shell.clone();
+    listen(&shell.doc, "focusin", move |event| {
+        if let Some(field) = node(&event)
+            && matches!(field.id().as_str(), "draft-title" | "draft-summary")
+            && let Ok(Some(bar)) = s
+                .doc
+                .query_selector(".studio-article-editor .studio-editor-heading")
+            && field.get_bounding_client_rect().top() < bar.get_bounding_client_rect().bottom() + 6.
+        {
+            field.scroll_into_view();
+        }
+    })?;
     let s = shell.clone();
     listen(&shell.doc, "click", move |event| s.click(event))?;
     let s = shell.clone();
