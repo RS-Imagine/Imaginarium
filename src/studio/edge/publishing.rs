@@ -371,8 +371,8 @@ async fn read_page(
     request: &Request,
     view: ReaderView,
 ) -> Result<Response> {
-    // Static/error routes need no settings read. On data-heavy pages, poll
-    // settings alongside the first R2 request instead of serialising both.
+    // On data-heavy pages, poll settings alongside the first R2 request
+    // instead of serialising both. A missing page needs only its branding.
     match routes::reader(url.path()) {
         Reader::Robots => Response::ok(format!(
             "User-agent: *\nDisallow: /studio\nDisallow: /admin\nDisallow: /api/\nSitemap: {}/sitemap.xml\n",
@@ -489,17 +489,22 @@ async fn read_page(
         Reader::LegacyPost(Some(key)) if view.swap => {
             read_detail(studio, view, Kind::Article, key).await
         }
-        Reader::LegacyPost(key) => legacy_redirect(studio, url, key).await,
+        Reader::LegacyPost(key) => legacy_redirect(studio, url, key, view).await,
         Reader::LegacyShort(key) => read_detail(studio, view, Kind::Short, key).await,
-        Reader::Missing | Reader::PublishedImage(..) => reading_problem(404, "此内容当前不可见。"),
+        Reader::Missing | Reader::PublishedImage(..) => read_not_found(studio, view).await,
     }
 }
 
-async fn legacy_redirect(studio: &Studio, url: &Url, key: Option<&str>) -> Result<Response> {
+async fn legacy_redirect(
+    studio: &Studio,
+    url: &Url,
+    key: Option<&str>,
+    view: ReaderView,
+) -> Result<Response> {
     let kind = Kind::Article;
     let location = if let Some(key) = key {
         let Some((canonical, _)) = studio.data.published(kind, key).await? else {
-            return reading_problem(404, "此内容当前不可见。");
+            return read_not_found(studio, view).await;
         };
         detail_path(kind, &canonical)
     } else {
@@ -1088,7 +1093,7 @@ async fn read_numbered(
     }
     let filter = AuthorFilter::new(&rows, &site, selected);
     if archive.is_some_and(|id| !filter.selected.contains(id)) {
-        return reading_problem(404, "此作者没有公开内容。");
+        return reader_not_found(view, Some(&site));
     }
     if !filter.selected.is_empty() {
         rows.retain(|row| filter.matches(listed_authors(row, &site)));
@@ -1135,7 +1140,7 @@ async fn article_index(
     let total = entries.len();
     let pages = total.div_ceil(ARTICLE_PAGE_SIZE).max(1);
     if page > pages {
-        return reading_problem(404, "找不到这一页公开文章。");
+        return reader_not_found(view, Some(site));
     }
     let offset = (page - 1) * ARTICLE_PAGE_SIZE;
     let end = total.min(offset + ARTICLE_PAGE_SIZE);
@@ -1351,7 +1356,7 @@ async fn shorts_page(
     let total = rows.len();
     let pages = total.div_ceil(SHORT_PAGE_SIZE).max(1);
     if page > pages {
-        return reading_problem(404, "找不到这一页公开短记。");
+        return reader_not_found(view, Some(site));
     }
     let offset = (page - 1) * SHORT_PAGE_SIZE;
     let notes = load_shorts(studio, &rows[offset..], Some((&filter, site))).await?;
@@ -1516,10 +1521,13 @@ fn article_byline(dates: PublishedDates, count: Option<usize>) -> Element {
 }
 
 async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) -> Result<Response> {
-    let (site, published) = try_join!(site::published(studio), studio.data.published(kind, id))?;
-    let Some((canonical, snapshot)) = published else {
-        return reading_problem(404, "此内容当前不可见。");
+    let (site, published) =
+        futures_util::join!(site::published(studio), studio.data.published(kind, id));
+    let Some((canonical, snapshot)) = published? else {
+        // The article lookup is authoritative even if branding is unreadable.
+        return reader_not_found(view, site.as_ref().ok());
     };
+    let site = site?;
     if kind == Kind::Short {
         // An internal publication ID is only a key for media and avatar grants.
         if valid_id(&canonical) {
@@ -1597,9 +1605,55 @@ fn reader_document(
     Response::from_html(ui::reading(title, route, page, None, view, site))
 }
 
+async fn read_not_found(studio: &Studio, view: ReaderView) -> Result<Response> {
+    let site = site::published(studio).await.ok();
+    reader_not_found(view, site.as_ref())
+}
+
+fn reader_not_found(view: ReaderView, site: Option<&SiteSettings>) -> Result<Response> {
+    const TITLE: &str = "这一页不存在";
+    let fallback;
+    let site = if let Some(site) = site {
+        site
+    } else {
+        // Do not show a different brand, a private draft, or a 503 just
+        // because the optional published branding could not be read.
+        fallback = SiteSettings {
+            title: "个人网站".into(),
+            ..Default::default()
+        };
+        &fallback
+    };
+    // The reader shell deliberately does not adopt non-200 views. Serve
+    // a complete error document with native links, but no shell startup.
+    let view = ReaderView {
+        theme: view.theme,
+        ..Default::default()
+    };
+    Ok(reader_document(
+        view,
+        TITLE,
+        "",
+        rsx! {
+            section { class: "panel glass-surface article-reading about-reading glass-reading", aria_labelledby: "reader-not-found-title",
+                div { class: "article-inner",
+                    h1 { id: "reader-not-found-title", "{TITLE}" }
+                    p { class: "page-summary", "链接可能写错了，或者内容已不再公开。" }
+                    nav { class: "home-actions", aria_label: "继续浏览",
+                        a { class: "tap-link reader-button", href: ROOT, "回到首页" }
+                        a { class: "tap-link reader-button", href: crate::content::ARTICLES_URL, "看看全部文章" }
+                        a { class: "tap-link reader-button", href: crate::notes::SHORTS_URL, "看看短记" }
+                    }
+                }
+            }
+        },
+        site,
+    )?
+    .with_status(404))
+}
+
 fn reading_problem(code: u16, message: &str) -> Result<Response> {
     let title = match code {
-        404 => "404 · 未找到内容",
         400 => "分页地址无效",
         _ => "暂时无法读取",
     };

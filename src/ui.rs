@@ -77,6 +77,7 @@ pub(crate) fn Document(
     // A detail page reveals its copy button and progress row during startup.
     // Keep its existing paint order rather than moving already visible text.
     let article = share.is_some();
+    let has_footer = !route.is_empty() && !site.footer.is_empty();
 
     rsx! {
         Fragment {
@@ -165,7 +166,7 @@ pub(crate) fn Document(
                 }
                 main { id: "main", class: "frame", tabindex: "-1", {children} }
                 if !swap {
-                    if !site.footer.is_empty() {
+                    if has_footer {
                         footer { class: "frame site-footer", "{site.footer}" }
                     }
                     // Only @font-face rules: let the styled page paint in its
