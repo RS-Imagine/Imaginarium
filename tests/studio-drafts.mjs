@@ -212,4 +212,35 @@ test("Studio draft lifecycle", async (t) => {
     assert.equal(count(second), 1);
     assert.doesNotMatch(second, /data-next=/);
   });
+
+  await t.test("avatar URLs follow the public author and rotate with the profile", async () => {
+    const author_names = "Qiuliner-Muse";
+    const keys = [];
+    for (const kind of ["articles", "shorts"]) {
+      const id = randomBytes(16).toString("hex");
+      const fields = {csrf, author_names, markdown: "同一作者"};
+      if (kind === "articles") Object.assign(fields, {slug: "face", title: "署名", date: "2026/12/18"});
+      await request("/studio/" + kind + "/new", {...fields, draft_id: id});
+      const path = "/studio/" + kind + "/" + id;
+      await request(path + "/edit", {...fields, revision: 1, publish: 0});
+      keys.push(path);
+    }
+    const face = async path => (await request(path)).match(/src="(\/published\/avatars\/[a-f0-9]{32}\/[^"]+)"/)[1];
+    const first = await face("/articles/face/");
+    assert.equal(first, await face("/shorts/"));
+    await request("/studio/authors", {csrf, action: "add", name: author_names});
+    const current = await face("/articles/face/");
+    assert.notEqual(current, first);
+    assert.equal(current, await face("/shorts/"));
+    const img = await mf.dispatchFetch(origin + current);
+    assert.equal(img.status, 200);
+    assert.match(img.headers.get("cache-control"), /private, max-age=3600, immutable/);
+    const headers = {"If-None-Match": img.headers.get("etag")};
+    await img.arrayBuffer();
+    assert.equal((await mf.dispatchFetch(origin + current, {headers})).status, 304);
+    for (const path of keys) {
+      await request(path + "/publication", {csrf, generation: 1, action: "withdraw"});
+    }
+    assert.equal((await mf.dispatchFetch(origin + current, {headers})).status, 404);
+  });
 });

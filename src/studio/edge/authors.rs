@@ -59,19 +59,50 @@ pub(super) fn list_url(kind: Kind, id: &str, page: usize) -> String {
     }
 }
 
-// Keep repeated bylines on one response on the same, already public URL.
-// The avatar route still checks that specific publication on every request.
-#[derive(Default)]
-pub(super) struct Avatars(HashMap<String, String>);
+// The public URL contains neither a Studio media ID nor an editable post slug.
+// A profile change rotates the version on the next server render.
+pub(super) struct Avatars {
+    versions: Option<HashMap<String, String>>,
+}
 
 impl Avatars {
-    fn image(&mut self, kind: Kind, post: &str, id: String) -> String {
-        self.0
-            .entry(id)
-            .or_insert_with_key(|id| {
-                format!("{}author-avatar/{id}", routes::detail_path(kind, post))
-            })
-            .clone()
+    pub(super) async fn load(studio: &Studio) -> Self {
+        let mut versions = HashMap::new();
+        let mut cursor = None;
+        loop {
+            let Ok(page) = profiles(studio, cursor).await else {
+                // A failed index read must not hide the page or mint a stale version.
+                return Self { versions: None };
+            };
+            for obj in page.objects() {
+                let path = obj.key();
+                if let Some(author) = path
+                    .strip_prefix(PREFIX)
+                    .and_then(|v| v.strip_suffix(".json"))
+                    .filter(|v| valid_id(v))
+                {
+                    versions.insert(author.to_owned(), id(&obj.etag()));
+                }
+            }
+            if !page.truncated() {
+                break;
+            }
+            let Some(next) = page.cursor().filter(|v| !v.is_empty()) else {
+                return Self { versions: None };
+            };
+            cursor = Some(next);
+        }
+        Self {
+            versions: Some(versions),
+        }
+    }
+
+    fn image(&self, kind: Kind, post: &str, author: String) -> String {
+        let Some(versions) = &self.versions else {
+            return format!("{}author-avatar/{author}", routes::detail_path(kind, post));
+        };
+        let version = versions.get(&author).map_or("initial", String::as_str);
+        format!("/published/avatars/{author}/{version}")
     }
 
     /// Keep the 146×44 footprint for joint bylines without clipping a name
@@ -84,7 +115,7 @@ impl Avatars {
         let count = names.len();
         let face = self.image(kind, post, id(first));
         let head = rsx! {
-            img { src: "{face}", width: "32", height: "32", alt: "", loading: "lazy" }
+            img { src: "{face}", width: "32", height: "32", alt: "", loading: "eager" }
             span {
                 strong { if count == 1 { "{first}" } else { "{count} 位作者" } }
                 small { "{date}" }
@@ -125,7 +156,7 @@ impl Avatars {
                 div { class: "published-authors byline",
                     for (name, list, image) in rows {
                         a { class: "author-chip tap-link", href: "{list}",
-                            img { class: "published-author-avatar", src: "{image}", alt: "", width: "20", height: "20", loading: "lazy" }
+                            img { class: "published-author-avatar", src: "{image}", alt: "", width: "20", height: "20", loading: "eager" }
                             span { "{name}" }
                         }
                     }
@@ -485,13 +516,70 @@ pub(super) async fn avatar(
     let Some(name) = names.into_iter().find(|name| id(name) == author) else {
         return missing();
     };
+    render_avatar(studio, author, name, None).await
+}
+
+// A profile alone is private. Find a live byline, including the published
+// default and legacy snapshots whose listing has no authors metadata.
+pub(super) async fn public_avatar(
+    studio: &Studio,
+    author: &str,
+    version: &str,
+) -> Result<Response> {
+    let site = super::site::published(studio).await?;
+    for kind in [Kind::Article, Kind::Short] {
+        let mut cursor = None;
+        loop {
+            let (entries, next) = studio.data.published_page(kind, cursor, 128).await?;
+            for entry in entries {
+                if let Some(names) = &entry.authors
+                    && !site
+                        .byline(names.iter().map(String::as_str).collect())
+                        .iter()
+                        .any(|n| id(n) == author)
+                {
+                    continue;
+                }
+                if let Some((_, snapshot)) = studio.data.published_listed(kind, &entry).await?
+                    && let Some(name) = site
+                        .byline(snapshot.fields.byline())
+                        .into_iter()
+                        .find(|n| id(n) == author)
+                {
+                    return render_avatar(studio, author, name, Some(version)).await;
+                }
+            }
+            if next.is_none() {
+                break;
+            }
+            cursor = next;
+        }
+    }
+    missing()
+}
+
+async fn render_avatar(
+    studio: &Studio,
+    author: &str,
+    name: &str,
+    version: Option<&str>,
+) -> Result<Response> {
+    let profile = studio.data.record::<Avatar>(&key(author)).await?;
+    if let Some(requested) = version {
+        let current = profile
+            .as_ref()
+            .map_or_else(|| "initial".to_owned(), |(tag, _)| id(tag));
+        if requested != current {
+            return redirect(&format!("/published/avatars/{author}/{current}"));
+        }
+    }
     if let Some((
         _,
         Avatar {
             image: Some(image), ..
         },
-    )) = studio.data.record::<Avatar>(&key(author)).await?
-        && crate::studio::model::valid_id(&image)
+    )) = profile
+        && valid_id(&image)
     {
         let response = media::download(studio, &image, false).await?;
         if response.status_code() != 404 {

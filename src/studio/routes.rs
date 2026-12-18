@@ -48,6 +48,7 @@ pub(super) enum Reader<'a> {
     LegacyPost(Option<&'a str>),
     LegacyShort(&'a str),
     Author(Kind, &'a str, usize),
+    Avatar(&'a str, &'a str),
     AuthorAvatar(Kind, &'a str, &'a str),
     PublishedImage(Kind, &'a str, MediaRef<'a>),
     Missing,
@@ -58,6 +59,14 @@ pub(super) fn studio(path: &str) -> bool {
 }
 
 pub(super) fn reader(path: &str) -> Reader<'_> {
+    if let Some((author, version)) = path
+        .strip_prefix("/published/avatars/")
+        .and_then(|s| s.split_once('/'))
+        && valid_id(author)
+        && (version == "initial" || valid_id(version))
+    {
+        return Reader::Avatar(author, version);
+    }
     match path {
         "/" | "/index.html" | "/published" | "/published/" => return Reader::Home,
         "/sitemap.xml" => return Reader::Sitemap,

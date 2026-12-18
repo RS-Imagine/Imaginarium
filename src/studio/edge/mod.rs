@@ -178,9 +178,10 @@ async fn fetch(mut request: Request, env: Env, ctx: Context) -> Result<Response>
     };
     // Recheck publication visibility before returning 304. Never share Studio media
     // or cache missing/withdrawn objects. Author URLs can change in place.
+    let versioned_avatar = matches!(routes::reader(url.path()), Reader::Avatar(..));
     let public_image = matches!(
         routes::reader(url.path()),
-        Reader::PublishedImage(..) | Reader::AuthorAvatar(..)
+        Reader::PublishedImage(..) | Reader::AuthorAvatar(..) | Reader::Avatar(..)
     ) && response.status_code() == 200;
     let cache = if public_image {
         if let Some(etag) = response.headers().get("etag")?
@@ -189,7 +190,12 @@ async fn fetch(mut request: Request, env: Env, ctx: Context) -> Result<Response>
             response = Response::empty()?.with_status(304);
             response.headers_mut().set("etag", &etag)?;
         }
-        "private, max-age=60, must-revalidate"
+        if versioned_avatar {
+            // Only this browser may reuse the version. Bound reuse after withdrawal.
+            "private, max-age=3600, immutable"
+        } else {
+            "private, max-age=60, must-revalidate"
+        }
     } else if (url.path() == STUDIO_THEME || url.path().starts_with(live_assets::PREFIX))
         && matches!(response.status_code(), 200 | 304)
         && response.headers().has("etag")?

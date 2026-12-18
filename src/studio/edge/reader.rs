@@ -94,22 +94,26 @@ async fn read_page(
             // Find the featured entries by original date, not draft insertion order.
             // No author filter here: start loading the visible notes as soon
             // as their index arrives, independently of site settings.
-            let ((articles, _), site, (notes, short_count)) = try_join!(
-                async {
-                    let (mut articles, more) = catalog(studio, Kind::Article).await?;
-                    let end = articles.len().min(HOME_ARTICLES);
-                    resolve_article_words(studio, &mut articles[..end], 3).await;
-                    Ok::<_, worker::Error>((articles, more))
-                },
-                site::published(studio),
-                async {
-                    let (shorts, _) = catalog(studio, Kind::Short).await?;
-                    let notes = load_shorts(studio, &shorts, None, Vec::new()).await?;
-                    studio.data.remember_first_shorts(&shorts, SHORT_PAGE_SIZE);
-                    Ok::<_, worker::Error>((notes, shorts.len()))
-                }
-            )?;
+            let (avatars, data) = futures_util::join!(authors::Avatars::load(studio), async {
+                try_join!(
+                    async {
+                        let (mut articles, more) = catalog(studio, Kind::Article).await?;
+                        let end = articles.len().min(HOME_ARTICLES);
+                        resolve_article_words(studio, &mut articles[..end], 3).await;
+                        Ok::<_, worker::Error>((articles, more))
+                    },
+                    site::published(studio),
+                    async {
+                        let (shorts, _) = catalog(studio, Kind::Short).await?;
+                        let notes = load_shorts(studio, &shorts, None, Vec::new()).await?;
+                        studio.data.remember_first_shorts(&shorts, SHORT_PAGE_SIZE);
+                        Ok::<_, worker::Error>((notes, shorts.len()))
+                    }
+                )
+            });
+            let ((articles, _), site, (notes, short_count)) = data?;
             let page = home(
+                avatars,
                 &articles,
                 &notes,
                 (articles.len() > ARTICLE_PAGE_SIZE).then(|| numbered_path(Kind::Article, 2)),
@@ -178,6 +182,7 @@ async fn read_page(
         Reader::Author(kind, id, page) => {
             read_numbered(studio, url, view, kind, page, None, Some(id)).await
         }
+        Reader::Avatar(author, version) => authors::public_avatar(studio, author, version).await,
         Reader::AuthorAvatar(kind, key, id) => authors::avatar(studio, kind, key, id).await,
         Reader::LegacyPost(Some(key)) if view.swap => {
             read_detail(studio, view, Kind::Article, key).await
@@ -328,6 +333,7 @@ fn featured_note(
 }
 
 fn home(
+    mut avatars: authors::Avatars,
     articles: &[PublishedEntry],
     shorts: &[Note],
     article_next: Option<String>,
@@ -340,7 +346,7 @@ fn home(
         reader::AboutEntry,
         ui::{Glyph, OutlineIcon},
     };
-    let mut avatars = authors::Avatars::default();
+
     // Promote only a real published picture. Never fetch extra posts, invent
     // artwork for prose or turn a short note into a separate detail page.
     let article_photo = articles
@@ -783,7 +789,10 @@ async fn article_index(
     let offset = (page - 1) * ARTICLE_PAGE_SIZE;
     let end = total.min(offset + ARTICLE_PAGE_SIZE);
     let rows = &mut entries[offset..end];
-    resolve_article_words(studio, rows, 4).await;
+    let (mut avatars, ()) = futures_util::join!(
+        authors::Avatars::load(studio),
+        resolve_article_words(studio, rows, 4)
+    );
     let query = filter.query(None);
     let location = |p| numbered_path(kind, p) + &query;
     reader_document(
@@ -807,7 +816,7 @@ async fn article_index(
                     }
                     if rows.is_empty() { p { class: "empty-notes", "还没有已发布文章。" } }
                     else {
-                        {article_cards(rows, true, site, &mut authors::Avatars::default())}
+                        {article_cards(rows, true, site, &mut avatars)}
                         p { class: "timeline-intro", role: "status",
                             if partial { "已显示第 {offset + 1}–{end} 篇。" }
                             else { "已显示第 {offset + 1}–{end} 篇，共 {total} 篇。" }
@@ -876,6 +885,7 @@ async fn read_list(
         )
         .await;
     }
+    let mut avatars = authors::Avatars::load(studio).await;
     let location = list_path(kind);
     reader_document(
         view,
@@ -894,7 +904,7 @@ async fn read_list(
                             if next.is_some() { "此页没有公开内容，可继续浏览下一页。" }
                             else { "本页没有已发布文章。" }
                         }
-                    } else { {article_cards(&entries,true,&site,&mut authors::Avatars::default())} }
+                    } else { {article_cards(&entries,true,&site,&mut avatars)} }
                     {pager(location,first,next.as_deref())}
                 }
                 crate::reader::SiteContext { about_link: true }
@@ -1002,7 +1012,11 @@ async fn shorts_page(
         return reader_not_found(view, Some(site));
     }
     let offset = (page - 1) * SHORT_PAGE_SIZE;
-    let notes = load_shorts(studio, &rows[offset..], Some((&filter, site)), warm).await?;
+    let (avatars, notes) = futures_util::join!(
+        authors::Avatars::load(studio),
+        load_shorts(studio, &rows[offset..], Some((&filter, site)), warm)
+    );
+    let notes = notes?;
     if remember_first_short {
         studio.data.remember_first_shorts(&rows, SHORT_PAGE_SIZE);
     }
@@ -1035,7 +1049,7 @@ async fn shorts_page(
                     }
                     if notes.is_empty() {
                         p { class: "empty-notes", "暂时没有符合条件的短记。" }
-                    } else { {short_timeline(&notes, site)} }
+                    } else { {short_timeline(avatars,&notes, site)} }
                     if cursor.is_none() && !notes.is_empty() {
                         div { class: "short-continuation", "data-next": more,
                             {controls}
@@ -1159,8 +1173,7 @@ async fn load_shorts(
     Ok(notes)
 }
 
-fn short_timeline(notes: &[Note], site: &SiteSettings) -> Element {
-    let mut avatars = authors::Avatars::default();
+fn short_timeline(mut avatars: authors::Avatars, notes: &[Note], site: &SiteSettings) -> Element {
     rsx! {
         div { class: "note-feed",
             for group in notes.chunk_by(|a,b| note_date(a) == note_date(b)) {
@@ -1265,8 +1278,11 @@ fn article_byline(dates: PublishedDates, count: Option<usize>, show_date: bool) 
 }
 
 async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) -> Result<Response> {
-    let (site, published) =
-        futures_util::join!(site::published(studio), studio.data.published(kind, id));
+    let (mut avatars, site, published) = futures_util::join!(
+        authors::Avatars::load(studio),
+        site::published(studio),
+        studio.data.published(kind, id)
+    );
     let Some((canonical, snapshot)) = published? else {
         // The article lookup is authoritative even if branding is unreadable.
         return reader_not_found(view, site.as_ref().ok());
@@ -1291,7 +1307,7 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
                             h1 { "短记" }
                             a { class: "tap-link", href: crate::notes::SHORTS_URL, "查看全部短记" }
                         }
-                        {short_timeline(&[note], &site)}
+                        {short_timeline(avatars,&[note], &site)}
                     }
                     crate::reader::SiteContext { about_link: true }
                 }
@@ -1326,7 +1342,7 @@ async fn read_detail(studio: &Studio, view: ReaderView, kind: Kind, id: &str) ->
         ))
     };
     let count = snapshot.words();
-    let mut avatars = authors::Avatars::default();
+
     let lead = leading_photo(&rendered.html, kind, &canonical).map(|photo| {
         let cover = rsx! {
             div { class: "nook-frame nook-detail",

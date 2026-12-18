@@ -43,7 +43,34 @@ pub(crate) fn cut(css: &mut String, selector: &str) {
 }
 
 pub(super) fn append(css: &mut String) {
-    cut(css, ".nook-cut");
+    cut(css, ".nook-text .nook-cut");
+    // One contour travels from the bottom edge up to the left edge. The
+    // quarter-circles share tangents with their adjoining straight segments.
+    // Older engines get the same bottom-anchored path as a single SVG mask.
+    css.push_str(
+        r#"
+.nook-photo .nook-cut {
+  --cw: calc(var(--nook-w, var(--author-width)) + var(--nook-gap));
+  --ch: calc(var(--nook-h, var(--author-height)) + var(--nook-gap));
+  --r: var(--nook-radius);
+}
+@supports (clip-path: shape(from 0 0, arc by 20px 20px of 20px cw, close)) {
+  .nook-photo .nook-cut {
+    clip-path: shape(from 0 0, hline to 100%, vline to 100%,
+      hline to calc(var(--cw) + var(--r)),
+      arc to var(--cw) calc(100% - var(--r)) of var(--r) cw,
+      vline to calc(100% - var(--ch) + var(--r)),
+      arc to calc(var(--cw) - var(--r)) calc(100% - var(--ch)) of var(--r) ccw,
+      hline to var(--r),
+      arc to 0 calc(100% - var(--ch) - var(--r)) of var(--r) cw, close);
+  }
+}
+@supports not (clip-path: shape(from 0 0, arc by 20px 20px of 20px cw, close)) {
+  .nook-photo .nook-cut { mask: url("./nook.svg") left bottom / 100% 100% no-repeat; }
+  .nook-pair .nook-photo .nook-cut { mask-image: url("./nook-pair.svg"); }
+}
+"#,
+    );
     // The image and author never share a hit area, even with two lines of text.
     rule(
         css,

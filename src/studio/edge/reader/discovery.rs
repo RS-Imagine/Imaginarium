@@ -22,9 +22,13 @@ pub(super) async fn publication_window(studio: &Studio) -> Result<(Vec<feed::Ite
 pub(super) async fn archive(studio: &Studio, view: ReaderView) -> Result<Response> {
     use chrono::Datelike;
     type Entry = (NaiveDate, super::PublishedEntry);
-    let (site, (items, partial)) =
-        try_join!(site::published(studio), catalog(studio, Kind::Article))?;
-    let mut avatars = super::authors::Avatars::default();
+    let (mut avatars, site, items) = futures_util::join!(
+        super::authors::Avatars::load(studio),
+        site::published(studio),
+        catalog(studio, Kind::Article)
+    );
+    let site = site?;
+    let (items, partial) = items?;
     let paired = |items: &[Entry]| {
         items.len() >= 3
             && items[1..3].iter().all(|(_, item)| {
