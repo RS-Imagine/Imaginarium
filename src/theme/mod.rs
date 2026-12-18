@@ -51,24 +51,17 @@ pub fn stylesheet_for(surface: Surface) -> String {
         );
         css.push_str("}\n");
     }
-    writeln!(css, "@media (min-width: {}rem) {{", SHELL.tablet_min_rem).unwrap();
+    let breakpoint = match surface {
+        Surface::Reader => format!("{}px", SHELL.desktop_px),
+        Surface::Studio => format!("{}rem", SHELL.tablet_min_rem),
+    };
+    writeln!(css, "@media (min-width: {breakpoint}) {{").unwrap();
     desktop_navigation(&mut css);
-    css.push_str("}\n");
-
-    writeln!(css, "@media (min-width: {}rem) {{", SHELL.context_min_rem).unwrap();
-    rule(
-        &mut css,
-        ":root",
-        &[
-            ("--context", &format!("{}px", SHELL.compact_context_px)),
-            ("--column-gap", "18px"),
-        ],
-    );
     if surface == Surface::Reader {
         rule(
             &mut css,
             ".reader-columns",
-            &[("grid-template-columns", "minmax(0, 1fr) var(--context)")],
+            &[("grid-template-columns", "var(--reading-columns)")],
         );
         rule(
             &mut css,
@@ -130,76 +123,6 @@ pub fn stylesheet_for(surface: Surface) -> String {
     }
     css.push_str("}\n");
 
-    // Give the space released by the compact rail to the gutters, not the text.
-    writeln!(
-        css,
-        "@media ({}rem <= width < {}rem) {{",
-        SHELL.tablet_min_rem, SHELL.full_rail_min_rem
-    )
-    .unwrap();
-    rule(
-        &mut css,
-        ":root",
-        &[("--gutter", "calc(clamp(16px, 2vw, 32px) + 10px)")],
-    );
-    // The compact rail shares the visible phone header, including its brand.
-    rule(
-        &mut css,
-        ".reader-site .masthead .wordmark",
-        &[("display", "none")],
-    );
-    css.push_str("}\n");
-    writeln!(css, "@media (min-width: {}rem) {{", SHELL.full_rail_min_rem).unwrap();
-    rule(
-        &mut css,
-        ".reader-site .workspace-header",
-        &[("display", "none")],
-    );
-    rule(
-        &mut css,
-        ".reader-site main.frame",
-        &[("padding-block-start", "clamp(24px,3vw,44px)")],
-    );
-    rule(
-        &mut css,
-        ":root",
-        &[
-            ("--rail-width", &format!("{}px", SHELL.full_rail_px)),
-            ("--context", &format!("{}px", SHELL.full_context_px)),
-            ("--column-gap", &format!("{}px", SHELL.full_gap_px)),
-        ],
-    );
-    rule(
-        &mut css,
-        ".sidebar-intro, .wordmark .site-name, .masthead .nav-label",
-        &[("display", "block")],
-    );
-    rule(
-        &mut css,
-        ".masthead .wordmark, .primary-nav a, .masthead .studio-tool",
-        &[("justify-content", "flex-start")],
-    );
-    rule(&mut css, ".masthead", &[("padding-inline", "8px")]);
-    rule(
-        &mut css,
-        ".masthead .wordmark, .primary-nav a, .masthead .studio-tool",
-        &[("padding-inline", "12px")],
-    );
-    rule(
-        &mut css,
-        ".primary-nav .nav-label",
-        &[
-            ("white-space", "nowrap"),
-            ("text-overflow", "ellipsis"),
-            ("line-height", "1.4"),
-            ("text-align", "start"),
-        ],
-    );
-    if surface == Surface::Reader {
-        rule(&mut css, ".article-reading", &[("padding", "38px 42px")]);
-    }
-    css.push_str("}\n");
-
     css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
     rule(
         &mut css,
@@ -207,10 +130,10 @@ pub fn stylesheet_for(surface: Surface) -> String {
         &[("transition", "background-color 140ms ease")],
     );
     css.push_str("}\n");
-    liquid_glass::append(&mut css, SHELL.tablet_min_rem);
+    liquid_glass::append(&mut css, &breakpoint);
     content_motion::append(&mut css);
     if surface == Surface::Reader {
-        search::append(&mut css, SHELL.full_rail_min_rem);
+        search::append(&mut css, &breakpoint);
     }
     theme_control(&mut css);
     if surface == Surface::Reader {
@@ -404,7 +327,7 @@ fn shell_styles(css: &mut String) {
         css,
         ".frame",
         &[
-            ("max-width", "1220px"),
+            ("max-width", "calc(var(--reading-max) + 2 * var(--gutter))"),
             ("margin-inline", "auto"),
             ("min-width", "0"),
             (
@@ -466,11 +389,11 @@ fn shell_styles(css: &mut String) {
         &[
             ("display", "grid"),
             ("place-items", "center"),
-            ("width", "26px"),
-            ("height", "26px"),
-            ("border-radius", ".6rem"),
-            ("background", "var(--surface)"),
-            ("color", "var(--accent)"),
+            ("width", "40px"),
+            ("height", "40px"),
+            ("border-radius", "50%"),
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
             ("font-family", "var(--rounded)"),
             ("font-weight", "700"),
             ("flex", "none"),
@@ -616,91 +539,48 @@ fn shell_styles(css: &mut String) {
     css.push_str("}\n");
 }
 
+// The same horizontal dock moves up into the document flow on wide screens.
 fn desktop_navigation(css: &mut String) {
     rule(
         css,
         ":root",
         &[
-            ("--rail-width", &format!("{}px", SHELL.compact_rail_px)),
             ("--header-height", &format!("{}px", SHELL.desktop_header_px)),
             ("--dock-space", "0px"),
+            ("--gutter", "32px"),
+            ("--tab-size", "var(--meta-size)"),
+            ("--display-size", "clamp(2.125rem, 3.5vw, 2.5rem)"),
+            ("--hero-size", "1.875rem"),
+            ("--day-size", "1.5rem"),
+            ("--tile-figure", "2rem"),
+            ("--hero-height", "clamp(380px, 64cqi, 456px)"),
+            ("--lead-height", "clamp(250px, 55cqi, 315px)"),
+            ("--pair-height", "235px"),
             ("scrollbar-gutter", "stable"),
         ],
     );
-    rule(
-        css,
-        "body",
-        &[("padding-inline-start", "var(--rail-width)")],
-    );
-    rule(css, "main.frame", &[("padding-bottom", "24px")]);
-    rule(
-        css,
-        ".masthead",
-        &[
-            ("display", "flex"),
-            ("flex-direction", "column"),
-            ("position", "fixed"),
-            ("inset", "0 auto 0 0"),
-            ("width", "var(--rail-width)"),
-            ("overflow-y", "auto"),
-            ("scrollbar-width", "thin"),
-            (
-                "padding",
-                "max(18px, env(safe-area-inset-top)) 8px max(24px, env(safe-area-inset-bottom))",
-            ),
-            ("background", "var(--rail)"),
-        ],
-    );
-    rule(css, ".masthead::after", &[("display", "none")]);
-    rule(
-        css,
-        ".masthead .wordmark",
-        &[
-            ("display", "inline-flex"),
-            ("justify-content", "center"),
-            ("padding-inline", "6px"),
-        ],
-    );
-    rule(
-        css,
-        ".wordmark .site-name, .masthead .nav-label",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        ".sidebar-intro",
-        &[
-            ("margin-top", "auto"),
-            ("padding", "16px 12px 48px"),
-            ("font-size", ".75rem"),
-            ("color", "var(--muted)"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav",
-        &[
-            ("position", "static"),
-            ("grid-template-columns", "minmax(0, 1fr)"),
-            ("margin", "14px 0 0"),
-            ("min-block-size", "0"),
-            ("--rail-gap", &format!("{RAIL_GAP_PX}px")),
-            ("gap", "var(--rail-gap)"),
-            ("flex", "none"),
-            ("max-width", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav a",
-        &[
-            ("position", "relative"),
-            ("flex-direction", "row"),
-            ("justify-content", "center"),
-            ("padding-inline", "6px"),
-            ("gap", "12px"),
-            ("font-size", "var(--pill-name-size)"),
-        ],
+    css.push_str(
+        r#"
+.masthead {
+  display: flex; align-items: center; gap: var(--inset);
+  max-width: var(--page-max); margin-inline: auto;
+  width: calc(100% - 2 * var(--gutter));
+  padding-block: max(24px,env(safe-area-inset-top)) 28px;
+}
+.masthead::after, .reader-site .workspace-header { display: none; }
+.masthead .wordmark {
+  display: flex; min-width: 0; margin-inline-end: auto;
+  font: 800 clamp(1.1rem,2vw,1.75rem)/1.25 var(--rounded);
+}
+.wordmark .site-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.primary-nav.reader-dock {
+  position: relative; inset: auto; flex: none;
+  width: calc(var(--nav-count) * clamp(56px, 7vw, 88px) + 2 * var(--dock-pad));
+  margin: 0 calc(var(--dock-height) + var(--card-gap)) 0 0;
+}
+.reader-site .frame { max-width: calc(var(--page-max) + 2 * var(--gutter)); }
+main.frame { padding-bottom: 24px; }
+"#,
     );
 }
 
@@ -847,7 +727,7 @@ a.author-chip:where(:not(.nook-credit)):is([aria-pressed="true"], :focus-visible
     transition: background-color .17s var(--im-release);
   }
 }
-@media (any-pointer: coarse), (width < 64rem) {
+@media (any-pointer: coarse), (width < 1100px) {
   a.author-chip:where(:not(.nook-credit)) { --chip-inset: 8px; min-inline-size: 44px; min-block-size: 44px; }
   .published-authors { margin-block: 0; row-gap: 0; }
 }
@@ -1162,19 +1042,19 @@ a.calendar-day:is(:active,[data-press]) { background: var(--accent-fill); color:
 .calendar-day[aria-current=date] { box-shadow: inset 0 0 0 2.5px var(--accent-border); }
 a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0 3px var(--accent-border); }
 .calendar-close, .narrow-calendar { display: none; }
-@media (min-width: 64rem) {
+@media (min-width: 1100px) {
   .calendar-panel { position: sticky; inset-block-start: 24px; }
 }
 @media (min-width: 80rem) {
   .calendar-panel { padding: 20px 22px 22px; }
   .calendar-grid { gap: 5px; }
 }
-@media (width < 64rem) {
+@media (width < 1100px) {
   main.frame:has(.reading-actions, .narrow-calendar) + .site-footer {
     padding-inline-end: calc(5rem + env(safe-area-inset-right));
   }
   .narrow-calendar {
-    position: fixed; right: max(24px,env(safe-area-inset-right)); bottom: calc(80px + env(safe-area-inset-bottom));
+    position: fixed; right: max(24px,env(safe-area-inset-right)); bottom: calc(var(--dock-bottom) + var(--dock-height) + var(--card-gap));
     justify-content: center; width: 44px; height: 44px; border: 0;
     border-radius: 50%; background: var(--surface); color: var(--accent); padding: 0;
     box-shadow: var(--dock-shadow); cursor: pointer; text-decoration: none; z-index: 4;
@@ -1236,7 +1116,7 @@ fn theme_control(css: &mut String) {
 .theme-toggle .ui-icon { grid-area: 1 / 1; opacity: calc(1 - var(--moon)); }
 .theme-toggle .ui-icon + .ui-icon { opacity: var(--moon); }
 .studio-mobile-bar .theme-toggle { margin-inline-start: auto; }
-.studio-rail-footer .theme-toggle { margin: 0 auto .5rem; }
+
 #theme-panel {
   display: none; position: fixed; inset: calc(var(--header-height) + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) auto auto;
   margin: 0; padding: 6px; border-radius: 24px; width: min(11rem,100vw - 24px);
@@ -1254,30 +1134,9 @@ fn theme_control(css: &mut String) {
 @media (hover: hover) {
   #theme-panel button[aria-pressed=false]:hover { background: var(--accent-quiet); }
 }
-@media (min-width: 48rem) {
-  .studio #theme-panel {
-    inset: auto auto 6rem calc(var(--rail-width) + 8px); transform-origin: bottom left;
-  }
-}
-@media (min-width: 80rem) {
-  .studio-rail-footer .theme-toggle .nav-label { display: block; }
-  .studio-rail-footer .theme-toggle {
-    width: 100%; justify-content: start; gap: 12px; grid-auto-flow: column;
-    border-radius: 22px; padding-inline: 12px;
-  }
-  .reader-site #theme-panel {
-    inset: 0 auto 0 calc(var(--rail-width) + 8px); margin-block: auto;
-    transform-origin: left center;
-  }
-}
-@supports (align-self: anchor-center) {
-  #theme-panel { position-anchor: --theme-trigger; }
-  @media (min-width: 48rem) {
-    .studio #theme-panel { inset-block: auto; align-self: anchor-center; }
-  }
-  @media (min-width: 80rem) {
-    .reader-site #theme-panel { inset-block: auto; align-self: anchor-center; }
-  }
+@supports (top: anchor(bottom)) {
+  #theme-panel { position-anchor: --theme-trigger; inset: anchor(bottom) anchor(left) auto auto;
+    margin-top: 8px; margin-right: -44px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .theme-toggle .ui-icon {
@@ -1305,6 +1164,18 @@ pub(crate) fn rule(css: &mut String, selector: &str, declarations: &[(&str, &str
 #[cfg(test)]
 mod tests {
     use super::{Surface, stylesheet_for};
+
+    #[test]
+    fn shared_dock_uses_a_horizontal_track_on_both_surfaces() {
+        for surface in [Surface::Reader, Surface::Studio] {
+            let sheet = stylesheet_for(surface);
+            assert!(sheet.contains("--reading-columns:"));
+            assert!(sheet.contains("var(--dock-fill)"));
+            assert!(sheet.contains("a:nth-of-type(4)[aria-busy]"));
+            assert!(!sheet.contains("var(--rail-width)"));
+            assert_eq!(sheet.matches('{').count(), sheet.matches('}').count());
+        }
+    }
 
     #[test]
     fn studio_reuses_the_design_system_without_public_page_rules() {

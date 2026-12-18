@@ -90,6 +90,10 @@ test("Studio draft lifecycle", async (t) => {
     const list = await request(article ? "/studio" : "/studio/shorts");
     assert.match(list, article ? /placeholder="搜索标题、摘要或地址"/ : /placeholder="搜索正文、作者或时间"/);
     if (article) {
+      assert.match(list, /class="studio-overview"/);
+      assert.match(list, /class="studio-month"/);
+      assert.match(list, /datetime="2026-10-23" class="has-entry"/);
+      assert.doesNotMatch(await request("/studio?filter=draft"), /class="studio-overview"/);
       assert.match(await request(edit), /placeholder="yyyy\/mm\/dd"/);
       const header = await bucket.get("studio/v1/drafts/articles/" + id);
       assert.equal((await header.json()).date, "2026-10-23");
@@ -102,6 +106,13 @@ test("Studio draft lifecycle", async (t) => {
     await request(edit, remove, 409);
     await request(edit, { ...fields, revision: 2, publish: 0 });
     assert.doesNotMatch(await request(edit), /name="delete"/);
+    if (article) {
+      const home = await request("/");
+      assert.match(home, /class="primary-nav reader-glass-nav reader-dock"[^>]*data-items="4"/);
+      assert.match(home, /class="dock-more"[^>]*><a[^>]*href="\/archive\/"/);
+      assert.match(home, /class="nook-frame nook-text"/);
+      assert.match(await request("/archive/"), /class="article-archive-link"[^>]*href="\/articles\/demo\/"/);
+    }
     await request(edit, { ...remove, revision: 3, delete: 1 }, 409);
     await request(base + "/publication", { csrf, generation: 1, action: "withdraw" });
     await request(edit, { ...remove, revision: 3 }, 409);

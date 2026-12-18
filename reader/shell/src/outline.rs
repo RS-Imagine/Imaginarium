@@ -35,7 +35,7 @@ impl Outline {
         let observer = IntersectionObserver::new_with_options(callback, &options).ok()?;
         // WebKit can deliver resize before the new layout has settled. Release
         // the top layer when the same outline becomes a persistent sidebar.
-        if let Ok(Some(desktop)) = window.match_media("(min-width: 64rem)")
+        if let Ok(Some(desktop)) = window.match_media("(min-width: 1100px)")
             && let Some(doc) = window.document()
         {
             let media = desktop.clone();

@@ -21,8 +21,16 @@ pub(super) async fn publication_window(studio: &Studio) -> Result<(Vec<feed::Ite
 
 pub(super) async fn archive(studio: &Studio, view: ReaderView) -> Result<Response> {
     use chrono::Datelike;
-    type Entry = (NaiveDate, feed::Item);
-    let (site, (items, partial)) = try_join!(site::published(studio), publication_window(studio))?;
+    type Entry = (NaiveDate, super::PublishedEntry);
+    let (site, (items, partial)) =
+        try_join!(site::published(studio), catalog(studio, Kind::Article))?;
+    let mut avatars = super::authors::Avatars::default();
+    let paired = |items: &[Entry]| {
+        items.len() >= 3
+            && items[1..3].iter().all(|(_, item)| {
+                item.cover.is_some() && !super::listed_authors(item, &site).is_empty()
+            })
+    };
     let total = items.len();
     let mut by_month = std::collections::BTreeMap::<(i32, u32), Vec<Entry>>::new();
     for item in items {
@@ -62,8 +70,18 @@ pub(super) async fn archive(studio: &Studio, view: ReaderView) -> Result<Respons
                         section { class: "article-month", key: "{year}-{month}", aria_labelledby: "archive-{year}-{month}",
                             h2 { id: "archive-{year}-{month}", "{year} 年 {month} 月" }
                             ol { class: "article-archive-list", role: "list",
-                                for (date, item) in items {
-                                    li { key: "{item.key}",
+                                for (i, (date, item)) in items.iter().enumerate() {
+                                    li { key: "{item.key}", class: if matches!(i, 1 | 2) && paired(items) { "nook-pair" } else { "" },
+                                        if i < 3 {
+                                            if let Some(file) = &item.cover {
+                                                {super::photo_nook(
+                                                    &format!("{}media/{file}", detail_path(Kind::Article, &item.key)),
+                                                    &detail_path(Kind::Article, &item.key),
+                                                    &item.title, Kind::Article,
+                                                    avatars.credit(Kind::Article, &item.key, &super::listed_authors(item, &site), &date.to_string()), false
+                                                )}
+                                            }
+                                        }
                                         a { class: "article-archive-link", href: detail_path(Kind::Article, &item.key),
                                             time { datetime: date.to_string(), title: date.to_string(), {date.format("%m-%d").to_string()} }
                                             h3 { "{item.title}" }

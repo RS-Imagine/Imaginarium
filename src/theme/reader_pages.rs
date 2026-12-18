@@ -18,6 +18,66 @@ pub(super) fn reader_columns(css: &mut String) {
 }
 
 pub(super) fn reader_cards(css: &mut String) {
+    // Compact cards only when two adjacent articles both have a cover and
+    // an avatar. Text-only and legacy entries retain their full date credit.
+    css.push_str(r#"
+.reader-site .article-index { background: transparent; padding: 0; }
+.article-index .article-month h2 { font-size: var(--day-size); margin-bottom: 12px; }
+.article-month h2::before {
+  content: ""; display: inline-block; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--caramel); margin: 0 8px 3px 0;
+}
+.article-month .article-archive-list {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--card-gap);
+}
+.article-archive-list > li { min-width: 0; grid-column: 1 / -1; }
+.article-archive-list > li:not(:has(.nook-frame)) {
+  background: var(--surface); padding-inline: var(--inset); border-radius: var(--tile-radius);
+}
+.article-archive-list > li:has(.nook-frame) .article-archive-link {
+  padding: 8px 4px; display: flex; flex-direction: column-reverse; gap: 2px;
+}
+.article-archive-list .nook-caption { display: none; }
+/* Keep full-width text and lead cards in reading order. */
+.reader-site .article-catalog .article-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.reader-site .more-articles .article-list { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.article-list > li:not(.nook-pair) { grid-column: 1/-1; }
+.article-archive-list > li.nook-pair { grid-column: auto; }
+.article-archive-list > li:has(.nook-credit):not(.nook-pair) time { display: none; }
+:is(.article-list,.article-archive-list) .nook-pair :is(.nook-tag,.nook-caption,.article-arrow) { display: none; }
+:is(.article-list,.article-archive-list) .nook-pair .nook-photo .nook-cut::after { background: none; }
+.article-list .nook-pair .article-link { display: block; }
+.article-list .nook-pair .article-link :is(h2,h3) { font-size: var(--body-size); }
+.article-list .nook-pair .article-link p { margin-top: 4px; }
+.article-list .story-tile .nook-cut { height: clamp(150px, 95cqi, 210px); }
+@media (width < 23rem) {
+  .reader-site .more-articles .article-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .more-articles .story-tile:first-child { grid-column: 1/-1; }
+}
+.home .feature-description {
+  background: var(--surface); border-radius: var(--tile-radius); padding: var(--inset);
+}
+.feature-description .feature-title { font-size: var(--card-title-size); }
+.feature-description.has-caption {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; align-items: center;
+}
+.feature-description.has-caption .feature-title { grid-column: 2; grid-row: 1 / 3; }
+.feature-description.has-caption .feature-read {
+  margin: 0; font-size: var(--meta-size); color: var(--accent-on-fill);
+}
+.feature-description.has-caption .feature-summary { margin: 0; }
+.feature-description.has-caption .byline { grid-column: 1; }
+@media (width < 23rem) {
+  .feature-description.has-caption .feature-read { padding-inline: 10px; }
+}
+.feature-description .feature-summary { margin-block: 4px; }
+.reader-site .home-intro { border-radius: var(--panel-radius); }
+.reader-site .more-articles h2, .reader-site .home-short h2 { font-size: var(--day-size); }
+@media (width < 48rem) {
+  .reader-site main.frame:has(.nook-detail) { padding-inline: max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right)); }
+}
+"#);
+
     rule(
         css,
         ".page-heading",
@@ -76,7 +136,7 @@ pub(super) fn reader_cards(css: &mut String) {
     );
     rule(
         css,
-        ".reader-site :is(.article-catalog,.more-articles) .article-list, .home-short, .note-feed, .note-group",
+        ".home-short, .note-feed, .note-group",
         &[
             ("display", "grid"),
             ("grid-template-columns", "minmax(0,1fr)"),
@@ -86,7 +146,11 @@ pub(super) fn reader_cards(css: &mut String) {
     rule(
         css,
         ".article-list",
-        &[("margin-block-start", "var(--card-gap)")],
+        &[
+            ("display", "grid"),
+            ("gap", "var(--card-gap)"),
+            ("margin-block-start", "var(--card-gap)"),
+        ],
     );
     rule(
         css,
@@ -705,7 +769,7 @@ pub(super) fn reader_article(css: &mut String) {
   bottom: max(24px, env(safe-area-inset-bottom), calc(var(--dock-space) - 1rem));
 }
 .reading-actions[data-hidden]:not(:focus-within) { visibility: hidden; }
-body:has(.dock-actions:popover-open) .reading-actions { visibility: hidden; }
+
 @media (scripting: none) {
   .reading-actions[data-hidden]:not(:focus-within) { visibility: visible; }
   .reading-actions button[popovertarget] { display: none; }
@@ -717,18 +781,12 @@ body:has(.dock-actions:popover-open) .reading-actions { visibility: hidden; }
 }
 :is(.reading-actions, .contents-header) button { display: none; }
 :is(.reading-actions, .contents-header) .ui-icon { width: 22px; height: 22px; }
-@media (min-width: 64rem) and (min-height: 34rem) {
-  .reading-actions { right: auto; left: calc(var(--rail-width) / 2 - 22px); }
-  .reader-site:has(.article-layout) .sidebar-intro {
-    padding-bottom: 0; margin-bottom: 56px; min-height: 0; overflow-y: auto;
-  }
-}
-@media (min-width: 64rem) and (height < 34rem) {
+@media (min-width: 1100px) and (height < 34rem) {
   .article-layout .article-context { top: 12px; max-block-size: calc(100dvh - 90px); gap: 10px; }
   .article-layout .article-context .panel { padding: 12px; }
   .article-layout .article-info { max-block-size: 30dvh; }
 }
-@media (width < 64rem) {
+@media (width < 1100px) {
   /* The narrow layout places sharing after the body, clear of the floating
      outline controls. Do not repeat the article header's metadata there. */
   .article-context { display: contents; }

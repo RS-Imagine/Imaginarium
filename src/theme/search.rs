@@ -1,9 +1,9 @@
 //! Search stays outside reader content swaps. Like the appearance toggle,
-//! its header control is a disc; the wide rail adds a text label.
+//! its header control is a disc; it stays next to the horizontal dock.
 use super::rule;
 use std::fmt::Write;
 
-pub(super) fn append(css: &mut String, full_rail: u8) {
+pub(super) fn append(css: &mut String, breakpoint: &str) {
     rule(
         css,
         ".search-entry",
@@ -54,31 +54,8 @@ pub(super) fn append(css: &mut String, full_rail: u8) {
             ("min-inline-size", "0"),
         ],
     );
-    writeln!(css, "@media (min-width: {full_rail}rem) {{").unwrap();
-    rule(
-        css,
-        ".workspace-header .reader-tools",
-        &[("display", "none")],
-    );
-    rule(
-        css,
-        ".masthead .reader-tools",
-        &[
-            ("display", "flex"),
-            ("margin-block-start", "var(--card-gap)"),
-            ("flex-direction", "row-reverse"),
-        ],
-    );
-    rule(
-        css,
-        ".masthead .search-entry",
-        &[
-            ("flex", "1"),
-            ("justify-content", "flex-start"),
-            ("padding-inline", "var(--inset)"),
-        ],
-    );
-    rule(css, ".masthead .search-entry span", &[("display", "block")]);
+    writeln!(css, "@media (min-width: {breakpoint}) {{").unwrap();
+    rule(css, ".masthead .reader-tools", &[("display", "flex")]);
     css.push_str("}\n");
     css.push_str(r#"
 html:has(#reader-search-dialog[open]) { overflow: hidden; }

@@ -9,19 +9,20 @@ pub(super) fn append(css: &mut String) {
 .primary-nav.reader-dock:has(> a:nth-of-type(1)[aria-busy]) { --glass-selection: 0; }
 .primary-nav.reader-dock:has(> a:nth-of-type(2)[aria-busy]) { --glass-selection: 1; }
 .primary-nav.reader-dock:has(> a:nth-of-type(3)[aria-busy]) { --glass-selection: 2; }
-.primary-nav.reader-dock:has(:is(.dock-actions,.dock-more) a[aria-busy]) > .glass-track {
+.primary-nav.reader-dock:has(> a:nth-of-type(4)[aria-busy]) { --glass-selection: 3; }
+.primary-nav.reader-dock:has(.dock-more a[aria-busy]) > .glass-track {
   opacity: 0;
 }
 .primary-nav.reader-dock:has(a[aria-busy]) a[aria-current]:not([aria-busy],:focus-visible) {
   color: var(--muted); background-color: transparent;
 }
 .reader-dock a[aria-busy],
-.reader-dock:has(.dock-actions a[aria-busy]) .dock-more {
+.reader-dock .dock-more:has(a[aria-busy]) {
   color: var(--accent); background-color: var(--selected);
   box-shadow: inset 0 0 0 1px var(--im-edge);
 }
 @media (forced-colors:active) {
-  .reader-dock a[aria-busy], .reader-dock:has(.dock-actions a[aria-busy]) .dock-more {
+  .reader-dock a[aria-busy], .reader-dock .dock-more:has(a[aria-busy]) {
     outline: 2px dotted Highlight; outline-offset: -4px;
   }
 }
@@ -84,9 +85,9 @@ pub(super) fn append(css: &mut String) {
 }
 /* Follow the incoming view, not the outgoing page. Narrow readers stack their
    context; editor info and the calendar already have local mobile controls. */
-@media (min-width:64rem) {
+@media (min-width:1100px) {
   #main:is([data-im-pending=reader],[data-im-pending=article]) > .im-skeleton > div {
-    grid-template-columns: minmax(0,1fr) var(--context);
+    grid-template-columns: var(--reading-columns);
   }
 }
 @media (min-width:68rem) {
@@ -99,7 +100,7 @@ pub(super) fn append(css: &mut String) {
   #main[data-im-pending=shorts] > .im-skeleton > div { grid-template-columns: minmax(0,1.35fr) minmax(21rem,1fr); }
 }
 @media (width < 68rem) { #main[data-im-pending=drafts] .im-secondary { display: none; } }
-@media (width < 64rem) { #main[data-im-pending=article] .im-secondary { display: none; } }
+@media (width < 1100px) { #main[data-im-pending=article] .im-secondary { display: none; } }
 @media (width < 62rem) { #main[data-im-pending=editor] .im-secondary { display: none; } }
 @media (width < 48rem) { #main[data-im-pending=shorts] .im-secondary { display: none; } }
 /* Search dialog is independent of #main; keep its query and status visible. */

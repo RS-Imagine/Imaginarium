@@ -265,11 +265,7 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
         ("/", Glyph::Home, "首页"),
         (ARTICLES_URL, Glyph::Article, "文章"),
         (SHORTS_URL, Glyph::Notes, "短记"),
-    ]
-    .map(item);
-    let actions = [
         (ABOUT_URL, Glyph::About, "关于"),
-        ("/archive/", Glyph::Calendar, "归档"),
     ]
     .map(item);
     rsx! {
@@ -278,7 +274,7 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
                 {brand_mark("brand-mark", site.icon_id.as_deref(), &site.title)}
                 span { class: "site-name", "{site.title}" }
             }
-            {navigation("主导航", "reader-dock", &items, &actions, list_marker)}
+            {navigation("主导航", "reader-dock", &items, &item(("/archive/", Glyph::Calendar, "归档")), list_marker)}
             if reader_shell { ReaderTools {} }
             {sidebar_intro(&route, &site)}
         }

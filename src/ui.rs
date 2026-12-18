@@ -73,17 +73,16 @@ pub(crate) struct NavItem<'a> {
     pub current: Option<&'static str>,
 }
 
-/// The dock and the rail are the same landmark. Keep real URLs for readers
+/// The dock and the header are the same landmark. Keep real URLs for readers
 /// without Wasm, and expose the full name even when only an icon fits.
 pub(crate) fn navigation(
     label: &str,
     class: &str,
     items: &[NavItem<'_>],
-    actions: &[NavItem<'_>],
+    action: &NavItem<'_>,
     list_marker: bool,
 ) -> Element {
-    // Without native popovers every destination stays directly reachable.
-    let count = items.len() + actions.len();
+    let count = items.len();
     let link = |item: &NavItem<'_>| {
         rsx! {
             a {
@@ -103,28 +102,11 @@ pub(crate) fn navigation(
             for item in items {
                 {link(item)}
             }
-            if let [action] = actions {
-                // Keep the shortcut outside the direct-child lens track.
-                div { class: "dock-more glass-surface glass-lifted glass-glint-track",
-                    a {
-                        class: "tap-link", href: "{action.href}", aria_label: "{action.label}",
-                        title: "{action.name}", aria_current: action.current,
-                        OutlineIcon { icon: action.icon }
-                    }
-                }
-            } else if !actions.is_empty() {
-                button {
-                    class: "dock-more glass-surface glass-lifted glass-glint-track",
-                    r#type: "button", aria_label: "更多", title: "更多",
-                    "popovertarget": "dock-actions",
-                    span { aria_hidden: "true" }
-                }
-                div {
-                    class: "dock-actions glass-surface glass-floating glass-glint-track",
-                    id: "dock-actions", "popover": "auto",
-                    for action in actions {
-                        {link(action)}
-                    }
+            div { class: "dock-more",
+                a {
+                    class: "tap-link", href: "{action.href}", aria_label: "{action.label}",
+                    title: "{action.name}", aria_current: action.current,
+                    OutlineIcon { icon: action.icon }
                 }
             }
         }

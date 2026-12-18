@@ -60,15 +60,15 @@ fn uri(svg: &str) -> String {
     })
 }
 
-pub fn append(css: &mut String, breakpoint: u8) {
+pub fn append(css: &mut String, breakpoint: &str) {
     surfaces(css);
-    dock(css, breakpoint);
+    dock(css);
     reader_actions(css, breakpoint);
 }
 
 /// One sliding well. A native link still carries its own current and focus
 /// states without :has(), motion support, or the client shell.
-fn dock(css: &mut String, breakpoint: u8) {
+fn dock(css: &mut String) {
     rule(
         css,
         ".reader-glass-nav",
@@ -132,7 +132,6 @@ fn dock(css: &mut String, breakpoint: u8) {
         ".reader-glass-nav:has(> a[aria-current]) > a[aria-current]",
         &[("background", "transparent")],
     );
-    writeln!(css, "@media (width < {breakpoint}rem) {{").unwrap();
     rule(
         css,
         well,
@@ -160,33 +159,6 @@ fn dock(css: &mut String, breakpoint: u8) {
             "translate",
             "calc(100cqw * var(--glass-selection) / var(--nav-count)) 0",
         )],
-    );
-    css.push_str("}\n}\n");
-    writeln!(css, "@media (min-width: {breakpoint}rem) {{").unwrap();
-    rule(
-        css,
-        ".primary-nav.reader-glass-nav",
-        &[
-            ("position", "relative"),
-            ("inset", "auto"),
-            ("width", "100%"),
-            ("border-radius", "calc(var(--dock-height) / 2)"),
-        ],
-    );
-    rule(
-        css,
-        well,
-        &[
-            ("inset", "var(--dock-pad) var(--dock-pad) auto"),
-            (
-                "height",
-                "calc((var(--tab-room) + var(--rail-gap)) / var(--nav-count) - var(--rail-gap))",
-            ),
-            (
-                "translate",
-                "0 calc(var(--glass-selection) * (100% + var(--rail-gap)))",
-            ),
-        ],
     );
     css.push_str("}\n}\n}\n");
     css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
@@ -224,235 +196,40 @@ fn dock(css: &mut String, breakpoint: u8) {
     css.push_str("}\n");
 }
 
-/// Reader and Studio both keep their original actions. Older engines
-/// without native popovers expose secondary links directly in the grid.
-fn reader_actions(css: &mut String, breakpoint: u8) {
-    rule(css, ".dock-more", &[("display", "none")]);
-    rule(css, ".dock-actions", &[("display", "contents")]);
-    rule(
-        css,
-        ".dock-actions > a",
-        &[("position", "relative"), ("z-index", "2")],
-    );
-    css.push_str("@supports selector(:popover-open) {\n");
-    rule(
-        css,
-        ".primary-nav.reader-dock[data-items]",
-        &[("--nav-count", "3"), ("--split-gap", "var(--card-gap)")],
-    );
-    rule(
-        css,
-        ".reader-dock > button.dock-more",
-        &[("--more-size", "48px")],
-    );
-    rule(
-        css,
-        ".reader-glass-nav .dock-more",
-        &[
-            ("position", "absolute"),
-            ("width", "var(--dock-height)"),
-            ("aspect-ratio", "1"),
-            ("border-radius", "50%"),
-            ("display", "grid"),
-            ("place-items", "center"),
-            ("padding", "0"),
-            ("background", "var(--accent-fill)"),
-            ("color", "var(--accent-on-fill)"),
-            ("box-shadow", "var(--dock-shadow)"),
-            ("cursor", "pointer"),
-            ("touch-action", "manipulation"),
-        ],
-    );
-    rule(
-        css,
-        ".dock-more:focus-visible",
-        &[("outline-offset", "3px")],
-    );
-    // Use the small accent dot only for a selected secondary destination.
-    // Don't imply that an unrelated page has unread activity.
-    rule(
-        css,
-        ".reader-dock:has(:is(.dock-actions,.dock-more) a[aria-current]) .dock-more::after",
-        &[
-            ("content", "''"),
-            ("position", "absolute"),
-            ("inset", "0 0 auto auto"),
-            ("width", "14px"),
-            ("aspect-ratio", "1"),
-            ("border-radius", "50%"),
-            ("background", "var(--caramel)"),
-            ("border", "2px solid var(--paper)"),
-            ("pointer-events", "none"),
-        ],
-    );
-    css.push_str(r#"
-    .dock-more span, .dock-more span::before, .dock-more span::after {
-      display: block; width: 5px; height: 5px; border-radius: 5px; background: currentColor;
-    }
-    .dock-more span::before, .dock-more span::after {
-      content: ""; position: absolute; inset: 0; margin: auto; translate: -9px 0;
-    }
-    .dock-more span::after { translate: 9px 0; }
-    @media (forced-colors: active) {
-      .dock-more span { forced-color-adjust: none; color: ButtonText; }
-    }
-    .reader-dock:has(:popover-open) .dock-more span { background: transparent; }
-    .reader-dock:has(:popover-open) .dock-more span::before,
-    .reader-dock:has(:popover-open) .dock-more span::after {
-      width: 23px; height: 2.5px; translate: 0; rotate: 45deg;
-    }
-    .reader-dock:has(:popover-open) .dock-more span::after { rotate: -45deg; }
-    .dock-actions:not(:popover-open) { display: none; }
-    .dock-actions:popover-open {
-      position: fixed;
-      display: grid; gap: 2px; padding: var(--dock-pad); margin: 0; border-radius: var(--tile-radius);
-      max-height: calc(100dvh - var(--dock-space) - env(safe-area-inset-top) - 16px);
-      overflow: auto; overscroll-behavior: contain;
-    }
-    .reader-dock .dock-actions > a {
-      display: flex; flex-direction: row; justify-content: start; gap: .75rem;
-      min-block-size: 46px; padding: 7px 15px; font: 700 var(--pill-name-size)/1.2 var(--rounded); border-radius: var(--pill); color: var(--ink);
-    }
-    .reader-dock .dock-actions > a[aria-current] {
-      background: var(--accent-soft); color: var(--accent);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .reader-glass-nav .dock-more:hover { background: var(--accent-hover); }
-      .reader-dock .dock-actions > a:not([aria-current]):hover {
-        background: var(--accent-quiet); color: var(--accent);
-      }
-    }
-    .reader-glass-nav .dock-more:is(:active,[data-press]) { background: var(--accent-hover); }
-    .reader-dock .dock-actions .ui-icon { width: 22px; height: 22px; }
-    .reader-dock .dock-actions .nav-label { display: block; }
-    @media (prefers-reduced-motion: no-preference) {
-      .dock-more span::before, .dock-more span::after {
-        transition: width 190ms, height 190ms, translate 240ms var(--im-release), rotate 240ms var(--im-release);
-      }
-      .dock-actions:popover-open { animation: dock-reveal 220ms var(--im-release); }
-      @keyframes dock-reveal { from { opacity: 0; transform: translateY(8px) scale(.9); } }
-    }
+/// A single detached destination is always a normal link, even without popovers.
+fn reader_actions(css: &mut String, breakpoint: &str) {
+    css.push_str(
+        r#"
+.primary-nav.reader-dock { --split-gap: var(--card-gap); }
+.dock-more {
+  position: absolute; left: calc(100% + var(--split-gap)); top: 0;
+  width: var(--dock-height); aspect-ratio: 1; border-radius: 50%;
+  display: grid; background: var(--dock-fill); color: var(--paper);
+  box-shadow: var(--dock-shadow);
+}
+.primary-nav .dock-more > a[href] {
+  display: grid; place-content: center; padding: 0; border-radius: inherit;
+  color: inherit; background: transparent;
+}
+.primary-nav .dock-more > a:focus-visible { outline-color: currentColor; }
+.dock-more .ui-icon { width: 26px; height: 26px; }
+.dock-more:has([aria-current])::after {
+  content: ""; position: absolute; inset: 0 0 auto auto; width: 14px;
+  aspect-ratio: 1; background: var(--caramel); border: 2px solid var(--paper);
+  border-radius: 50%; pointer-events: none;
+}
+@media (hover: hover) { .dock-more:hover { background: var(--accent-fill); } }
 "#,
     );
-    writeln!(css, "@media (width < {breakpoint}rem) {{").unwrap();
-    rule(
-        css,
-        ".primary-nav.reader-dock",
-        &[
-            (
-                "--split-width",
-                "calc(96px * var(--nav-count) + var(--split-gap) + var(--dock-height))",
-            ),
-            (
-                "--split-edge",
-                "max(var(--dock-edge),env(safe-area-inset-left),env(safe-area-inset-right),(100% - var(--split-width)) / 2)",
-            ),
-            (
-                "inset-inline",
-                "var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height))",
-            ),
-            ("max-width", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".dock-more",
-        &[("top", "0"), ("left", "calc(100% + var(--split-gap))")],
-    );
-    // Center the smaller action in the original slot. The primary
-    // tabs and their safe-area anchors do not move.
-    rule(
-        css,
-        ".reader-dock > button.dock-more",
-        &[
-            ("width", "var(--more-size)"),
-            ("top", "calc((var(--dock-height) - var(--more-size)) / 2)"),
-            (
-                "left",
-                "calc(100% + var(--split-gap) + (var(--dock-height) - var(--more-size)) / 2)",
-            ),
-        ],
-    );
-    rule(
-        css,
-        ".dock-actions:popover-open",
-        &[
-            (
-                "inset",
-                "auto var(--split-edge) calc(var(--dock-bottom) + var(--dock-height) + var(--split-gap)) auto",
-            ),
-            ("width", "min(11rem,calc(100% - var(--split-edge) * 2))"),
-            (
-                "transform-origin",
-                "calc(100% - var(--dock-height) / 2) bottom",
-            ),
-        ],
-    );
-    css.push_str("}\n");
-    writeln!(css, "@media (min-width: {breakpoint}rem) {{").unwrap();
-    rule(
-        css,
-        ".primary-nav.reader-dock",
-        &[
-            ("position", "relative"),
-            ("inset", "auto"),
-            (
-                "margin-block-end",
-                "calc(var(--dock-height) + var(--split-gap))",
-            ),
-        ],
-    );
-    rule(
-        css,
-        ".reader-glass-nav .dock-more",
-        &[
-            ("anchor-name", "--dock-more"),
-            ("top", "calc(100% + var(--split-gap))"),
-            ("width", "min(100%,var(--dock-height))"),
-            ("left", "50%"),
-            ("translate", "-50% 0"),
-        ],
-    );
-    rule(
-        css,
-        ".reader-dock > button.dock-more",
-        &[
-            ("width", "min(100%,var(--more-size))"),
-            (
-                "top",
-                "calc(100% + var(--split-gap) + (var(--dock-height) - var(--more-size)) / 2)",
-            ),
-            ("box-shadow", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".dock-actions:popover-open",
-        &[
-            (
-                "inset",
-                "0 auto 0 calc(var(--rail-width) + var(--split-gap))",
-            ),
-            ("margin-block", "auto"),
-            ("width", "11rem"),
-            ("transform-origin", "left center"),
-        ],
-    );
-    css.push_str("@media (min-height: 30rem) {\n@supports (align-self: anchor-center) {\n");
-    rule(
-        css,
-        ".dock-actions:popover-open",
-        &[
-            ("position-anchor", "--dock-more"),
-            ("align-self", "anchor-center"),
-            ("inset-block", "auto"),
-            (
-                "margin-block",
-                "max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-bottom))",
-            ),
-        ],
-    );
-    css.push_str("}\n}\n}\n}\n");
+    writeln!(css, "@media (width < {breakpoint}) {{").unwrap();
+    css.push_str(r#"
+.primary-nav.reader-dock {
+  --split-edge: max(var(--dock-edge),env(safe-area-inset-left),env(safe-area-inset-right),(100% - 390px) / 2);
+  inset-inline: var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height));
+  max-width: none;
+}
+}
+"#);
 }
 
 /// Keep the shared surface hooks for server-rendered pages, popovers and

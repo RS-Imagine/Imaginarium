@@ -1,5 +1,5 @@
 //! Shared Reader + Studio tokens. The Nook geometry remains constant when
-//! chrome moves between the bottom Dock and side rail. Only the palette
+//! chrome moves between the bottom Dock and page header. Only the palette
 //! comes from Caramel Drawer; long-form text keeps the site's font choice.
 use std::fmt::{Display, Write};
 
@@ -50,7 +50,7 @@ const LIGHT: Palette = Palette {
     sand: Color(243, 231, 216),
     well: Color(238, 238, 246),
     hairline: Color(234, 223, 210),
-    ink: Color(23, 19, 17),
+    ink: Color(111, 78, 61),
     text: Color(58, 50, 45),
     secondary: Color(139, 127, 119),
     tertiary: Color(189, 178, 169),
@@ -99,13 +99,7 @@ const DARK: Palette = Palette {
 
 pub(super) struct Shell {
     pub(super) tablet_min_rem: u8,
-    pub(super) context_min_rem: u8,
-    pub(super) full_rail_min_rem: u8,
-    pub(super) compact_rail_px: u16,
-    pub(super) full_rail_px: u16,
-    pub(super) compact_context_px: u16,
-    pub(super) full_context_px: u16,
-    pub(super) full_gap_px: u8,
+    pub(super) desktop_px: u16,
     pub(super) mobile_header_px: u8,
     pub(super) desktop_header_px: u8,
     pub(super) dock_height_px: u8,
@@ -116,24 +110,17 @@ pub(super) struct Shell {
 
 pub(super) const SHELL: Shell = Shell {
     tablet_min_rem: 48,
-    context_min_rem: 64,
-    full_rail_min_rem: 80,
-    compact_rail_px: 80,
-    full_rail_px: 212,
-    compact_context_px: 260,
-    full_context_px: 304,
-    full_gap_px: 22,
+    desktop_px: 1100,
     mobile_header_px: 76,
     desktop_header_px: 80,
     dock_height_px: 64,
     dock_target_px: 52,
     dock_edge_px: 20,
-    dock_offset_px: 20,
+    dock_offset_px: 27,
 };
 
 pub(super) const TAP_TARGET_PX: u16 = 44;
 pub(super) const NAV_CAPACITY: u8 = 5;
-pub(super) const RAIL_GAP_PX: u16 = 4;
 
 pub(super) const DISPLAY_FACE: &str = "ui-rounded, 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', 'PingFang SC', 'Trebuchet MS', 'Noto Sans', system-ui, 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif";
 pub(super) const BODY_FACE: &str = "'SF Pro Text', 'PingFang SC', 'Noto Sans', system-ui, 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif";
@@ -147,7 +134,7 @@ fn palette(css: &mut String, selector: &str, scheme: &str, colors: Palette) {
     for (name, value) in [
         ("paper", colors.canvas),
         ("surface", colors.surface),
-        ("rail", colors.canvas),
+        ("dock-fill", colors.cocoa_deep),
         ("ink", colors.ink),
         ("text", colors.text),
         ("secondary", colors.secondary),
@@ -192,7 +179,7 @@ pub(super) fn append(css: &mut String) {
             ("--body-face", BODY_FACE),
             ("--display-face", SERIF_FACE),
             ("--panel-shadow", "none"),
-            ("--dock-shadow", "0 10px 22px rgb(23 19 17 / .1)"),
+            ("--dock-shadow", "0 10px 22px rgb(111 78 61 / .1)"),
             ("--dock-pad", "6px"),
             ("--pill", "9999px"),
             ("--gutter", "20px"),
@@ -209,7 +196,19 @@ pub(super) fn append(css: &mut String) {
             ("--nook-avatar", "40px"),
             ("--card-gap", "10px"),
             ("--stack-gap", "22px"),
-            ("--column-gap", "16px"),
+            ("--column-gap", "24px"),
+            ("--page-max", "1160px"),
+            ("--reading-max", "720px"),
+            ("--reading-columns", "minmax(0,720fr) minmax(0,416fr)"),
+            ("--figure-size", "4rem"),
+            ("--tile-figure", "1.75rem"),
+            ("--stat-height", "81px"),
+            ("--stat-badge", "48px"),
+            ("--hero-height", "clamp(250px, 88cqi, 318px)"),
+            ("--lead-height", "clamp(180px, 69cqi, 250px)"),
+            ("--pair-height", "196px"),
+            ("--press-scale", ".97"),
+            ("--quick", "160ms ease-out"),
             ("--dock-fade", "110px"),
             ("--screen-bottom", "120px"),
             ("--display-size", "2.125rem"),

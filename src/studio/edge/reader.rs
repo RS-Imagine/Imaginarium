@@ -270,17 +270,27 @@ fn featured_article(
         &names,
         &credit_date(article.dates),
     );
+    let captioned = article.cover.is_some() && article.title.chars().count() <= 8;
     let heading = rsx! {
         h2 { id: "writing-title", class: "feature-title",
-            a { href: "{path}", "{article.title}" }
+            if captioned {
+                a { class: "tap-link feature-read", href: "{path}", aria_label: "阅读全文：{article.title}", "阅读全文" }
+            } else {
+                a { href: "{path}", "{article.title}" }
+            }
         }
         if !article.summary.is_empty() { p { class: "feature-summary", "{article.summary}" } }
         {article_byline(article.dates, article.words, false)}
     };
     if let Some(file) = &article.cover {
+        let caption = if captioned {
+            &article.title
+        } else {
+            "阅读全文 →"
+        };
         return rsx! {
-            {photo_nook(&format!("{path}media/{file}"), &path, "阅读全文 →", Kind::Article, credit, true)}
-            div { class: "feature-description", {heading} }
+            {photo_nook(&format!("{path}media/{file}"), &path, caption, Kind::Article, credit, true)}
+            div { class: if captioned { "feature-description has-caption" } else { "feature-description" }, {heading} }
         };
     }
     rsx! {
@@ -355,7 +365,7 @@ fn home(
         .filter(|(_, name)| writers.insert(*name))
         .take(6)
         .collect();
-    let compact = article_photo && faces.len() > 1;
+    let compact = article_photo && articles.len() > 1;
     rsx! {
         div { class: "home",
             header { class: "page-heading home-heading",
@@ -364,14 +374,13 @@ fn home(
             }
             div { class: "reader-columns home-columns",
                 div { class: "reader-stack home-writing",
-                    if faces.len() > 1 {
+                    if !faces.is_empty() {
                         div { class: "nook-index",
                             nav { class: "nook-writers", aria_label: "近期文章作者",
                                 for (key, name) in faces {
                                     {avatars.links(Kind::Article, key, [name])}
                                 }
                             }
-                            if compact { a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" } }
                         }
                     }
                     if let Some((note,photo)) = highlight { {featured_note(note,photo.src,photo.rest,site,&mut avatars)} }
@@ -388,7 +397,10 @@ fn home(
                     }
                     if articles.len() > 1 {
                         section { class: "panel glass-surface more-articles",
-                            h2 { "更多文章" }
+                            div { class: "panel-heading",
+                                h2 { "更多文章" }
+                                if compact { a { class: "tap-link", href: ARTICLES_URL, "全部文章 →" } }
+                            }
                             {article_cards(&articles[1..articles.len().min(HOME_ARTICLES)],false,site,&mut avatars)}
                         }
                     }
@@ -430,10 +442,27 @@ fn article_cards(
     site: &SiteSettings,
     avatars: &mut authors::Avatars,
 ) -> Element {
+    let compact =
+        |entry: &PublishedEntry| entry.cover.is_some() && !listed_authors(entry, site).is_empty();
+    let trio = !index && entries.len() >= 3 && entries[..3].iter().all(compact);
+    let layout = |i: usize| {
+        if trio && i < 3 {
+            return "nook-pair story-tile";
+        }
+        let start = i - i % 3;
+        if index
+            && i != start
+            && start + 2 < entries.len()
+            && entries[start + 1..=start + 2].iter().all(compact)
+        {
+            return "nook-pair";
+        }
+        ""
+    };
     rsx! {
         ul { class: "article-list", role: "list",
-            for entry in entries {
-                li { key: "{entry.key}",
+            for (i, entry) in entries.iter().enumerate() {
+                li { key: "{entry.key}", class: layout(i),
                     if let Some(file) = &entry.cover {
                         {photo_nook(
                             &format!("{}media/{file}",detail_path(Kind::Article,&entry.key)),

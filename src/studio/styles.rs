@@ -9,9 +9,10 @@ pub(super) fn studio_stylesheet() -> String {
     article_filters(&mut css);
     article_status(&mut css);
     short_notes(&mut css);
-    studio_dock(&mut css);
+
     publish_action(&mut css);
     article_tools(&mut css);
+    overview(&mut css);
     css
 }
 
@@ -966,8 +967,6 @@ fn mobile_workspace(css: &mut String) {
 }
 
 fn layout(css: &mut String) {
-    // The masthead is fixed on desktop and contains only a fixed dock on
-    // phones. Reserve its space in the workspace, not on the login page.
     rule(
         css,
         "body.studio",
@@ -984,18 +983,21 @@ fn layout(css: &mut String) {
         ".studio :is(.panel,.studio-short-card,.studio-media-card,.studio-draft-row)",
         &[("--studio-soft", "var(--paper)")],
     );
-    rule(
-        css,
-        ".studio-shell",
-        &[
-            ("min-height", "100dvh"),
-            ("padding-inline-start", "var(--rail-width, 0px)"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-rail-footer",
-        &[("margin-top", "auto"), ("padding-top", "1rem")],
+    rule(css, ".studio-shell", &[("min-height", "100dvh")]);
+    css.push_str(
+        r#"
+@media (min-width: 48rem) {
+  .studio-rail-footer { display: flex; gap: 6px; align-items: center; }
+
+  .studio-rail-footer .studio-tool {
+    width: 44px; border-radius: 50%; background: var(--surface); color: var(--ink);
+  }
+  .studio-rail-footer .studio-tool:hover { background: var(--sand); }
+  .studio-rail-footer .nav-label { display: none; }
+  .studio-shell:has(.studio-article-editor) .masthead { max-width: calc(100rem - 2 * var(--gutter)); }
+}
+.studio-workspace:has(.studio-article-editor) { max-width: 100rem; }
+"#,
     );
     rule(
         css,
@@ -1107,7 +1109,7 @@ fn layout(css: &mut String) {
         ".studio-workspace",
         &[
             ("width", "100%"),
-            ("max-width", "100rem"),
+            ("max-width", "calc(var(--page-max) + 2 * var(--gutter))"),
             ("margin-inline", "auto"),
             (
                 "padding-inline",
@@ -1602,7 +1604,7 @@ fn controls(css: &mut String) {
         css,
         ".studio input[type=search]",
         &[
-            ("background", "var(--well)"),
+            ("background", "var(--studio-soft)"),
             ("border-radius", "var(--pill)"),
         ],
     );
@@ -2298,36 +2300,62 @@ body.studio:has([data-immersive]) #studio-workspace-error { z-index: 102; top: 5
 "#);
 }
 
-/// Studio has one direct settings link in the detached disc instead of
-/// Reader's two-item More popover. Both use the shared navigation component.
-fn studio_dock(css: &mut String) {
-    css.push_str("@supports not selector(:popover-open) {\n");
-    rule(css, ".studio-nav .dock-more", &[("display", "contents")]);
-    css.push_str("}\n@supports selector(:popover-open) {\n");
-    rule(
-        css,
-        ".studio-nav .dock-more > a[href]",
-        &[
-            ("display", "grid"),
-            ("place-content", "center"),
-            ("place-self", "stretch"),
-            ("min-block-size", "0"),
-            ("width", "auto"),
-            ("padding", "0"),
-            ("border-radius", "50%"),
-            ("color", "inherit"),
-            ("background", "transparent"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-nav .dock-more > a:focus-visible",
-        &[("outline-color", "currentColor")],
-    );
-    rule(
-        css,
-        ".studio-nav .dock-more > a .ui-icon",
-        &[("width", "26px"), ("height", "26px")],
-    );
-    css.push_str("}\n");
+// Reuse the Reader's tangent mask, mirrored into the top right corner.
+// Rotate the decorative layer only so text stays selectable and upright.
+fn overview(css: &mut String) {
+    theme::nook::cut(css, ".studio-count-cut::before");
+    css.push_str(r#"
+.studio-overview {
+  display: grid; gap: var(--card-gap); margin-bottom: var(--stack-gap);
+  grid-template-columns: minmax(0,1fr); align-items: start;
+}
+.studio-counts {
+  display: grid; gap: var(--card-gap); grid-template-columns: 1.22fr 1fr;
+  grid-template-rows: repeat(2,var(--stat-height));
+  /* Keep the mask origin on a whole pixel at fractional grid widths. */
+  grid-template-columns: round(down, 53%, 1px) minmax(0, 1fr);
+  font: 700 var(--meta-size)/1.3 var(--rounded);
+}
+.studio-count-main { position: relative; grid-row: span 2; }
+.studio-count-cut {
+  isolation: isolate; height: 100%; display: grid; align-content: space-between;
+  padding: var(--inset); color: var(--paper);
+}
+.studio-count-cut::before {
+  --nook-w: var(--stat-badge); --nook-h: var(--stat-badge);
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  rotate: 180deg; border-radius: var(--panel-radius); background: var(--dock-fill);
+}
+.studio-count-main strong { font-size: var(--figure-size); line-height: 1; letter-spacing: -.04em; }
+.studio-count-main small { font-size: var(--meta-size); font-weight: 500; }
+.studio-count-icon {
+  position: absolute; top: 0; right: 0; width: var(--stat-badge); aspect-ratio: 1;
+  display: grid; place-items: center; border-radius: 50%;
+  background: var(--caramel); color: var(--surface);
+}
+@supports not (mask:linear-gradient(black,black)) { .studio-count-icon { display:none; } }
+.studio-count {
+  display: grid; align-content: center; padding-inline: var(--inset);
+  background: var(--surface); border-radius: var(--tile-radius);
+}
+.studio-count strong { font-size: var(--tile-figure); }
+.studio-month { padding: var(--inset); border-radius: var(--panel-radius); background: var(--surface); }
+.studio-month h2 { display: flex; justify-content: space-between; align-items: center; font-size: var(--card-title-size); }
+.studio-month small { font-size: var(--meta-size); color: var(--muted); }
+.studio-days {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px;
+  text-align: center; margin-top: 12px; font-size: var(--meta-size);
+}
+.studio-days time { background: var(--paper); border-radius: var(--day-radius); padding: 8px 0; }
+.studio-days .has-entry { background: var(--accent-fill); color: var(--accent-on-fill); font-weight: 800; }
+@media (min-width: 48rem) {
+  .studio-overview:has(.studio-month) { grid-template-columns: var(--reading-columns); gap: var(--column-gap); }
+  .studio-month { padding: 12px var(--inset); }
+  .studio-overview .studio-days { gap: 2px 6px; margin-top: 6px; line-height: 18px; }
+  .studio-overview .studio-days time { padding: 0; }
+  .studio-overview .studio-days:has(time:nth-child(43)) { line-height: 15px; }
+
+}
+@media (width < 23rem) { .studio-count-main strong { font-size: 2.75rem; } }
+"#);
 }

@@ -211,7 +211,7 @@ pub(super) fn workspace(
                         {brand_mark("brand-mark", chrome.icon, site_title)}
                         span { class: "site-name", "{site_title} Studio" }
                     }
-                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3..], false)}
+                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3], false)}
                     div { class: "studio-rail-footer",
                         crate::ui::ThemeToggle {}
                         StudioTools { csrf: csrf.to_owned() }
@@ -259,6 +259,63 @@ fn StudioTools(csrf: String) -> Element {
             button { class: "studio-tool", r#type: "submit", aria_label: "退出登录", title: "退出登录",
                 OutlineIcon { icon: Glyph::LogOut }
                 span { class: "nav-label", "退出登录" }
+            }
+        }
+    }
+}
+
+// Only display totals from a complete scan. Never infer traffic or release
+// dates from draft saves. The calendar maps the author's own article dates.
+fn article_overview(totals: [usize; 3], rows: &[DraftListRow]) -> Element {
+    use chrono::{Datelike, NaiveDate};
+    let [all, published, drafts] = totals;
+    let dates = rows
+        .iter()
+        .filter_map(|row| {
+            row.draft
+                .fields
+                .dates
+                .date
+                .as_deref()?
+                .parse::<NaiveDate>()
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    let month = dates.iter().max().and_then(|day| day.with_day(1));
+    rsx! {
+        section { class: "studio-overview", aria_label: "文章概览",
+            div { class: "studio-counts",
+                div { class: "studio-count-main",
+                    div { class: "studio-count-cut",
+                        span { "全部文章" }
+                        strong { "{all}" }
+                        small { "已发布与草稿" }
+                    }
+                    span { class: "studio-count-icon", OutlineIcon { icon: Glyph::Article } }
+                }
+                for (value, label) in [(published, "已发布"), (drafts, "草稿")] {
+                    div { class: "studio-count", strong { "{value}" } span { "{label}" } }
+                }
+            }
+            if let Some(first) = month {
+                div { class: "studio-month",
+                    h2 { "文章日历" small { {first.format("%Y 年 %-m 月").to_string()} } }
+                    div { class: "studio-days",
+                        for label in ["一","二","三","四","五","六","日"] {
+                            span { "{label}" }
+                        }
+                        for _ in 0..first.weekday().num_days_from_monday() {
+                            span { aria_hidden: "true" }
+                        }
+                        for day in (1..=31).filter_map(|n| first.with_day(n)) {
+                            if dates.contains(&day) {
+                                time { datetime: "{day}", class: "has-entry", aria_label: format!("{day} 有文章"), "{day.day()}" }
+                            } else {
+                                time { datetime: "{day}", "{day.day()}" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -326,6 +383,9 @@ pub(super) fn draft_list(
         header { class: "studio-page-heading studio-list-masthead",
             h1 { "{heading}" }
             if !empty { {new_draft()} }
+        }
+        if !short && !filtering {
+            if let Some(totals) = counts { {article_overview(totals, rows)} }
         }
         div { class: if short { "studio-short-list" } else { "studio-manage-layout" },
             section { class: "studio-list-panel studio-publication-list", aria_labelledby: "studio-list-title",

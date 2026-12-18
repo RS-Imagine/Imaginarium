@@ -76,7 +76,7 @@ pub(super) fn append(css: &mut String) {
         css,
         ".nook-photo .nook-cut",
         &[
-            ("height", "clamp(180px, 69cqi, 318px)"),
+            ("height", "var(--lead-height)"),
             ("background", "var(--sand)"),
             ("overflow", "hidden"),
             ("border-radius", "inherit"),
@@ -90,7 +90,7 @@ pub(super) fn append(css: &mut String) {
     rule(
         css,
         ".nook-hero .nook-cut",
-        &[("height", "clamp(230px,88cqi,390px)")],
+        &[("height", "var(--hero-height)")],
     );
     // Only a leading image is promoted to a reading cover. Keep the original
     // link available and the rest of the article at its normal measure.
@@ -180,7 +180,7 @@ pub(super) fn append(css: &mut String) {
             ("padding-inline", "10px"),
             ("font-size", "var(--chip-size)"),
             ("background", "var(--accent-fill)"),
-            ("color", "var(--accent-on-fill)"),
+            ("color", "#fff"),
             ("border-radius", "var(--pill)"),
         ],
     );
@@ -369,7 +369,7 @@ pub(super) fn append(css: &mut String) {
     rule(
         css,
         ".nook-pair .nook-cut",
-        &[("height", "clamp(145px,111.4cqi,270px)")],
+        &[("height", "min(115cqi, var(--pair-height))")],
     );
     rule(
         css,
@@ -430,20 +430,6 @@ pub(super) fn append(css: &mut String) {
             ("justify-content", "space-between"),
         ],
     );
-    rule(
-        css,
-        ".nook-index > a",
-        &[
-            ("font-size", "var(--meta-size)"),
-            ("text-decoration", "none"),
-            ("flex", "none"),
-        ],
-    );
-    rule(
-        css,
-        ".nook-index > a:hover",
-        &[("text-decoration", "underline")],
-    );
     rule(css, ".note-card.nook-highlight", &[("padding", "0")]);
     rule(
         css,
@@ -462,7 +448,7 @@ pub(super) fn append(css: &mut String) {
             ("align-items", "start"),
             ("gap", "12px"),
             ("overflow-x", "auto"),
-            ("scrollbar-width", "thin"),
+            ("scrollbar-width", "none"),
             ("padding", "4px"),
             ("margin", "-4px"),
         ],
@@ -517,7 +503,25 @@ pub(super) fn append(css: &mut String) {
         ".nook-writers a:is(:focus-visible,:hover) img",
         &[("border-color", "var(--caramel)")],
     );
-    css.push_str("@container (width < 325px) {\n");
+    css.push_str(
+        r#"
+.nook-hero .nook-caption {
+  font-size: var(--hero-size); line-height: 1.2; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.nook-hero .nook-cut:has(.nook-caption)::after {
+  background: linear-gradient(transparent 55%,rgb(43 25 17 / .78));
+}
+.nook-writers .published-authors:nth-child(-n+3) .published-author-avatar { border-color: var(--caramel); }
+.nook-writers { max-inline-size: calc(100% + 8px); }
+@media (width < 48rem) {
+  .nook-index .nook-writers { gap: var(--card-gap); }
+  .nook-writers .author-chip .published-author-avatar { width: 46px; height: 46px; }
+}
+.nook-frame .nook-tag { background: rgb(56 35 25 / .68); }
+@container (width < 325px) {
+"#,
+    );
     rule(
         css,
         ".nook-frame .nook-caption",
@@ -534,11 +538,11 @@ pub(super) fn append(css: &mut String) {
     css.push_str("}\n");
     css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
     let tappable = ":is(.nook-photo, .nook-credit, .author-chip, .feature-read, .reader-button)";
-    rule(css, tappable, &[("transition", "scale 160ms ease-out")]);
+    rule(css, tappable, &[("transition", "scale var(--quick)")]);
     rule(
         css,
         &format!("{tappable}:is(:active, [data-press])"),
-        &[("scale", ".97")],
+        &[("scale", "var(--press-scale)")],
     );
     css.push_str("}\n");
     css.push_str("@supports not (mask:linear-gradient(black,black)) {\n");
