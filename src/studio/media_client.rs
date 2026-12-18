@@ -19,12 +19,60 @@ fn picker_kind(button: &Element) -> &'static str {
     }
 }
 
+// Retain decoded nodes only in this tab. Reuse requires a freshly authorized
+// gallery card for the exact same R2 version; no private HTTP cache is enabled.
+thread_local! {
+    static PREVIEWS: RefCell<std::collections::VecDeque<(String,Element)>> = const {RefCell::new(std::collections::VecDeque::new())};
+}
+
+fn preview_key(image: &Element) -> Option<(String, String)> {
+    let path = image.parent_element()?.get_attribute("href")?;
+    private_media(&path)?;
+    Some((
+        format!("{}:{}", path, image.get_attribute("data-version")?),
+        path,
+    ))
+}
+
+fn reuse_preview(image: &Element) -> bool {
+    let Some((key, _)) = preview_key(image) else {
+        return false;
+    };
+    PREVIEWS.with_borrow_mut(|cache| {
+        let Some(index) = cache.iter().position(|(k, _)| k == &key) else {
+            return false;
+        };
+        let Some((_, old)) = cache.remove(index) else {
+            return false;
+        };
+        if old.is_connected()
+            || old
+                .unchecked_ref::<web_sys::HtmlImageElement>()
+                .natural_width()
+                == 0
+            || image.replace_with_with_node_1(&old).is_err()
+        {
+            return false;
+        }
+        cache.push_back((key, old));
+        true
+    })
+}
+
 fn reveal_image(image: &Element) {
     if image.is_connected()
-        && let Some(path) = image.parent_element().and_then(|a| a.get_attribute("href"))
-        && private_media(&path).is_some()
+        && let Some((key, path)) = preview_key(image)
     {
-        let _ = image.set_attribute("src", &path);
+        if !image.has_attribute("src") {
+            let _ = image.set_attribute("src", &path);
+        }
+        PREVIEWS.with_borrow_mut(|cache| {
+            cache.retain(|(k, _)| *k != key);
+            if cache.len() >= 24 {
+                cache.pop_front();
+            }
+            cache.push_back((key, image.clone()));
+        });
     }
 }
 
@@ -38,8 +86,7 @@ impl Shell {
         let Some(library) = self.doc.get_element_by_id("studio-media-library") else {
             return;
         };
-        let Ok(images) = library.query_selector_all(".studio-media-card > a > img:not([src])")
-        else {
+        let Ok(images) = library.query_selector_all(".studio-media-card > a > img") else {
             return;
         };
         if images.length() == 0 {
@@ -65,6 +112,10 @@ impl Shell {
             IntersectionObserver::new_with_options(update.unchecked_ref(), &options).ok();
         for i in 0..images.length() {
             if let Some(image) = images.item(i) {
+                let element = image.unchecked_ref::<Element>();
+                if reuse_preview(element) {
+                    continue;
+                }
                 if let Some(observer) = &observer {
                     observer.observe(image.unchecked_ref());
                 } else {
@@ -113,6 +164,7 @@ impl Shell {
     }
 
     pub(super) fn forget_picker(&self) {
+        PREVIEWS.with_borrow_mut(|cache| cache.clear());
         self.picker_until.set(0.);
         if let Some(panel) = self.doc.get_element_by_id("studio-picker-panel") {
             let _ = panel.remove_attribute("data-first");

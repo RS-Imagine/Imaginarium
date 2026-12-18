@@ -143,6 +143,7 @@ test("Studio draft lifecycle", async (t) => {
       paths.push(path);
       if (!i) {
         const original = await mf.dispatchFetch(origin + path, {headers: {cookie}});
+        assert.equal(original.headers.get("cache-control"), "no-store");
         assert.equal(original.headers.get("content-type"), "image/svg+xml");
         assert.match(original.headers.get("content-security-policy"), /sandbox/);
         assert.ok(await original.text() === svg);
@@ -163,14 +164,52 @@ test("Studio draft lifecycle", async (t) => {
     assert.equal(published.status, 200);
     assert.equal(published.headers.get("content-type"), "image/svg+xml");
     await published.arrayBuffer();
-    const gallery = await request("/studio/media");
+    assert.match(published.headers.get("cache-control"), /private, max-age=60/);
+    const headers = {"If-None-Match": published.headers.get("etag")};
+    assert.equal((await mf.dispatchFetch(origin + publicPath, {headers})).status, 304);
+    const gallery = await request("/studio/media?q=" + paths[12].split("/").pop());
     assert.doesNotMatch(gallery, /只能删除未引用|暂停删除/);
     const form = gallery.match(/<form class="studio-media-delete".*?<\/form>/gs)
       .find(row => row.includes(paths[12]));
     const version = form.match(/name="version"[^>]*value="([^"]+)"/)[1];
     await request("/studio/media", {csrf, path: paths[12], action: "delete", version});
     await request(paths[12], undefined, 404);
-    await request(publicPath, undefined, 404);
+    assert.equal((await mf.dispatchFetch(origin + publicPath, {headers})).status, 404);
     await request(edit, {...fields, revision: 2});
+  });
+
+  await t.test("publication dates precede draft key order across pages", async () => {
+    for (let i = 1; i <= 21; i++) {
+      const day = String(i).padStart(2, "0");
+      const id = String(i).padStart(32, "0");
+      const fields = {csrf, title: "排序" + day, slug: "order-" + day,
+        summary: "排序", date: "2026/07/" + day, markdown: "正文"};
+      await request("/studio/articles/new", {...fields, draft_id: id});
+      await request("/studio/articles/" + id + "/edit", {...fields, revision: 1, publish: 0});
+    }
+    for (const path of ["/studio", "/", "/articles/", "/archive/"]) {
+      const page = await request(path);
+      assert.ok(page.includes("排序21") && page.indexOf("排序21") < page.indexOf("排序20"), path);
+    }
+    const next = (await request("/studio")).match(/href="(\/studio\?cursor=[^"]+)"/)[1];
+    const rest = await request(next);
+    assert.match(rest, /排序01/);
+    assert.doesNotMatch(rest, /排序02/);
+  });
+
+  await t.test("home previews and short batches have independent sizes", async () => {
+    for (let i = 0; i < 11; i++) {
+      const id = randomBytes(16).toString("hex");
+      const fields = {csrf, markdown: "短记" + i, date: "2026-09-08 10:" + String(i).padStart(2, "0")};
+      await request("/studio/shorts/new", {...fields, draft_id: id});
+      await request("/studio/shorts/" + id + "/edit", {...fields, revision: 1, publish: 0});
+    }
+    const count = html => html.match(/class="note-card/g)?.length ?? 0;
+    assert.equal(count(await request("/")), 3);
+    const first = await request("/shorts/");
+    assert.equal(count(first), 10);
+    const second = await request(first.match(/data-next="([^"]+)"/)[1]);
+    assert.equal(count(second), 1);
+    assert.doesNotMatch(second, /data-next=/);
   });
 });

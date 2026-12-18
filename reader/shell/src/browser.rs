@@ -12,6 +12,10 @@ mod outline;
 mod progress;
 #[path = "search.rs"]
 mod search;
+#[path = "stream.rs"]
+mod stream;
+#[path = "views.rs"]
+mod views;
 
 use history::Visit;
 use search::Search;
@@ -31,6 +35,8 @@ type Result<T> = std::result::Result<T, JsValue>;
 const TABS: [&str; 5] = ["/", "/articles/", "/shorts/", "/about/", "/archive/"];
 
 struct Shell {
+    views: views::Views,
+    stream: RefCell<Option<web_sys::IntersectionObserver>>,
     outline: Option<outline::Outline>,
     window: Window,
     document: Document,
@@ -166,6 +172,8 @@ pub fn start() -> Result<()> {
     DomParser::new()?;
     AbortController::new()?;
     let shell = Rc::new(Shell {
+        views: views::Views::new(),
+        stream: RefCell::default(),
         outline: outline::Outline::install(&window),
         window,
         document,
@@ -179,6 +187,8 @@ pub fn start() -> Result<()> {
     });
     install_dock(&shell.window, &shell.nav)?;
     shell.article_controls();
+    shell.mount_stream();
+    shell.watch_changes()?;
     let calendar_document = shell.document.clone();
     listen(&shell.window, "resize", move |_| {
         if let Ok(Some(trigger)) = calendar_document.query_selector(".calendar-trigger")
@@ -189,6 +199,7 @@ pub fn start() -> Result<()> {
     })?;
     let s = shell.clone();
     listen(&shell.window, "pagehide", move |_| {
+        s.views.clear();
         s.cancel();
     })?;
     // Opt-in pointer lighting for glass surfaces. One delegated
@@ -423,6 +434,12 @@ impl Shell {
         {
             return;
         }
+        if let Some(button) = target(event, ".short-continuation button") {
+            if let Ok(Some(marker)) = button.closest(".short-continuation") {
+                self.append_notes(marker);
+            }
+            return;
+        }
         if target(event, "#article-copy").is_some() {
             let _ = self.copy_article();
             return;
@@ -494,6 +511,14 @@ impl Shell {
             return;
         }
         event.prevent_default();
+        if path == "/shorts/"
+            && link.closest(".primary-nav").ok().flatten().is_some()
+            && !self.current.borrow().starts_with("/shorts/")
+            && let Some(route) = self.views.last_notes()
+        {
+            self.navigate(route, String::new());
+            return;
+        }
         if link.matches(".author-chip").unwrap_or(false)
             && let Some((next, desired)) = author_toggle(&link)
         {
@@ -589,6 +614,7 @@ impl Shell {
         }
         self.cancel();
         if !matches!(visit, Visit::Traverse(..))
+            && self.views.fresh()
             && *self.current.borrow() == next
             && !next.starts_with("/search/")
         {
@@ -597,6 +623,30 @@ impl Shell {
                 self.position(&hash);
             }
             return;
+        }
+        // Resolve a hit synchronously, before installing skeleton feedback.
+        if let Some(view) = self.views.take(&next) {
+            if self.current.borrow().starts_with("/shorts/")
+                && next.starts_with("/shorts/")
+                && matches!(visit, Visit::Follow)
+                && hash.is_empty()
+            {
+                let _ = stream::reset(&view.page);
+            }
+            let resume = next.starts_with("/shorts/")
+                && filters.is_empty()
+                && hash.is_empty()
+                && !self.current.borrow().starts_with("/shorts/")
+                && matches!(visit, Visit::Follow);
+            if self
+                .commit(&next, &hash, view.page, &visit, Some(view.fetched))
+                .is_ok()
+            {
+                if resume {
+                    self.window.scroll_to_with_x_and_y(0., view.y);
+                }
+                return;
+            }
         }
         let Ok(controller) = AbortController::new() else {
             return;
@@ -672,7 +722,7 @@ impl Shell {
             let _ = shell.status.remove_attribute("data-im-reading");
             shell.status.set_text_content(None);
             if result
-                .and_then(|page| shell.commit(&next, &hash, page, &visit))
+                .and_then(|page| shell.commit(&next, &hash, page, &visit, None))
                 .is_err()
             {
                 if matches!(visit, Visit::Traverse(..)) {
@@ -734,7 +784,14 @@ impl Shell {
         }
     }
 
-    fn commit(&self, next: &str, hash: &str, page: Document, visit: &Visit) -> Result<()> {
+    fn commit(
+        self: &Rc<Self>,
+        next: &str,
+        hash: &str,
+        page: Document,
+        visit: &Visit,
+        cached: Option<f64>,
+    ) -> Result<()> {
         // Never adopt a redirect, error page, arbitrary head or script.
         required(page.query_selector("body.reader-site > #view-status")?)?;
         let canonical = required(page.query_selector("head link[rel=canonical]")?)?;
@@ -771,7 +828,14 @@ impl Shell {
         let head = required(self.document.query_selector("head")?)?;
         const META: &str = "head meta[name=description],head meta[property^='og:'],head meta[name^='twitter:'],head link[rel=canonical]";
         let metadata = page.query_selector_all(META)?;
-        main.set_attribute("data-im-enter", "")?;
+        if cached.is_none() {
+            main.set_attribute("data-im-enter", "")?;
+        } else {
+            main.remove_attribute("data-im-enter")?;
+        }
+        if *self.current.borrow() != next {
+            let _ = self.remember();
+        }
         self.record(next, hash, visit)?;
         // Keep an identical sidebar connected across list/filter/archive swaps,
         // including its focus. Never reuse a changed response or stale site text.
@@ -784,7 +848,11 @@ impl Shell {
                 context.previous_element_sibling(),
                 fresh.previous_element_sibling(),
             ) {
-            old.set_attribute("data-im-enter", "primary")?;
+            if cached.is_none() {
+                old.set_attribute("data-im-enter", "primary")?;
+            } else {
+                old.remove_attribute("data-im-enter")?;
+            }
             left.replace_with_with_node_1(&right)?;
             old
         } else {
@@ -794,6 +862,9 @@ impl Shell {
         if next.starts_with("/search/") || self.current.borrow().starts_with("/search/") {
             search::prepare_page(&self.document);
         }
+        self.views
+            .current
+            .set(cached.unwrap_or_else(web_sys::js_sys::Date::now));
         self.current.replace(next.to_owned());
         let prev = masthead.query_selector(".sidebar-intro")?;
         if !prev
@@ -851,6 +922,7 @@ impl Shell {
             self.restore(visit, hash);
         }
         self.article_controls();
+        self.mount_stream();
         Ok(())
     }
 }

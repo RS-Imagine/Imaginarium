@@ -113,7 +113,7 @@ async fn read_page(
                 &articles,
                 &notes,
                 (articles.len() > ARTICLE_PAGE_SIZE).then(|| numbered_path(Kind::Article, 2)),
-                (short_count > SHORT_PAGE_SIZE).then(|| numbered_path(Kind::Short, 2)),
+                (short_count > HOME_SHORTS).then(|| crate::notes::SHORTS_URL.to_owned()),
                 &site,
             );
             reader_document(view, "首页", ROOT, page, &site)
@@ -599,7 +599,8 @@ impl AuthorFilter {
 
 const HOME_ARTICLES: usize = 5;
 const ARTICLE_PAGE_SIZE: usize = 10;
-const SHORT_PAGE_SIZE: usize = 3;
+const HOME_SHORTS: usize = 3;
+const SHORT_PAGE_SIZE: usize = 10;
 const CATALOG_BATCH: u32 = 128;
 const CATALOG_READS: usize = 8;
 
@@ -613,7 +614,16 @@ async fn catalog_window(
     batch: u32,
 ) -> Result<(Vec<PublishedEntry>, bool)> {
     let (mut all, partial) = scan_catalog(studio, kind, batch, |entry| entry).await?;
-    all.sort_unstable_by(|a, b| b.dates.at.cmp(&a.dates.at).then_with(|| a.key.cmp(&b.key)));
+    if kind == Kind::Article {
+        all.sort_unstable_by(|a, b| {
+            b.dates
+                .article_order()
+                .cmp(&a.dates.article_order())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    } else {
+        all.sort_unstable_by(|a, b| b.dates.at.cmp(&a.dates.at).then_with(|| a.key.cmp(&b.key)));
+    }
     Ok((all, partial))
 }
 
@@ -997,6 +1007,7 @@ async fn shorts_page(
         studio.data.remember_first_shorts(&rows, SHORT_PAGE_SIZE);
     }
     let route = location(page);
+    let more = (cursor.is_none() && page < pages).then(|| location(page + 1));
     let controls = if cursor.is_some() {
         pager(calendar_path.as_deref().unwrap_or(SHORTS_URL), false, next)
     } else {
@@ -1023,9 +1034,14 @@ async fn shorts_page(
                         if partial { p { class: "timeline-intro", "当前仅显示部分公开索引。" } }
                     }
                     if notes.is_empty() {
-                        p { class: "empty-notes", "这里还没有公开短记。" }
+                        p { class: "empty-notes", "暂时没有符合条件的短记。" }
                     } else { {short_timeline(&notes, site)} }
-                    {controls}
+                    if cursor.is_none() && !notes.is_empty() {
+                        div { class: "short-continuation", "data-next": more,
+                            {controls}
+                            p { role: "status", hidden: true, class: "timeline-intro" }
+                        }
+                    } else { {controls} }
                 }
                 crate::reader::calendar::CalendarPanel { today, month, dates, query, partial }
             }
@@ -1110,21 +1126,25 @@ async fn load_shorts(
 ) -> Result<Vec<Note>> {
     // Never use the excerpt as Markdown. Verify each visible gate, revision and
     // image grant, and fetch no more than a single page even on a calendar URL.
-    let mut snapshots = stream::iter(rows.iter().take(SHORT_PAGE_SIZE))
-        .map(|entry| {
-            let warmed = warm
-                .iter()
-                .position(|candidate| candidate.matches(entry))
-                .map(|index| warm.swap_remove(index));
-            async move {
-                if let Some(warmed) = warmed {
-                    studio.data.published_short_warm(entry, warmed).await
-                } else {
-                    studio.data.published_listed(Kind::Short, entry).await
-                }
+    let mut snapshots = stream::iter(rows.iter().take(if filter.is_none() {
+        HOME_SHORTS
+    } else {
+        SHORT_PAGE_SIZE
+    }))
+    .map(|entry| {
+        let warmed = warm
+            .iter()
+            .position(|candidate| candidate.matches(entry))
+            .map(|index| warm.swap_remove(index));
+        async move {
+            if let Some(warmed) = warmed {
+                studio.data.published_short_warm(entry, warmed).await
+            } else {
+                studio.data.published_listed(Kind::Short, entry).await
             }
-        })
-        .buffered(SHORT_PAGE_SIZE);
+        }
+    })
+    .buffered(4);
     let mut notes = Vec::new();
     while let Some(found) = snapshots.try_next().await? {
         if let Some((key, snapshot)) = found {

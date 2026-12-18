@@ -1437,6 +1437,10 @@ impl Shell {
         } else {
             read_with_timeout(&self.win, controller, receive).await
         };
+        if posting && let Ok(signal) = web_sys::BroadcastChannel::new("imaginarium-public") {
+            let _ = signal.post_message(&JsValue::NULL);
+            signal.close();
+        }
         // Even a dropped response may have committed. Share only a signal,
         // never image URLs, content, session identifiers or form tokens.
         if posting && matches!(url.pathname().as_str(), "/studio/media" | "/studio/logout") {

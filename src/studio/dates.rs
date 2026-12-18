@@ -22,6 +22,7 @@ pub(super) struct Original {
 pub(super) struct PublishedDates {
     /// Sort key; only format the time of day when the source had one.
     pub at: i64,
+    pub first_at: i64,
     pub article_day: Option<NaiveDate>,
     pub updated: Option<NaiveDate>,
     modified_at: i64,
@@ -108,6 +109,7 @@ impl Dates {
             return Err("更新日期不能早于原发布日期。");
         }
         Ok(PublishedDates {
+            first_at,
             at,
             article_day,
             updated,
@@ -117,6 +119,15 @@ impl Dates {
 }
 
 impl PublishedDates {
+    #[cfg(feature = "studio-worker")]
+    pub(super) fn article_order(self) -> (Option<NaiveDate>, i64) {
+        (
+            self.article_day
+                .or_else(|| crate::time::beijing_time(self.first_at).map(|t| t.date_naive())),
+            self.first_at,
+        )
+    }
+
     // Use this date-only RSS convention: midnight GMT on the same
     // civil day, not the preceding UTC date. Never display this synthetic hour.
     pub(super) fn rss(self) -> Option<String> {

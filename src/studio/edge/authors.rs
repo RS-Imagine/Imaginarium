@@ -511,5 +511,8 @@ pub(super) async fn avatar(
     response
         .headers_mut()
         .set("content-type", "image/svg+xml; charset=utf-8")?;
+    response
+        .headers_mut()
+        .set("etag", &super::static_etag(initials.as_bytes()))?;
     Ok(response)
 }

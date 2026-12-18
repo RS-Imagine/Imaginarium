@@ -44,9 +44,7 @@ pub(super) async fn archive(studio: &Studio, view: ReaderView) -> Result<Respons
             .or_default()
             .push((date, item));
     }
-    for group in by_month.values_mut() {
-        group.sort_unstable_by(|(ad, a), (bd, b)| bd.cmp(ad).then_with(|| a.key.cmp(&b.key)));
-    }
+    // Insertion preserves the shared catalog order, including same-day ties.
     reader_document(
         view,
         "文章归档",

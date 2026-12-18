@@ -135,6 +135,7 @@ async fn fetch(mut request: Request, env: Env, ctx: Context) -> Result<Response>
         "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     };
     let url = request.url()?;
+    let validator = request.headers().get("if-none-match")?;
     let result = if !url.username().is_empty()
         || url.password().is_some()
         || !(site_origin(&url) || is_local_https(&url))
@@ -175,9 +176,21 @@ async fn fetch(mut request: Request, env: Env, ctx: Context) -> Result<Response>
         Ok(response) => response,
         Err(_) => problem(503, "Studio 暂时无法访问私有数据。")?,
     };
-    // Only program assets can be revalidated. The Studio modules still go
-    // through the session gate; HTML, drafts, media and errors remain no-store.
-    let cache = if (url.path() == STUDIO_THEME || url.path().starts_with(live_assets::PREFIX))
+    // Recheck publication visibility before returning 304. Never share Studio media
+    // or cache missing/withdrawn objects. Author URLs can change in place.
+    let public_image = matches!(
+        routes::reader(url.path()),
+        Reader::PublishedImage(..) | Reader::AuthorAvatar(..)
+    ) && response.status_code() == 200;
+    let cache = if public_image {
+        if let Some(etag) = response.headers().get("etag")?
+            && validator.is_some_and(|tags| tags.split(',').any(|t| t.trim() == etag))
+        {
+            response = Response::empty()?.with_status(304);
+            response.headers_mut().set("etag", &etag)?;
+        }
+        "private, max-age=60, must-revalidate"
+    } else if (url.path() == STUDIO_THEME || url.path().starts_with(live_assets::PREFIX))
         && matches!(response.status_code(), 200 | 304)
         && response.headers().has("etag")?
     {
@@ -565,6 +578,90 @@ struct ListRows {
     next: Option<String>,
 }
 
+// R2 cursors follow draft creation, not publication date. Join the two LIST
+// metadata indexes first. Only read individual states for the visible page
+// (or when a search needs fields not present in the index).
+async fn article_rows(
+    studio: &Studio,
+    filter: DraftFilter<'_>,
+    cursor: Option<String>,
+    slots: usize,
+) -> Result<ListRows> {
+    let kind = Kind::Article;
+    let offset = cursor
+        .as_deref()
+        .and_then(|c| c.strip_prefix("offset-")?.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut live = std::collections::HashMap::new();
+    let mut cursor = None;
+    loop {
+        let (entries, next) = studio.data.published_page(kind, cursor, 256).await?;
+        live.extend(
+            entries
+                .into_iter()
+                .map(|row| (row.id, row.dates.article_order())),
+        );
+        if next.is_none() {
+            break;
+        }
+        cursor = next;
+    }
+    let mut drafts = Vec::new();
+    let mut cursor = None;
+    loop {
+        let (page, next) = studio.data.list_page(kind, cursor, 256).await?;
+        drafts.extend(page);
+        if next.is_none() {
+            break;
+        }
+        cursor = next;
+    }
+    let inspected = drafts.len();
+    let published = drafts.iter().filter(|d| live.contains_key(&d.id)).count();
+    let counts = Some([inspected, published, inspected - published]);
+    drafts.retain(|d| filter.publication.matches(live.contains_key(&d.id)));
+    drafts.sort_by_cached_key(|draft| {
+        let date = live.get(&draft.id).copied();
+        (
+            std::cmp::Reverse(date),
+            std::cmp::Reverse(date.is_none().then_some(draft.updated_at)),
+            draft.id.clone(),
+        )
+    });
+    let needle = filter.keyword.to_lowercase();
+    let mut rows = Vec::new();
+    let mut matched = 0;
+    if needle.is_empty() {
+        let skipped = offset.min(drafts.len());
+        drafts.drain(..skipped);
+        matched = skipped;
+    }
+    let mut next = None;
+    let mut candidates = stream::iter(drafts)
+        .map(|draft| private_list_row(studio, kind, filter.publication, &needle, draft))
+        .buffered(slots.min(4));
+    while let Some(row) = candidates.try_next().await? {
+        let Some(row) = row else {
+            continue;
+        };
+        matched += 1;
+        if matched <= offset {
+            continue;
+        }
+        if rows.len() == DRAFT_PAGE_SIZE as usize {
+            next = Some(format!("offset-{}", matched - 1));
+            break;
+        }
+        rows.push(row);
+    }
+    Ok(ListRows {
+        rows,
+        inspected,
+        counts,
+        next,
+    })
+}
+
 async fn list_rows(
     studio: &Studio,
     kind: Kind,
@@ -572,10 +669,13 @@ async fn list_rows(
     cursor: Option<String>,
     slots: usize,
 ) -> Result<ListRows> {
+    if kind == Kind::Article {
+        return article_rows(studio, filter, cursor, slots).await;
+    }
     let mut next = cursor;
     let mut rows = Vec::new();
     let mut inspected = 0;
-    let mut counts = Some([0usize; 3]);
+
     let needle = filter.keyword.to_lowercase();
     // R2 cursors represent all candidates, not just matches. Bound the scan
     // and preserve the first unscanned cursor, even on a page with no hits.
@@ -597,25 +697,7 @@ async fn list_rows(
             .try_filter_map(|draft| async move { Ok(draft) })
             .try_collect()
             .await?;
-        for row in found {
-            if kind == Kind::Article {
-                if let Some(live) = row.publication.visible() {
-                    if let Some(counts) = counts.as_mut() {
-                        counts[0] += 1;
-                        counts[if live { 1 } else { 2 }] += 1;
-                    }
-                    if !filter.publication.matches(live) {
-                        continue;
-                    }
-                } else {
-                    counts = None;
-                    if filter.publication != PublicationFilter::All {
-                        continue;
-                    }
-                }
-            }
-            rows.push(row);
-        }
+        rows.extend(found);
         if next.is_none() || rows.len() == DRAFT_PAGE_SIZE as usize {
             break;
         }
@@ -623,7 +705,7 @@ async fn list_rows(
     Ok(ListRows {
         rows,
         inspected,
-        counts,
+        counts: None,
         next,
     })
 }

@@ -396,7 +396,7 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element
             a { href: "{path}", aria_label: "查看原图：{name}",
                 // Enhanced galleries load originals near the viewport. Direct
                 // and script-free requests keep native images and links.
-                img { src: (!defer).then_some(path.as_str()), alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
+                img { "data-version": "{version}", src: (!defer).then_some(path.as_str()), alt: "{name}", loading: "lazy", decoding: "async", "fetchpriority": "low" }
             }
             strong { title: "{name}", "{name}" }
             small { class: "studio-muted", "{details}" }
@@ -868,6 +868,7 @@ pub(super) async fn serve(studio: &Studio, file: MediaRef<'_>, head: bool) -> Re
     };
     let headers = response.headers_mut();
     headers.set("content-type", mime)?;
+    headers.set("etag", &format!("W/\"{}\"", object.version()))?;
     headers.set("x-content-type-options", "nosniff")?;
     headers.set(
         "content-security-policy",
