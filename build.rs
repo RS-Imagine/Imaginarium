@@ -10,7 +10,7 @@ mod theme;
 fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(studio_live_assets)");
-    if std::env::var_os("CARGO_FEATURE_STUDIO_LIVE_CLIENT").is_some()
+    if std::env::var_os("CARGO_FEATURE_STUDIO_WORKER").is_none()
         || std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32")
     {
         return Ok(());
@@ -54,6 +54,9 @@ fn main() -> io::Result<()> {
         "src/content.rs",
         "src/content_switch.rs",
         "src/markdown.rs",
+        "src/markdown_limits.rs",
+        "src/word_count.rs",
+        "src/studio/markdown_client.rs",
         "src/studio/editor_tools.rs",
         "src/studio/identifiers.rs",
         "src/studio/image_format.rs",
@@ -73,16 +76,21 @@ fn main() -> io::Result<()> {
     for path in inputs {
         latest_input = latest_input.max(fs::metadata(path)?.modified()?);
     }
-    if ["start.js", "preview.js", "preview_bg.wasm"]
-        .iter()
-        .all(|name| {
-            fs::metadata(directory.join(name)).is_ok_and(|metadata| {
-                metadata.is_file()
-                    && metadata.len() > 0
-                    && metadata.modified().is_ok_and(|built| built >= latest_input)
-            })
+    if [
+        "start.js",
+        "preview.js",
+        "preview_bg.wasm",
+        "markdown.js",
+        "markdown_bg.wasm",
+    ]
+    .iter()
+    .all(|name| {
+        fs::metadata(directory.join(name)).is_ok_and(|metadata| {
+            metadata.is_file()
+                && metadata.len() > 0
+                && metadata.modified().is_ok_and(|built| built >= latest_input)
         })
-    {
+    }) {
         println!("cargo::rustc-cfg=studio_live_assets");
     }
     Ok(())

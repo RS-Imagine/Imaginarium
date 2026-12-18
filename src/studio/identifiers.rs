@@ -15,7 +15,7 @@ impl<'a> MediaRef<'a> {
         })
     }
 
-    #[cfg(not(feature = "studio-live-client"))]
+    #[cfg(feature = "studio-worker")]
     pub fn snapshot_key(self) -> String {
         if self.format == ImageFormat::Png {
             self.id.to_owned()
@@ -24,7 +24,7 @@ impl<'a> MediaRef<'a> {
         }
     }
 
-    #[cfg(not(feature = "studio-live-client"))]
+    #[cfg(feature = "studio-worker")]
     pub fn from_snapshot_key(key: &'a str) -> Option<Self> {
         if valid_id(key) {
             Some(Self {
@@ -36,7 +36,7 @@ impl<'a> MediaRef<'a> {
         }
     }
 
-    #[cfg(not(feature = "studio-live-client"))]
+    #[cfg(feature = "studio-worker")]
     pub fn filename(self) -> String {
         format!("{}.{}", self.id, self.format.ext())
     }
@@ -53,12 +53,13 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) fn private_image_id(path: &str) -> Option<&str> {
     let id = path.strip_prefix("/studio/media/")?.strip_suffix(".png")?;
     valid_id(id).then_some(id)
 }
 
+#[cfg(any(feature = "studio-worker", feature = "studio-live-client"))]
 pub(crate) fn filename(name: &str) -> String {
     name.rsplit(['/', '\\'])
         .next()
@@ -72,6 +73,7 @@ pub(crate) fn filename(name: &str) -> String {
 
 // Use the visible name, not the private object ID. Preserve dots in titles
 // such as "Fig. 2" and escape inline Markdown, raw HTML and entities.
+#[cfg(any(feature = "studio-worker", feature = "studio-live-client"))]
 pub(crate) fn media_markdown(path: &str, name: &str) -> String {
     let stem = name
         .rsplit_once('.')

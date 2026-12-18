@@ -3,35 +3,8 @@ use std::{collections::HashMap, fmt};
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
 
-// Shared by the editor, Worker and R2 reads. Measure UTF-8 after CRLF
-// normalization, independently of form encoding and snapshot JSON escaping.
-pub(crate) const MARKDOWN_LIMIT: usize = 1024 * 1024;
-pub(crate) const TOO_LONG: &str = "正文超过 1 MiB（UTF-8），请拆分后再保存。";
-const TOO_COMPLEX: &str = "Markdown 排版过于复杂，请减少嵌套、表格或标题后重试。";
-
-pub(crate) fn check_source(source: &str) -> Result<(), &'static str> {
-    if source.len() > MARKDOWN_LIMIT {
-        return Err(TOO_LONG);
-    }
-    // Bound the parser's first-pass syntax tree before collecting events.
-    // In particular, unmatched inline delimiters still allocate nodes.
-    const MARKERS: usize = 192 * 1024;
-    if source.len() > MARKERS
-        && source
-            .bytes()
-            .filter(|c| {
-                matches!(
-                    c,
-                    b'[' | b']' | b'<' | b'>' | b'*' | b'_' | b'~' | b'|' | b'`' | b'\\'
-                )
-            })
-            .nth(MARKERS)
-            .is_some()
-    {
-        return Err(TOO_COMPLEX);
-    }
-    Ok(())
-}
+use crate::markdown_limits::TOO_COMPLEX;
+pub(crate) use crate::markdown_limits::{MARKDOWN_LIMIT, check_source};
 
 #[derive(Default)]
 struct BoundedHtml(String);
@@ -59,7 +32,7 @@ pub struct Markdown {
     pub headings: Vec<Heading>,
 }
 
-#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+#[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
 impl Markdown {
     pub(crate) fn reserve_images(&mut self, sizes: HashMap<String, (u32, u32)>) {
         use fmt::Write;
@@ -110,13 +83,13 @@ pub fn render(source: &str, heading_prefix: &str) -> Markdown {
     .unwrap_or_else(preview_error)
 }
 
-#[cfg(all(target_arch = "wasm32", feature = "studio-live-client"))]
+#[cfg(all(target_arch = "wasm32", feature = "studio-markdown-client"))]
 pub(crate) fn render_live(source: &str, private_media: bool) -> Markdown {
     render_markdown(source, "studio-live-", None, false, private_media, None)
         .unwrap_or_else(preview_error)
 }
 
-#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+#[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
 pub(crate) fn render_public(
     source: &str,
     private_link: &dyn Fn(&str) -> bool,
@@ -124,7 +97,7 @@ pub(crate) fn render_public(
     render_markdown(source, "", Some(private_link), true, false, None)
 }
 
-#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+#[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
 pub(crate) fn render_public_media(
     source: &str,
     heading_prefix: &str,

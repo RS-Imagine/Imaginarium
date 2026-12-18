@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["studio-worker"]
 studio-worker = [
-    "dep:worker", "dep:png", "dep:image", "dep:zip", "dep:chrono", "dep:serde_json",
+    "dep:worker", "dep:pulldown-cmark", "dep:png", "dep:image", "dep:zip", "dep:chrono", "dep:serde_json",
     "dep:dioxus", "dep:dioxus-ssr", "dep:http", "dep:blake3", "dep:serde",
     "dep:serde_urlencoded", "dep:subtle", "dep:zeroize", "dep:futures-util",
     "dep:getrandom", "dep:sha2",
@@ -24,6 +24,8 @@ studio-live-client = [
     "web-sys/MediaQueryList", "web-sys/HtmlTemplateElement", "web-sys/DocumentFragment",
     "web-sys/IntersectionObserver", "web-sys/IntersectionObserverInit", "web-sys/IntersectionObserverEntry",
 ]
+
+studio-markdown-client = ["dep:pulldown-cmark", "dep:wasm-bindgen"]
 
 [workspace.dependencies]
 serde_json = "1"
@@ -47,7 +49,7 @@ chrono.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+pulldown-cmark = { version = "0.13", optional = true, default-features = false, features = ["html"] }
 
 # Keep server rendering and storage dependencies out of the Studio preview build.
 chrono = { workspace = true, optional = true }

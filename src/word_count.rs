@@ -85,7 +85,7 @@ impl Counter {
     }
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) fn from_plain_text(text: &str) -> usize {
     let mut count = Counter::default();
     count.push(text);

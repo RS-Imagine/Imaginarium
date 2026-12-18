@@ -57,7 +57,20 @@ test("Studio draft lifecycle", async (t) => {
   assert.equal(head.headers.get("etag"), etag);
   assert.equal(await head.text(), "");
 
+  const markdownModule = origin + "/studio/live/markdown_bg.wasm";
+  const beforeLogin = await mf.dispatchFetch(markdownModule, {redirect: "manual"});
+  assert.equal(beforeLogin.status, 303);
+  assert.equal(beforeLogin.headers.get("location"), "/studio/login");
   await request("/studio/login", { username, password });
+  const boot = await request("/studio/live/start.js");
+  assert.match(boot, /import\('\.\/markdown\.js\?v=[a-f0-9]{64}'\)/);
+  for (const path of ["/studio/live/preview_bg.wasm", "/studio/live/markdown_bg.wasm"]) {
+    const asset = await mf.dispatchFetch(origin + path, {headers: {cookie}});
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get("content-type"), "application/wasm");
+    assert.match(asset.headers.get("cache-control"), /private.*must-revalidate/);
+    assert.deepEqual(Array.from(new Uint8Array(await asset.arrayBuffer()).slice(0, 4)), [0, 97, 115, 109]);
+  }
   const csrf = (await request("/studio")).match(/name="csrf"[^>]*value="([a-f0-9]{64})"/)[1];
   await request("/studio/settings", {
     csrf, revision: 0, title: "山海集", headline: "测试", reading_font: "sans",

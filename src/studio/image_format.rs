@@ -1,19 +1,21 @@
 //! Bounded container inspection, not a replacement for the browser's pixel decoder.
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 #[path = "bitmap.rs"]
 pub(crate) mod bitmap;
 
+#[cfg(any(feature = "studio-worker", feature = "studio-live-client"))]
 pub(crate) const MAX_ICON: usize = 50 * 1024;
+#[cfg(any(feature = "studio-worker", feature = "studio-live-client"))]
 pub(crate) const MAX_FILE: usize = 10 * 1024 * 1024;
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 const MAX_SIDE: u32 = 12_288;
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) const JPEG_LAYOUT_PREFIX: u64 = 256 * 1024;
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) const ICON_ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico";
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico,image/avif";
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) const RULES: &str = "PNG、JPEG、GIF、WebP、ICO、无压缩 BMP 或静态 AVIF。单张 ≤ 10 MiB，长边 ≤ 12,288 像素且 ≤ 5,000 万像素。动图最多 240 帧，画布累计 ≤ 1 亿像素。原图可能包含拍摄位置。";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,7 +30,7 @@ pub(crate) enum ImageFormat {
 }
 
 impl ImageFormat {
-    #[cfg(not(feature = "studio-live-client"))]
+    #[cfg(feature = "studio-worker")]
     pub(crate) const fn ext(self) -> &'static str {
         match self {
             Self::Png => "png",
@@ -41,7 +43,7 @@ impl ImageFormat {
         }
     }
 
-    #[cfg(not(feature = "studio-live-client"))]
+    #[cfg(feature = "studio-worker")]
     pub(crate) const fn mime(self) -> &'static str {
         match self {
             Self::Png => "image/png",
@@ -67,7 +69,7 @@ impl ImageFormat {
         }
     }
 
-    #[cfg(not(feature = "studio-live-client"))]
+    #[cfg(feature = "studio-worker")]
     pub(crate) fn accepts(self, declared: &str) -> bool {
         declared == self.mime()
             || matches!(declared, "" | "application/octet-stream")
@@ -81,12 +83,12 @@ impl ImageFormat {
     }
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) fn icon_size((w, h): (u32, u32)) -> bool {
     (1..=1024).contains(&w) && (1..=1024).contains(&h) && w * h <= 512 * 512
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) struct Inspection {
     pub format: ImageFormat,
     pub size: (u32, u32),
@@ -94,7 +96,7 @@ pub(crate) struct Inspection {
     pub ico_pixels: Option<Vec<u8>>,
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) fn inspect(bytes: &[u8]) -> Option<Inspection> {
     if bytes.len() > MAX_FILE {
         return None;
@@ -129,7 +131,7 @@ pub(crate) fn inspect(bytes: &[u8]) -> Option<Inspection> {
     })
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) fn bounded((width, height): (u32, u32)) -> bool {
     (1..=MAX_SIDE).contains(&width)
         && (1..=MAX_SIDE).contains(&height)
@@ -138,7 +140,7 @@ pub(crate) fn bounded((width, height): (u32, u32)) -> bool {
 
 // Dimensions written into HTML are display dimensions, not unrotated camera
 // dimensions. Skip formats where the browser may select or transform a frame.
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 pub(crate) fn layout_size(
     format: ImageFormat,
     size: (u32, u32),
@@ -168,7 +170,7 @@ pub(crate) fn layout_size(
     })
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn jpeg_exif(mut bytes: &[u8]) -> Option<Option<&[u8]>> {
     bytes = bytes.strip_prefix(&[0xff, 0xd8])?;
     let mut exif = None;
@@ -191,7 +193,7 @@ fn jpeg_exif(mut bytes: &[u8]) -> Option<Option<&[u8]>> {
     }
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn chunk_exif<'a>(mut bytes: &'a [u8], name: &[u8; 4], webp: bool) -> Option<Option<&'a [u8]>> {
     let mut exif = None;
     // PNG appends a CRC; RIFF pads odd chunk lengths to an even boundary.
@@ -216,14 +218,14 @@ fn chunk_exif<'a>(mut bytes: &'a [u8], name: &[u8; 4], webp: bool) -> Option<Opt
     Some(exif)
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn animation((w, h): (u32, u32), frames: u32) -> bool {
     bounded((w, h))
         && (1..=240).contains(&frames)
         && u64::from(w) * u64::from(h) * u64::from(frames) <= 100_000_000
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn png(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut chunks = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     if chunks.get(..8)? != b"\0\0\0\x0dIHDR" {
@@ -263,7 +265,7 @@ fn png(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut input = bytes.strip_prefix(&[0xff, 0xd8])?;
     let mut frame = None;
@@ -320,7 +322,7 @@ fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn webp(bytes: &[u8]) -> Option<(u32, u32)> {
     // RIFF size excludes its own 8-byte header. Reject trailing content.
     let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
@@ -330,7 +332,7 @@ fn webp(bytes: &[u8]) -> Option<(u32, u32)> {
     webp_frame(bytes.get(12..)?, true)
 }
 
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn webp_frame(mut chunks: &[u8], outer: bool) -> Option<(u32, u32)> {
     let u24 = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], 0]);
     let mut canvas = None;
@@ -417,7 +419,7 @@ fn webp_frame(mut chunks: &[u8], outer: bool) -> Option<(u32, u32)> {
 }
 
 // Keep GIFs bounded by canvas and total decoded frame area as well as file size.
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn gif(bytes: &[u8]) -> Option<(u32, u32)> {
     fn le16(input: &[u8], at: usize) -> Option<u32> {
         Some(u32::from(u16::from_le_bytes(
@@ -495,7 +497,7 @@ fn gif(bytes: &[u8]) -> Option<(u32, u32)> {
 // of searching the payload for magic strings or trusting a file extension.
 // Sequences, grids, external references and uncommon large-size boxes are not
 // accepted. This verifies the container, not the AV1 compressed pixel stream.
-#[cfg(not(feature = "studio-live-client"))]
+#[cfg(feature = "studio-worker")]
 fn avif(bytes: &[u8]) -> Option<(u32, u32)> {
     fn number(input: &[u8]) -> Option<u32> {
         Some(u32::from_be_bytes(input.get(..4)?.try_into().ok()?))

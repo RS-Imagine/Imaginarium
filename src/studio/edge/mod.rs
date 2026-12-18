@@ -991,7 +991,7 @@ async fn save(
     };
     fields.normalize(kind);
     if fields.markdown.len() > crate::markdown::MARKDOWN_LIMIT {
-        return problem(413, crate::markdown::TOO_LONG);
+        return problem(413, crate::markdown_limits::TOO_LONG);
     }
     if let Some(generation) = form.withdraw {
         // Taking a release offline must not depend on the current working
@@ -1339,7 +1339,6 @@ async fn login_page(studio: &Studio, status: u16, message: Option<&str>) -> Resu
     let brand = site::published_brand(studio).await;
     Ok(Response::from_html(ui::login(
         message,
-        true,
         ui::Chrome {
             site_title: brand.title.as_deref().unwrap_or(crate::content::SITE_NAME),
             icon: brand.icon.as_deref(),
@@ -1395,7 +1394,6 @@ fn screen_at(
         kind,
         &grant.csrf,
         page,
-        false,
         studio.swap,
         ui::Chrome {
             site_title: brand.title.as_deref().unwrap_or(crate::content::SITE_NAME),

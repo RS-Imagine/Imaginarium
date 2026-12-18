@@ -16,7 +16,7 @@ use content_switch::{ReadFeedback, focus_fragment, install_dock, listen, read_wi
 use publish_client::Release;
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -27,7 +27,18 @@ use web_sys::{
     RequestMode, Response, SubmitEvent, SupportedType, Url, UrlSearchParams, Window,
 };
 
+use web_sys::js_sys::{Function, Promise};
+
 type Result<T> = std::result::Result<T, JsValue>;
+
+#[derive(Default)]
+enum MarkdownModule {
+    #[default]
+    Needed,
+    Loading,
+    Ready(Function),
+    Unavailable,
+}
 
 #[derive(Default)]
 struct Load {
@@ -76,6 +87,9 @@ const EDITOR_FIELDS: &[&str] = &[
 ];
 
 struct Shell {
+    myself: Weak<Shell>,
+    load_markdown: Function,
+    markdown: RefCell<MarkdownModule>,
     win: Window,
     doc: Document,
     origin: String,
@@ -110,16 +124,21 @@ fn node(event: &Event) -> Option<Element> {
     event.target()?.dyn_into().ok()
 }
 
-#[wasm_bindgen(start)]
-fn start() -> Result<()> {
+#[wasm_bindgen]
+pub fn start_studio(load_markdown: Function) -> Result<()> {
     let win = web_sys::window().ok_or("browser")?;
     let doc = win.document().ok_or("document")?;
     if doc.query_selector(".studio-shell")?.is_none() {
         return Ok(());
     }
-    let shell = Rc::new(Shell {
-        origin: win.location().origin()?,
-        desktop: win.match_media("(min-width: 62rem)").ok().flatten(),
+    let origin = win.location().origin()?;
+    let desktop = win.match_media("(min-width: 62rem)").ok().flatten();
+    let shell = Rc::new_cyclic(|myself| Shell {
+        myself: myself.clone(),
+        load_markdown,
+        markdown: RefCell::default(),
+        origin,
+        desktop,
         win,
         doc,
         request: RefCell::new(None),
@@ -158,7 +177,7 @@ fn start() -> Result<()> {
                 .get_element_by_id("draft-markdown")
                 .and_then(|x| x.dyn_into::<HtmlTextAreaElement>().ok())
         {
-            count.set_text_content(Some(&crate::word_count::editor_label(&source.value())));
+            s.update_word_count(&count, &source.value());
         }
     }));
     let weak = Rc::downgrade(&shell);
@@ -1863,6 +1882,67 @@ impl Shell {
         Ok(())
     }
 
+    fn request_markdown(&self) {
+        let mut state = self.markdown.borrow_mut();
+        if !matches!(*state, MarkdownModule::Needed) {
+            return;
+        }
+        *state = MarkdownModule::Loading;
+        let result = self.load_markdown.call0(&JsValue::UNDEFINED);
+        let weak = self.myself.clone();
+        spawn_local(async move {
+            let loaded = match result.and_then(JsCast::dyn_into::<Promise>) {
+                Ok(promise) => JsFuture::from(promise)
+                    .await
+                    .and_then(JsCast::dyn_into::<Function>),
+                Err(error) => Err(error),
+            };
+            if let Some(shell) = weak.upgrade() {
+                *shell.markdown.borrow_mut() = match loaded {
+                    Ok(analyze) => MarkdownModule::Ready(analyze),
+                    Err(_) => MarkdownModule::Unavailable,
+                };
+                // Resolve the current form again: the user may have typed,
+                // switched drafts or left the editor during the request.
+                shell.repaint();
+            }
+        });
+    }
+
+    fn analyze_markdown(&self, source: &str, count: bool, private_media: bool) -> Option<String> {
+        let state = self.markdown.borrow();
+        let MarkdownModule::Ready(analyze) = &*state else {
+            return None;
+        };
+        analyze
+            .call3(
+                &JsValue::UNDEFINED,
+                &JsValue::from_str(source),
+                &JsValue::from_bool(count),
+                &JsValue::from_bool(private_media),
+            )
+            .ok()?
+            .as_string()
+    }
+
+    fn update_word_count(&self, label: &Element, source: &str) {
+        if let Some(count) = self.analyze_markdown(source, true, false) {
+            label.set_text_content(Some(&count));
+        } else {
+            self.request_markdown();
+            // Keep the accurate SSR count while the untouched editor starts.
+            let changed = self
+                .doc
+                .get_element_by_id("draft-markdown")
+                .and_then(|field| field.dyn_into::<HtmlTextAreaElement>().ok())
+                .and_then(|field| field.default_value().ok())
+                .is_none_or(|initial| initial != source);
+            if changed {
+                label.set_text_content(Some("字数 —"));
+            }
+        }
+    }
+
     fn repaint(&self) {
         let Some(source) = self
             .doc
@@ -1887,7 +1967,7 @@ impl Shell {
             let length = markdown.chars().filter(|c| !c.is_whitespace()).count();
             count.set_text_content(Some(&format!("{length} 字")));
         }
-        let error = crate::markdown::check_source(&markdown).err();
+        let error = crate::markdown_limits::check_source(&markdown).err();
         if let Some(timer) = self.word_timer.take() {
             self.win.clear_timeout_with_handle(timer);
         }
@@ -1907,7 +1987,7 @@ impl Shell {
             {
                 self.word_timer.set(Some(timer));
             } else {
-                count.set_text_content(Some(&crate::word_count::editor_label(&markdown)));
+                self.update_word_count(&count, &markdown);
             }
         }
         source.set_custom_validity(error.unwrap_or_default());
@@ -1932,6 +2012,10 @@ impl Shell {
             return;
         }
         let _ = page.remove_attribute("data-stale");
+        let saved = self.doc.get_element_by_id("studio-live-saved");
+        if let Some(link) = &saved {
+            let _ = link.set_attribute("hidden", "");
+        }
         let message = error.or_else(|| {
             markdown
                 .trim()
@@ -1952,8 +2036,33 @@ impl Shell {
                 let _ = template.replace_with_with_node_1(&link);
             }
             let media = panes.has_attribute("data-private-media");
-            let html = crate::markdown::render_live(&markdown, media).html;
-            output.set_inner_html(&html);
+            if let Some(html) = self.analyze_markdown(&markdown, false, media) {
+                output.set_inner_html(&html);
+            } else {
+                self.request_markdown();
+                let unavailable = matches!(
+                    *self.markdown.borrow(),
+                    MarkdownModule::Ready(_) | MarkdownModule::Unavailable
+                );
+                if unavailable
+                    && let Some(link) = &saved
+                    && self
+                        .doc
+                        .query_selector("#studio-edit-form input[name=revision]")
+                        .ok()
+                        .flatten()
+                        .is_some()
+                {
+                    let _ = link.remove_attribute("hidden");
+                }
+                hint.set_hidden(false);
+                hint.set_text_content(Some(if unavailable {
+                    "实时预览暂不可用，仍可继续编辑和保存。"
+                } else {
+                    "正在载入预览…"
+                }));
+                output.set_text_content(None);
+            }
         }
         if let Some(split) = self.split.borrow().as_ref() {
             split.repaint(&output);

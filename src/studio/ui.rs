@@ -27,17 +27,6 @@ pub(super) enum SaveState {
     Error(StatusCode, &'static str),
 }
 
-fn studio_script() -> Option<&'static str> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        live_assets::AVAILABLE.then_some(live_assets::SCRIPT)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        None
-    }
-}
-
 pub(super) struct Chrome<'a> {
     pub(super) site_title: &'a str,
     pub(super) icon: Option<&'a str>,
@@ -68,7 +57,7 @@ fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chro
                 link { rel: "stylesheet", href: "/studio/theme.css" }
                 if let Some(src) = script {
                     link { rel: "modulepreload", href: "/studio/live/preview.js" }
-                    link { rel: "preload", href: "/studio/live/preview_bg.wasm", "as": "fetch", crossorigin: "anonymous" }
+                    link { rel: "preload", href: "/studio/live/preview_bg.wasm", "as": "fetch", crossorigin: "anonymous", media: "(scripting: enabled)" }
                     script { r#type: "module", src }
                 }
             }
@@ -80,13 +69,8 @@ fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chro
     )
 }
 
-pub(super) fn login(message: Option<&str>, account_login: bool, chrome: Chrome<'_>) -> String {
+pub(super) fn login(message: Option<&str>, chrome: Chrome<'_>) -> String {
     let site_title = chrome.site_title;
-    let intro = if account_login {
-        "使用站主账号和密码打开私有草稿。"
-    } else {
-        "打开本机的文章和短记草稿。"
-    };
     render(
         "站主登录",
         rsx! {
@@ -101,17 +85,15 @@ pub(super) fn login(message: Option<&str>, account_login: bool, chrome: Chrome<'
                     }
                     section { class: "panel glass-surface studio-login-panel glass-lifted", aria_labelledby: "login-heading",
                         h1 { id: "login-heading", "站主登录" }
-                        p { class: "studio-muted", "{intro}" }
+                        p { class: "studio-muted", "使用站主账号和密码打开私有草稿。" }
                         if let Some(message) = message {
                             p { class: "studio-save-error", role: "alert", "{message}" }
                         }
                         form { class: "studio-login-form", method: "post", action: LOGIN,
-                            if account_login {
-                                label { r#for: "username", "站主账号" }
-                                input {
-                                    id: "username", name: "username", r#type: "text",
-                                    autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true,
-                                }
+                            label { r#for: "username", "站主账号" }
+                            input {
+                                id: "username", name: "username", r#type: "text",
+                                autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true,
                             }
                             label { r#for: "password", "Studio 密码" }
                             input {
@@ -155,7 +137,6 @@ pub(super) fn workspace(
     active: Option<Kind>,
     csrf: &str,
     page: Element,
-    local: bool,
     swap: bool,
     chrome: Chrome<'_>,
 ) -> String {
@@ -220,15 +201,6 @@ pub(super) fn workspace(
             chrome,
         );
     }
-    let (class, items, actions) = if local {
-        ("studio-nav", &destinations[..2], &[][..])
-    } else {
-        (
-            "studio-nav reader-dock",
-            &destinations[..3],
-            &destinations[3..],
-        )
-    };
     render(
         title,
         rsx! {
@@ -239,10 +211,10 @@ pub(super) fn workspace(
                         {brand_mark("brand-mark", chrome.icon, site_title)}
                         span { class: "site-name", "{site_title} Studio" }
                     }
-                    {navigation("写作空间导航", class, items, actions, false)}
+                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3..], false)}
                     div { class: "studio-rail-footer",
                         crate::ui::ThemeToggle {}
-                        StudioTools { csrf: csrf.to_owned(), local }
+                        StudioTools { csrf: csrf.to_owned() }
                     }
                 }
                 div { class: "studio-workspace",
@@ -255,7 +227,7 @@ pub(super) fn workspace(
                         details { class: "studio-quick-menu",
                             summary { class: "studio-button", "更多" }
                             div { class: "panel glass-surface studio-quick-panel glass-floating",
-                                StudioTools { csrf: csrf.to_owned(), local }
+                                StudioTools { csrf: csrf.to_owned() }
                             }
                         }
                     }
@@ -270,19 +242,17 @@ pub(super) fn workspace(
                 }
             }
         },
-        studio_script(),
+        live_assets::AVAILABLE.then_some(live_assets::SCRIPT),
         chrome,
     )
 }
 
 #[component]
-fn StudioTools(csrf: String, local: bool) -> Element {
+fn StudioTools(csrf: String) -> Element {
     rsx! {
-        if !local {
-            a { class: "studio-tool tap-link", href: "/", aria_label: "公开阅读", title: "公开阅读",
-                OutlineIcon { icon: Glyph::Read }
-                span { class: "nav-label", "公开阅读" }
-            }
+        a { class: "studio-tool tap-link", href: "/", aria_label: "公开阅读", title: "公开阅读",
+            OutlineIcon { icon: Glyph::Read }
+            span { class: "nav-label", "公开阅读" }
         }
         form { method: "post", action: "/studio/logout",
             input { r#type: "hidden", name: "csrf", value: "{csrf}" }
@@ -868,6 +838,7 @@ pub(super) fn editor(
                                     p { id: "studio-live-description", class: "studio-muted", "仅预览当前正文" }
                                 }
                                 p { id: "studio-live-hint", class: "studio-muted", "输入 Markdown 后在这里预览。" }
+                                a { id: "studio-live-saved", class: "tap-link studio-back", href: context.preview_url(id), hidden: true, "打开已保存预览" }
                                 div { id: "studio-live-output", class: "prose markdown-body" }
                             }
                         }
