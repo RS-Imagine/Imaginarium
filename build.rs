@@ -1,5 +1,12 @@
 use std::{fs, io, path::Path};
 
+// Reuse the Rust design system on the build host. A Worker only serves the compiled bytes.
+#[path = "src/studio/styles.rs"]
+mod studio_styles;
+#[allow(dead_code, unused_imports)]
+#[path = "src/theme/mod.rs"]
+mod theme;
+
 fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(studio_live_assets)");
@@ -8,6 +15,14 @@ fn main() -> io::Result<()> {
     {
         return Ok(());
     }
+
+    println!("cargo::rerun-if-changed=src/theme");
+    println!("cargo::rerun-if-changed=src/studio/styles.rs");
+    let out = std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR");
+    fs::write(
+        Path::new(&out).join("studio.css"),
+        studio_styles::studio_stylesheet(),
+    )?;
 
     // The host generator stages one immutable reader bundle before the
     // Worker build. A bare cargo check can run without generated assets.

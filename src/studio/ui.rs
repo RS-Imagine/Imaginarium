@@ -1,17 +1,16 @@
-use chrono::{DateTime, FixedOffset, Utc};
 use dioxus::prelude::*;
 use http::StatusCode;
 
 use crate::{
     content::SITE_NAME,
     markdown,
-    ui::{Glyph, NavItem, OutlineIcon, brand_mark, navigation},
+    site::ReadingFont,
+    ui::{Glyph, NavItem, OutlineIcon, SavedTime, brand_mark, navigation},
 };
 
 use super::{
     LOGIN, live_assets,
     model::{Draft, DraftFilter, DraftListRow, Fields, Kind, ListContext, PublicationFilter},
-    site::ReadingFont,
 };
 
 pub(super) const SAVED_PREVIEW_TITLE: &str = "已保存草稿预览";
@@ -78,43 +77,6 @@ fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chro
     });
     format!(
         "<!doctype html>\n<html lang=\"zh-CN\" class=\"studio-document\" data-theme=\"{theme}\">{html}</html>\n"
-    )
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct ReaderView {
-    pub(super) theme: &'static str,
-    pub(super) preload_wasm: bool,
-    pub(super) list_marker: bool,
-    pub(super) swap: bool,
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn reading(
-    title: &str,
-    route: &str,
-    page: Element,
-    share: Option<crate::ui::SharePreview>,
-    view: ReaderView,
-    site: &super::site::SiteSettings,
-) -> String {
-    crate::ui::document_shell(
-        view.theme,
-        dioxus_ssr::render_element(rsx! {
-                crate::ui::Document {
-                    route: route.to_owned(),
-                    title: title.to_owned(),
-                    site: site.clone(),
-                    canonical: route.to_owned(),
-                    rss: true,
-                    list_marker: view.list_marker,
-                    preload_wasm: view.preload_wasm,
-                    reader_shell: !route.is_empty(),
-                    swap: view.swap,
-                    share,
-                    {page}
-                }
-        }),
     )
 }
 
@@ -1224,53 +1186,6 @@ pub(super) fn preview(context: ListContext, draft: &Draft, reading_font: Reading
                 p { class: "studio-muted", "正文为空。" }
             } else {
                 div { class: "prose markdown-body", dangerous_inner_html: rendered.html }
-            }
-        }
-    }
-}
-
-pub(super) fn beijing_minute(at: i64) -> Option<String> {
-    Some(beijing_time(at)?.format("%Y-%m-%d %H:%M").to_string())
-}
-
-pub(super) fn beijing_time(at: i64) -> Option<DateTime<FixedOffset>> {
-    let beijing = FixedOffset::east_opt(8 * 3600).expect("eight hours is a valid UTC offset");
-    Some(DateTime::<Utc>::from_timestamp_millis(at)?.with_timezone(&beijing))
-}
-
-#[component]
-pub(super) fn SavedTime(at: i64, #[props(default)] precise: bool) -> Element {
-    let Some(time) = beijing_time(at) else {
-        return rsx! { span { "时间未知" } };
-    };
-    let datetime = time.to_rfc3339();
-    let display = time
-        .format(if precise {
-            "%Y-%m-%d %H:%M:%S"
-        } else {
-            "%Y-%m-%d %H:%M"
-        })
-        .to_string();
-    rsx! { time { datetime: "{datetime}", title: "北京时间", "{display}" } }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn home_empty(kind: Kind, next: Option<&str>) -> Element {
-    let label = kind.label();
-    let message = if next.is_some() {
-        format!("本页没有可见的{label}。")
-    } else {
-        format!("暂无已发布的{label}。")
-    };
-    rsx! {
-        if kind == Kind::Article {
-            h2 { id: "writing-title", "{message}" }
-        } else {
-            p { class: "empty-notes", "{message}" }
-        }
-        if let Some(href) = next {
-            a { class: "tap-link feature-read", href: "{href}",
-                "浏览下一页{label}" span { aria_hidden: "true", "→" }
             }
         }
     }

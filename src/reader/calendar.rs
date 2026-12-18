@@ -5,7 +5,8 @@ use crate::{
         CalendarIndex, calendar_url, day_label, day_link, days_in, month_label, month_start,
         offset_month,
     },
-    ui::{Glyph, OutlineIcon, SiteContext},
+    reader::SiteContext,
+    ui::{Glyph, OutlineIcon},
 };
 use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;

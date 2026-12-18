@@ -62,10 +62,14 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `src/ui.rs`、`src/theme/`、`src/theme.rs` | Dioxus 组件与 Rust 生成的样式。前台和 Studio 在手机与桌面共用 `src/theme/tokens.rs` 的明暗主题；凹角卡片参考 [Corner Nook](https://stringers.io/styles/cards/corner-nook.md)，暖色配色参考 [Caramel Drawer](https://stringers.io/styles/cards/caramel-drawer.md)。 |
-| `reader/shell/` | 读者端 Rust/Wasm 增强，负责同页切换和交互反馈。 |
-| `src/studio/` | 写作界面、登录、路由、R2 读写及公开版本渲染。 |
-| `build-worker.sh`、`wrangler.json` | 编译资源和 Worker，声明入口与绑定。 |
+| `src/ui.rs`、`src/theme/` | 共用导航、图标、时间显示组件与样式入口。两端共用 `theme/tokens.rs` 的明暗配色；[Corner Nook](https://stringers.io/styles/cards/corner-nook.md) 的卡片语言配 [Caramel Drawer](https://stringers.io/styles/cards/caramel-drawer.md) 暖色。 |
+| `src/reader/`、`reader/shell/` | 前者是公开站点的 Dioxus 服务端页面（文档、文章、日历）；后者是浏览器端 Wasm 渐进增强。页面的基本链接不依赖 Wasm。 |
+| `src/studio/ui.rs`、`src/studio/live_client.rs`、`src/studio/styles.rs` | 后台页面、浏览器编辑行为、后台专用样式；不负责渲染前台文章。 |
+| `src/site.rs`、`src/time.rs`、`src/markdown.rs` | 两端使用的站点设置数据结构、北京时间换算和正文渲染。 |
+| `src/studio/edge/` | 单个 Cloudflare Worker 的 HTTP/R2 适配层。`reader.rs` 读取公开版本，`reader/discovery.rs` 提供归档、搜索与订阅；`publishing.rs` 处理需授权的发布和撤回；`publications.rs` 与 `repository.rs` 保留状态校验和存储操作。 |
+| `build.rs`、`build-worker.sh`、`wrangler.json` | 生成后台静态样式，编译资源和 Worker，声明入口与绑定。 |
+
+**放置新功能：** 公开页面放 `reader`，站主操作放 `studio`；确实两端复用的展示细节才下沉到 `ui` 或 `theme`。页面可以引用共用组件，反向不行。不要在共用组件中读 R2、校验登录或根据当前路由猜测业务。前后台仍是同一个 Worker，不需要两套部署。后台样式在构建时生成，只携带它用到的样式组；私有页面、鉴权与发布可见性的缓存策略不变。
 
 在 Linux x86_64 环境的仓库根目录运行：
 

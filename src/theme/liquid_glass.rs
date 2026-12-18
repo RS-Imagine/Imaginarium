@@ -569,38 +569,3 @@ fn surfaces(css: &mut String) {
     );
     css.push_str("}\n");
 }
-
-/// Studio has one direct settings link in the detached disc instead of
-/// Reader's two-item More popover. Both use the shared navigation component.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn studio(css: &mut String) {
-    css.push_str("@supports not selector(:popover-open) {\n");
-    rule(css, ".studio-nav .dock-more", &[("display", "contents")]);
-    css.push_str("}\n@supports selector(:popover-open) {\n");
-    rule(
-        css,
-        ".studio-nav .dock-more > a[href]",
-        &[
-            ("display", "grid"),
-            ("place-content", "center"),
-            ("place-self", "stretch"),
-            ("min-block-size", "0"),
-            ("width", "auto"),
-            ("padding", "0"),
-            ("border-radius", "50%"),
-            ("color", "inherit"),
-            ("background", "transparent"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-nav .dock-more > a:focus-visible",
-        &[("outline-color", "currentColor")],
-    );
-    rule(
-        css,
-        ".studio-nav .dock-more > a .ui-icon",
-        &[("width", "26px"), ("height", "26px")],
-    );
-    css.push_str("}\n");
-}

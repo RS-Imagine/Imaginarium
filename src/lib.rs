@@ -14,7 +14,9 @@ pub mod markdown;
 #[cfg(not(all(target_arch = "wasm32", feature = "studio-live-client")))]
 pub mod notes;
 #[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
-pub mod shorts_ui;
+pub(crate) mod reader;
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub(crate) mod site;
 #[cfg(all(
     target_arch = "wasm32",
     feature = "studio-worker",
@@ -32,6 +34,8 @@ mod studio_identifiers;
 mod studio_live_client;
 #[cfg(not(all(target_arch = "wasm32", feature = "studio-live-client")))]
 pub mod theme;
+#[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
+pub(crate) mod time;
 #[cfg(all(target_arch = "wasm32", not(feature = "studio-live-client")))]
 pub mod ui;
 #[cfg(target_arch = "wasm32")]

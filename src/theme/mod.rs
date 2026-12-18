@@ -12,7 +12,13 @@ pub use list_marker::{LIST_MARKER_PATH, list_marker_stylesheet};
 
 pub(crate) const READING_FACE: &str = "var(--reading-override, var(--display-face))";
 
-pub fn stylesheet() -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Reader,
+    Studio,
+}
+
+pub fn stylesheet_for(surface: Surface) -> String {
     let mut css = String::new();
     tokens::append(&mut css);
     shell_styles(&mut css);
@@ -20,65 +26,15 @@ pub fn stylesheet() -> String {
     reader_feedback(&mut css);
     page_styles(&mut css);
     author_styles(&mut css);
-    article_index_styles(&mut css);
+    if surface == Surface::Reader {
+        article_index_styles(&mut css);
+    }
     markdown_styles(&mut css);
     article_styles(&mut css);
-    note_styles(&mut css);
-    rule(
-        &mut css,
-        ".reader-search",
-        &[
-            ("display", "grid"),
-            ("gap", "8px"),
-            ("margin-block-start", "18px"),
-        ],
-    );
-    rule(
-        &mut css,
-        ".reader-search div",
-        &[
-            ("display", "grid"),
-            ("grid-template-columns", "minmax(0,1fr) auto"),
-            ("gap", "8px"),
-        ],
-    );
-    rule(
-        &mut css,
-        ".reader-search input, .reader-search button",
-        &[
-            ("min-width", "0"),
-            ("font", "inherit"),
-            ("font-size", "1rem"),
-            ("padding", "0 14px"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", "12px"),
-            ("background", "var(--surface)"),
-            ("color", "var(--ink)"),
-            ("min-height", &format!("{TAP_TARGET_PX}px")),
-        ],
-    );
-    rule(
-        &mut css,
-        ".reader-search button",
-        &[
-            ("background", "var(--accent-fill)"),
-            ("color", "var(--accent-on-fill)"),
-            ("cursor", "pointer"),
-        ],
-    );
-    rule(
-        &mut css,
-        ".reader-search button:hover",
-        &[("background", "var(--accent-hover)")],
-    );
-    rule(
-        &mut css,
-        ".reader-search :focus-visible",
-        &[
-            ("outline", "2px solid var(--accent-focus)"),
-            ("outline-offset", "2px"),
-        ],
-    );
+    if surface == Surface::Reader {
+        note_styles(&mut css);
+        search::page(&mut css);
+    }
 
     writeln!(css, "@media (width < {}rem) {{", SHELL.tablet_min_rem).unwrap();
     rule(
@@ -247,7 +203,9 @@ pub fn stylesheet() -> String {
     css.push_str("}\n");
     liquid_glass::append(&mut css, SHELL.tablet_min_rem);
     content_motion::append(&mut css);
-    search::append(&mut css, SHELL.full_rail_min_rem);
+    if surface == Surface::Reader {
+        search::append(&mut css, SHELL.full_rail_min_rem);
+    }
     theme_control(&mut css);
     nook::append(&mut css);
     css
@@ -2101,4 +2059,31 @@ pub(crate) fn rule(css: &mut String, selector: &str, declarations: &[(&str, &str
         writeln!(css, "  {property}: {value};").unwrap();
     }
     css.push_str("}\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Surface, stylesheet_for};
+
+    #[test]
+    fn studio_reuses_the_design_system_without_public_page_rules() {
+        let reader = stylesheet_for(Surface::Reader);
+        let studio = stylesheet_for(Surface::Studio);
+        for common in ["--accent-fill:", ".prose", ".primary-nav", ".theme-toggle"] {
+            assert!(
+                reader.contains(common) && studio.contains(common),
+                "{common}"
+            );
+        }
+        for public_only in [
+            ".article-archive-link h3",
+            ".note-group + .note-group",
+            ".reader-search :focus-visible",
+        ] {
+            assert!(
+                reader.contains(public_only) && !studio.contains(public_only),
+                "{public_only}"
+            );
+        }
+    }
 }

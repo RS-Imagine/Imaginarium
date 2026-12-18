@@ -10,10 +10,8 @@ use super::{
 };
 use crate::{
     markdown,
-    studio::{
-        site::{ReadingFont, SiteSettings},
-        ui::{PublishAction, media_picker},
-    },
+    site::{ReadingFont, SiteSettings},
+    studio::ui::{PublishAction, media_picker},
     ui::{Glyph, OutlineIcon},
 };
 

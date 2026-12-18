@@ -154,7 +154,7 @@ fn reader_assets() -> io::Result<()> {
         fs::create_dir_all(&bundle)?;
         reading_fonts::stage(root, &bundle)?;
         build_reader_module(&bundle)?;
-        let mut css = theme::stylesheet();
+        let mut css = theme::stylesheet_for(theme::Surface::Reader);
         theme::article_link_title(&mut css, "h2");
         fs::write(bundle.join("theme.css"), css)?;
         let marker = theme::LIST_MARKER_PATH.trim_start_matches('/');

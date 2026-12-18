@@ -6,8 +6,6 @@ mod model;
 mod owner_login;
 mod routes;
 mod search_text;
-pub(crate) mod site;
-mod styles;
 mod ui;
 
 const LOGIN: &str = "/studio/login";

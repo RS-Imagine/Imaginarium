@@ -9,15 +9,15 @@ pub(super) fn studio_stylesheet() -> String {
     article_filters(&mut css);
     article_status(&mut css);
     short_notes(&mut css);
-    theme::liquid_glass::studio(&mut css);
+    studio_dock(&mut css);
     publish_action(&mut css);
     article_tools(&mut css);
     css
 }
 
 pub(super) fn stylesheet() -> String {
-    // Reuse the reader’s light/dark palette without a Studio override.
-    let mut css = theme::stylesheet();
+    // Use the same tokens and primitives, without public archive, calendar or search features.
+    let mut css = theme::stylesheet_for(theme::Surface::Studio);
     layout(&mut css);
     preferences(&mut css);
     controls(&mut css);
@@ -2296,4 +2296,38 @@ body.studio:has([data-immersive]) #studio-workspace-error { z-index: 102; top: 5
   visibility: visible; text-align: center; font-size: .78rem; background: var(--paper);
 }
 "#);
+}
+
+/// Studio has one direct settings link in the detached disc instead of
+/// Reader's two-item More popover. Both use the shared navigation component.
+fn studio_dock(css: &mut String) {
+    css.push_str("@supports not selector(:popover-open) {\n");
+    rule(css, ".studio-nav .dock-more", &[("display", "contents")]);
+    css.push_str("}\n@supports selector(:popover-open) {\n");
+    rule(
+        css,
+        ".studio-nav .dock-more > a[href]",
+        &[
+            ("display", "grid"),
+            ("place-content", "center"),
+            ("place-self", "stretch"),
+            ("min-block-size", "0"),
+            ("width", "auto"),
+            ("padding", "0"),
+            ("border-radius", "50%"),
+            ("color", "inherit"),
+            ("background", "transparent"),
+        ],
+    );
+    rule(
+        css,
+        ".studio-nav .dock-more > a:focus-visible",
+        &[("outline-color", "currentColor")],
+    );
+    rule(
+        css,
+        ".studio-nav .dock-more > a .ui-icon",
+        &[("width", "26px"), ("height", "26px")],
+    );
+    css.push_str("}\n");
 }

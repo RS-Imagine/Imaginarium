@@ -191,3 +191,63 @@ html:has(#reader-search-dialog[open]) { overflow: hidden; }
 "#,
     );
 }
+
+/// Standalone, no-script reader search page.
+pub(super) fn page(css: &mut String) {
+    use super::tokens::TAP_TARGET_PX;
+    rule(
+        css,
+        ".reader-search",
+        &[
+            ("display", "grid"),
+            ("gap", "8px"),
+            ("margin-block-start", "18px"),
+        ],
+    );
+    rule(
+        css,
+        ".reader-search div",
+        &[
+            ("display", "grid"),
+            ("grid-template-columns", "minmax(0,1fr) auto"),
+            ("gap", "8px"),
+        ],
+    );
+    rule(
+        css,
+        ".reader-search input, .reader-search button",
+        &[
+            ("min-width", "0"),
+            ("font", "inherit"),
+            ("font-size", "1rem"),
+            ("padding", "0 14px"),
+            ("border", "1px solid var(--line)"),
+            ("border-radius", "12px"),
+            ("background", "var(--surface)"),
+            ("color", "var(--ink)"),
+            ("min-height", &format!("{TAP_TARGET_PX}px")),
+        ],
+    );
+    rule(
+        css,
+        ".reader-search button",
+        &[
+            ("background", "var(--accent-fill)"),
+            ("color", "var(--accent-on-fill)"),
+            ("cursor", "pointer"),
+        ],
+    );
+    rule(
+        css,
+        ".reader-search button:hover",
+        &[("background", "var(--accent-hover)")],
+    );
+    rule(
+        css,
+        ".reader-search :focus-visible",
+        &[
+            ("outline", "2px solid var(--accent-focus)"),
+            ("outline-offset", "2px"),
+        ],
+    );
+}

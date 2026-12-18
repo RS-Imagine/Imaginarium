@@ -39,6 +39,24 @@ test("Studio draft lifecycle", async (t) => {
     return text;
   }
 
+  // The sign-in page can use the shared Studio stylesheet before authentication.
+  const cssURL = origin + "/studio/theme.css";
+  const css = await mf.dispatchFetch(cssURL);
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get("content-type"), /text\/css/);
+  const etag = css.headers.get("etag");
+  assert.ok(etag);
+  const sheet = await css.text();
+  assert.ok(sheet.includes(".studio-login") && sheet.includes("--accent-fill:"));
+  assert.ok(!sheet.includes(".article-archive-link h3"));
+  const notModified = await mf.dispatchFetch(cssURL, {headers: {"If-None-Match": etag}});
+  assert.equal(notModified.status, 304);
+  assert.equal(await notModified.text(), "");
+  const head = await mf.dispatchFetch(cssURL, {method: "HEAD"});
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("etag"), etag);
+  assert.equal(await head.text(), "");
+
   await request("/studio/login", { username, password });
   const csrf = (await request("/studio")).match(/name="csrf"[^>]*value="([a-f0-9]{64})"/)[1];
   await request("/studio/settings", {

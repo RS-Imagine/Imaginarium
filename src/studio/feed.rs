@@ -1,7 +1,7 @@
 //! RSS uses public list metadata only. No draft, snapshot or media reads.
 use super::dates::PublishedDates;
-use super::site::SiteSettings;
 use super::{model::Kind, routes::detail_path};
+use crate::site::SiteSettings;
 use std::fmt::Write;
 
 pub(super) struct Item {

@@ -7,10 +7,12 @@ mod media;
 mod media_usage;
 mod publications;
 mod publishing;
+mod reader;
 mod repository;
 mod site;
 mod site_icons;
 
+use crate::{site::ReadingFont, time};
 use std::net::{IpAddr, Ipv4Addr};
 
 use dioxus::prelude::*;
@@ -32,8 +34,6 @@ use super::{
     },
     owner_login::{OwnerLogin, hex, session_hash},
     routes,
-    site::ReadingFont,
-    styles,
     ui::{self, SaveState},
 };
 use repository::{DRAFT_PAGE_SIZE, Grant, Repository, SESSION_SECONDS, Save, now_millis};
@@ -234,7 +234,7 @@ async fn dispatch(
             return media::published_download(studio, kind, slug, image, method == Method::Head)
                 .await;
         }
-        return publishing::read(studio, url, request).await;
+        return reader::read(studio, url, request).await;
     }
 
     // Fail closed for the entire Studio namespace, including existing sessions.
@@ -401,7 +401,7 @@ fn fresh_draft(kind: Kind) -> Result<(String, Fields)> {
     let now = now_millis();
     let mut fields = Fields::default();
     if kind == Kind::Short {
-        fields.dates.date = ui::beijing_minute(now as i64);
+        fields.dates.date = time::beijing_minute(now as i64);
     }
     Ok((
         format!("{:016x}{}", u64::MAX - now, random_hex::<8>()?),
@@ -666,7 +666,7 @@ async fn private_list_row(
         let original = state
             .as_ref()
             .and_then(|s| s.original.as_ref())
-            .and_then(|date| ui::beijing_minute(date.first_at));
+            .and_then(|date| time::beijing_minute(date.first_at));
         draft.fields.dates.date = draft.fields.dates.date.or_else(|| original.clone());
         if draft.revision == 0 || !matches(&draft) {
             let Some(full) = studio.data.get(kind, &draft.id).await? else {
@@ -753,7 +753,7 @@ async fn private_list_row(
         && let Some(original) = state.as_ref().and_then(|s| s.original.as_ref())
     {
         draft.fields.dates.date = original.date.clone().or_else(|| {
-            ui::beijing_time(original.first_at).map(|day| day.date_naive().to_string())
+            time::beijing_time(original.first_at).map(|day| day.date_naive().to_string())
         });
     }
     let publication = match &state {
@@ -1298,15 +1298,9 @@ fn with_cookie(mut response: Response, token: &str, age: u64) -> Result<Response
 }
 
 fn studio_theme(request: &Request) -> Result<Response> {
-    // A Worker instance serves the same CSS to every visitor, including login.
-    // Do not retain request, session or site data here.
-    static THEME: std::sync::LazyLock<(Vec<u8>, String)> = std::sync::LazyLock::new(|| {
-        let css = styles::studio_stylesheet().into_bytes();
-        let tag = static_etag(&css);
-        (css, tag)
-    });
-    let (css, etag) = &*THEME;
-    revalidated_asset(request, css, "text/css; charset=utf-8", etag)
+    const CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/studio.css"));
+    static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| static_etag(CSS));
+    revalidated_asset(request, CSS, "text/css; charset=utf-8", &ETAG)
 }
 
 pub(super) fn static_etag(bytes: &[u8]) -> String {
