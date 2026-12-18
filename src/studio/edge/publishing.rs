@@ -2,7 +2,11 @@ use chrono::NaiveDate;
 use dioxus::prelude::*;
 use futures_util::{StreamExt, TryStreamExt, stream, try_join};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::poll_fn,
+    pin::pin,
+};
 use worker::{Request, Response, Result, Url};
 
 use super::super::{
@@ -15,7 +19,7 @@ use super::super::{
 };
 use super::{
     Studio, accepts_csrf, authors, invalid_form, media, missing,
-    publications::{PublishedEntry, Transition},
+    publications::{PublishedEntry, Transition, WarmShort},
     read_form, redirect,
     repository::{Grant, invalid_object},
     screen, site, unauthorized,
@@ -412,7 +416,8 @@ async fn read_page(
                 site::published(studio),
                 async {
                     let (shorts, _) = catalog(studio, Kind::Short).await?;
-                    let notes = load_shorts(studio, &shorts, None).await?;
+                    let notes = load_shorts(studio, &shorts, None, Vec::new()).await?;
+                    studio.data.remember_first_shorts(&shorts, SHORT_PAGE_SIZE);
                     Ok::<_, worker::Error>((notes, shorts.len()))
                 }
             )?;
@@ -1206,8 +1211,21 @@ async fn read_numbered(
     }
     let filtering = !selected.is_empty();
     let batch = if filtering { 200 } else { CATALOG_BATCH };
-    let (site, (mut rows, partial)) =
-        try_join!(site::published(studio), catalog_window(studio, kind, batch))?;
+    let first_shorts =
+        kind == Kind::Short && page == 1 && selection.is_none() && archive.is_none() && !filtering;
+    let mut warm = studio.data.warm_first_shorts(first_shorts);
+    let mut index = pin!(catalog_window(studio, kind, batch));
+    // The speculative reads do not hold the index response open or delay a
+    // different first page. Continue only reads chosen by the fresh LIST.
+    let (site, (mut rows, partial)) = try_join!(
+        site::published(studio),
+        poll_fn(|cx| {
+            for candidate in &mut warm {
+                candidate.advance(cx);
+            }
+            index.as_mut().poll(cx)
+        })
+    )?;
     if filtering && partial {
         return reading_problem(503, "公开内容超出当前作者筛选范围，需先建立完整作者索引。");
     }
@@ -1255,6 +1273,8 @@ async fn read_numbered(
                 selection,
                 partial,
                 filter,
+                warm,
+                remember_first_short: first_shorts,
                 ..Default::default()
             },
             &site,
@@ -1379,6 +1399,7 @@ async fn read_list(
                 partial: true,
                 selection: calendar,
                 filter,
+                ..Default::default()
             },
             &site,
         )
@@ -1430,6 +1451,8 @@ struct ShortScope<'a> {
     cursor: Option<&'a str>,
     next: Option<&'a str>,
     partial: bool,
+    warm: Vec<WarmShort<'a>>,
+    remember_first_short: bool,
 }
 
 async fn shorts_page(
@@ -1447,6 +1470,8 @@ async fn shorts_page(
         next,
         partial,
         selection,
+        warm,
+        remember_first_short,
     } = scope;
     let today = beijing_today()?;
     let mut dates = CalendarIndex::new();
@@ -1506,7 +1531,10 @@ async fn shorts_page(
         return reader_not_found(view, Some(site));
     }
     let offset = (page - 1) * SHORT_PAGE_SIZE;
-    let notes = load_shorts(studio, &rows[offset..], Some((&filter, site))).await?;
+    let notes = load_shorts(studio, &rows[offset..], Some((&filter, site)), warm).await?;
+    if remember_first_short {
+        studio.data.remember_first_shorts(&rows, SHORT_PAGE_SIZE);
+    }
     let route = location(page);
     let controls = if cursor.is_some() {
         pager(calendar_path.as_deref().unwrap_or(SHORTS_URL), false, next)
@@ -1617,11 +1645,24 @@ async fn load_shorts(
     studio: &Studio,
     rows: &[PublishedEntry],
     filter: Option<(&AuthorFilter, &SiteSettings)>,
+    mut warm: Vec<WarmShort<'_>>,
 ) -> Result<Vec<Note>> {
     // Never use the excerpt as Markdown. Verify each visible gate, revision and
     // image grant, and fetch no more than a single page even on a calendar URL.
     let mut snapshots = stream::iter(rows.iter().take(SHORT_PAGE_SIZE))
-        .map(|entry| studio.data.published_listed(Kind::Short, entry))
+        .map(|entry| {
+            let warmed = warm
+                .iter()
+                .position(|candidate| candidate.matches(entry))
+                .map(|index| warm.swap_remove(index));
+            async move {
+                if let Some(warmed) = warmed {
+                    studio.data.published_short_warm(entry, warmed).await
+                } else {
+                    studio.data.published_listed(Kind::Short, entry).await
+                }
+            }
+        })
         .buffered(SHORT_PAGE_SIZE);
     let mut notes = Vec::new();
     while let Some(found) = snapshots.try_next().await? {

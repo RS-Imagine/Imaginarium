@@ -242,6 +242,11 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
     );
     rule(
         css,
+        ".reader-dock > button.dock-more",
+        &[("--more-size", "48px")],
+    );
+    rule(
+        css,
         ".reader-glass-nav .dock-more",
         &[
             ("position", "absolute"),
@@ -354,6 +359,20 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
         ".dock-more",
         &[("top", "0"), ("left", "calc(100% + var(--split-gap))")],
     );
+    // Center the smaller action in the original slot. The primary
+    // tabs and their safe-area anchors do not move.
+    rule(
+        css,
+        ".reader-dock > button.dock-more",
+        &[
+            ("width", "var(--more-size)"),
+            ("top", "calc((var(--dock-height) - var(--more-size)) / 2)"),
+            (
+                "left",
+                "calc(100% + var(--split-gap) + (var(--dock-height) - var(--more-size)) / 2)",
+            ),
+        ],
+    );
     rule(
         css,
         ".dock-actions:popover-open",
@@ -392,6 +411,18 @@ fn reader_actions(css: &mut String, breakpoint: u8) {
             ("width", "min(100%,var(--dock-height))"),
             ("left", "50%"),
             ("translate", "-50% 0"),
+        ],
+    );
+    rule(
+        css,
+        ".reader-dock > button.dock-more",
+        &[
+            ("width", "min(100%,var(--more-size))"),
+            (
+                "top",
+                "calc(100% + var(--split-gap) + (var(--dock-height) - var(--more-size)) / 2)",
+            ),
+            ("box-shadow", "none"),
         ],
     );
     rule(

@@ -2,8 +2,12 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, VecDeque},
+    future::Future,
+    pin::Pin,
+    task::Context,
 };
 
+use futures_util::future::{MaybeDone, maybe_done};
 use serde::{Deserialize, Serialize};
 use worker::{Include, Result};
 
@@ -147,12 +151,31 @@ struct AddressHint {
     id: String,
 }
 
+#[derive(Clone)]
 struct SnapshotHint {
     kind: Kind,
     id: String,
     key: String,
     version: String,
     pointer: ListedSnapshot,
+}
+
+type ShortBodyRead<'a> = Pin<Box<dyn Future<Output = Option<Snapshot>> + 'a>>;
+
+// Held only during the next request; body bytes never enter the memo.
+pub(super) struct WarmShort<'a> {
+    hint: SnapshotHint,
+    body: Pin<Box<MaybeDone<ShortBodyRead<'a>>>>,
+}
+
+impl WarmShort<'_> {
+    pub(super) fn advance(&mut self, cx: &mut Context<'_>) {
+        let _ = self.body.as_mut().poll(cx);
+    }
+
+    pub(super) fn matches(&self, listed: &PublishedEntry) -> bool {
+        warm_matches(listed, &self.hint)
+    }
 }
 
 struct VerifiedSnapshot {
@@ -170,6 +193,7 @@ impl VerifiedSnapshot {
 thread_local! {
     static ADDRESS_HINTS: RefCell<VecDeque<AddressHint>> = const { RefCell::new(VecDeque::new()) };
     static SNAPSHOT_HINTS: RefCell<VecDeque<SnapshotHint>> = const { RefCell::new(VecDeque::new()) };
+    static FIRST_SHORT_HINTS: RefCell<Vec<SnapshotHint>> = const { RefCell::new(Vec::new()) };
     // The old word-count memo holds numbers only and uses the exact R2 upload version.
     static LEGACY_WORDS: RefCell<VecDeque<(String, usize)>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -183,7 +207,10 @@ fn remember<T>(items: &mut VecDeque<T>, value: T) {
 
 impl Repository {
     pub(super) async fn fill_article_words(&self, entry: &mut PublishedEntry) -> Result<()> {
-        let Some(found) = self.published_list_snapshot(Kind::Article, entry).await? else {
+        let Some(found) = self
+            .published_list_snapshot(Kind::Article, entry, None)
+            .await?
+        else {
             return Ok(());
         };
         if entry.gate_version.is_empty()
@@ -517,7 +544,7 @@ impl Repository {
                 return Ok(None);
             };
             if let Some(snapshot) = self
-                .current_snapshot(kind, id, &visible, |head| {
+                .current_snapshot(kind, id, &visible, None, |head| {
                     head.etag() == etag && (version.is_empty() || head.version() == version)
                 })
                 .await?
@@ -567,14 +594,19 @@ impl Repository {
         kind: Kind,
         id: &str,
         visible: &Visible,
+        prefetched: Option<Snapshot>,
         same_gate: impl FnOnce(&worker::Object) -> bool,
     ) -> Result<Option<Snapshot>> {
-        let snapshot = self
-            .record_at_most::<Snapshot>(
-                &snapshot_key(kind, id, &visible.snapshot)?,
-                crate::studio::SNAPSHOT_LIMIT as u64,
-            )
-            .await;
+        let snapshot = match prefetched {
+            Some(snapshot) => Ok(Some(snapshot)),
+            None => self
+                .record_at_most::<Snapshot>(
+                    &snapshot_key(kind, id, &visible.snapshot)?,
+                    crate::studio::SNAPSHOT_LIMIT as u64,
+                )
+                .await
+                .map(|record| record.map(|(_, snapshot)| snapshot)),
+        };
         // A withdrawal or a replacement may have happened during the snapshot read.
         if !self
             .0
@@ -585,11 +617,75 @@ impl Repository {
         {
             return Ok(None);
         }
-        let (_, snapshot) = snapshot?.ok_or_else(invalid_object)?;
+        let snapshot = snapshot?.ok_or_else(invalid_object)?;
         if snapshot.revision != visible.revision || snapshot.fields.validate(kind).is_err() {
             return Err(invalid_object());
         }
         Ok(Some(snapshot))
+    }
+
+    // Remember only the first page's previously visible short body addresses.
+    // LIST still decides the order, dates, pagination and which entries exist.
+    pub(super) fn remember_first_shorts(&self, rows: &[PublishedEntry], limit: usize) {
+        let hints = rows
+            .iter()
+            .take(limit)
+            .filter_map(|entry| {
+                let pointer = self.listed_pointer(Kind::Short, entry)?;
+                Some(SnapshotHint {
+                    kind: Kind::Short,
+                    id: entry.id.clone(),
+                    key: entry.key.clone(),
+                    version: entry.gate_version.clone(),
+                    pointer,
+                })
+            })
+            .collect();
+        FIRST_SHORT_HINTS.with(|recent| recent.replace(hints));
+    }
+
+    pub(super) fn warm_first_shorts(&self, enabled: bool) -> Vec<WarmShort<'_>> {
+        if !enabled {
+            return Vec::new();
+        }
+        let hints = FIRST_SHORT_HINTS.with(|recent| recent.borrow().clone());
+        hints
+            .into_iter()
+            .filter_map(|hint| {
+                let key =
+                    snapshot_key(Kind::Short, &hint.id, &hint.pointer.visible.snapshot).ok()?;
+                let read: ShortBodyRead<'_> = Box::pin(async move {
+                    self.record_at_most::<Snapshot>(&key, crate::studio::SNAPSHOT_LIMIT as u64)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|(_, snapshot)| snapshot)
+                });
+                Some(WarmShort {
+                    hint,
+                    body: Box::pin(maybe_done(read)),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) async fn published_short_warm(
+        &self,
+        listed: &PublishedEntry,
+        mut warm: WarmShort<'_>,
+    ) -> Result<Option<(String, Snapshot)>> {
+        // Only wait for predictions chosen by the fresh LIST. Use the same
+        // publication verification and fallback as all other listed reads.
+        let snapshot = if warm.matches(listed) {
+            warm.body.as_mut().await;
+            warm.body.as_mut().take_output().flatten()
+        } else {
+            None
+        };
+        Ok(self
+            .published_list_snapshot(Kind::Short, listed, snapshot)
+            .await?
+            .map(VerifiedSnapshot::into_public))
     }
 
     pub(super) async fn published_listed(
@@ -598,7 +694,7 @@ impl Repository {
         listed: &PublishedEntry,
     ) -> Result<Option<(String, Snapshot)>> {
         Ok(self
-            .published_list_snapshot(kind, listed)
+            .published_list_snapshot(kind, listed, None)
             .await?
             .map(VerifiedSnapshot::into_public))
     }
@@ -607,44 +703,44 @@ impl Repository {
         &self,
         kind: Kind,
         listed: &PublishedEntry,
+        prefetched: Option<Snapshot>,
     ) -> Result<Option<VerifiedSnapshot>> {
         // Reuse document routing, not document bytes. LIST supplies the
         // current upload version, including for old records with no pointer
         // in metadata. HEAD after the body read must still see that upload.
         let version = &listed.gate_version;
-        if !version.is_empty() {
-            let hint = listed.short_snapshot.clone().or_else(|| {
-                SNAPSHOT_HINTS.with(|hints| {
-                    hints
-                        .borrow()
-                        .iter()
-                        .rev()
-                        .find(|hint| {
-                            hint.kind == kind
-                                && hint.id == listed.id
-                                && hint.key == listed.key
-                                && &hint.version == version
-                        })
-                        .map(|hint| hint.pointer.clone())
+        if let Some(hint) = self.listed_pointer(kind, listed)
+            && let Ok(Some(snapshot)) = self
+                .current_snapshot(kind, &listed.id, &hint.visible, prefetched, |head| {
+                    head.version() == *version
                 })
-            });
-            if let Some(hint) = hint
-                && let Ok(Some(snapshot)) = self
-                    .current_snapshot(kind, &listed.id, &hint.visible, |head| {
-                        head.version() == *version
-                    })
-                    .await
-            {
-                return Ok(Some(VerifiedSnapshot {
-                    key: listed.key.clone(),
-                    version: version.clone(),
-                    snapshot,
-                }));
-            }
+                .await
+        {
+            return Ok(Some(VerifiedSnapshot {
+                key: listed.key.clone(),
+                version: version.clone(),
+                snapshot,
+            }));
         }
         // A different gate, a withdrawn note or an unusable hint falls back
         // to a strong state read just as on a cold request.
         self.verified_snapshot(kind, &listed.id, None).await
+    }
+
+    fn listed_pointer(&self, kind: Kind, listed: &PublishedEntry) -> Option<ListedSnapshot> {
+        if listed.gate_version.is_empty() {
+            return None;
+        }
+        listed.short_snapshot.clone().or_else(|| {
+            SNAPSHOT_HINTS.with(|hints| {
+                hints
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|hint| hint.kind == kind && warm_matches(listed, hint))
+                    .map(|hint| hint.pointer.clone())
+            })
+        })
     }
 
     pub(super) async fn published_list(
@@ -786,6 +882,13 @@ pub(super) fn slug_key(kind: Kind, slug: &str) -> String {
 
 fn state_prefix(kind: Kind) -> String {
     format!("{PREFIX}/state/{}/", kind.segment())
+}
+
+fn warm_matches(listed: &PublishedEntry, hint: &SnapshotHint) -> bool {
+    !listed.gate_version.is_empty()
+        && hint.id == listed.id
+        && hint.key == listed.key
+        && hint.version == listed.gate_version
 }
 
 fn state_key(kind: Kind, id: &str) -> String {
