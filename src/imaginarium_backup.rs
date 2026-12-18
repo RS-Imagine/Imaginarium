@@ -132,7 +132,7 @@ pub fn is_record_path(path: &str) -> bool {
 
 pub fn record_limit(path: &str) -> usize {
     match classify(path) {
-        Some(RecordKind::Media) => crate::image_format::MAX_FILE,
+        Some(RecordKind::Media) => usize::MAX,
         Some(RecordKind::Snapshot) => crate::studio::SNAPSHOT_LIMIT,
         _ => MAX_RECORD_BYTES,
     }
@@ -160,7 +160,10 @@ fn allowed_field(kind: RecordKind, key: &str) -> bool {
                 | "date"
                 | "updated"
         ),
-        RecordKind::Media => matches!(key, "filename" | "width" | "height" | "layout_size"),
+        RecordKind::Media => matches!(
+            key,
+            "filename" | "width" | "height" | "layout_size" | "media_type"
+        ),
         RecordKind::IconOriginal => key == "source",
         RecordKind::Membership => key == "membership",
         RecordKind::Author => key == "profile",

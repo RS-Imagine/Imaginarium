@@ -1,14 +1,11 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
-    rc::Rc,
 };
 
 use dioxus::prelude::*;
-use futures_util::{StreamExt, TryStreamExt, stream};
-use worker::{
-    FormEntry, Headers, Include, Method, Request, RequestInit, Response, ResponseBody, Result, Url,
-};
+use futures_util::{StreamExt, stream};
+use worker::{FormEntry, Include, Request, Response, ResponseBody, Result, Url};
 
 use super::super::{model::Kind, routes};
 use super::repository::{Grant, IMAGE_LAYOUT, IMAGE_PREFIX, Repository, invalid_object, matching};
@@ -19,19 +16,13 @@ use super::{
 use crate::markdown::{self, Markdown};
 use crate::ui::SavedTime;
 use crate::{
-    image_format::{
-        ACCEPT, ImageFormat, MAX_FILE, MAX_ICON, RULES, bounded, icon_size, inspect, layout_size,
-    },
+    image_format::{ImageFormat, MAX_ICON, RULES, bounded, icon_size, inspect, layout_size},
     studio_identifiers::{MediaRef, filename, media_markdown, private_media},
     ui::{Glyph, OutlineIcon},
 };
 
 pub(super) const PAGE: &str = "/studio/media";
-const MAX_FORM: usize = MAX_FILE + 4096;
-const MAX_IMAGES_PER_PUBLICATION: usize = 12;
-
-// Worker memory is shared by all requests on one isolate. Don't buffer another
-// upload while a backup (or another upload) is already using that budget.
+// Serialize memory-intensive backup operations.
 thread_local! { static BUSY: Cell<bool> = const { Cell::new(false) }; }
 pub(super) struct Transfer;
 impl Transfer {
@@ -55,12 +46,15 @@ fn file_size(size: u64) -> String {
     }
 }
 
-fn image_details(format: ImageFormat, size: u64) -> String {
-    format!(
-        "{} · {}",
-        format.ext().to_ascii_uppercase(),
-        file_size(size)
-    )
+fn image_details(format: ImageFormat, mime: &str, size: u64) -> String {
+    let label = if format == ImageFormat::Other {
+        mime.strip_prefix("image/")
+            .and_then(|v| v.split('+').next())
+            .unwrap_or("原文件")
+    } else {
+        format.ext()
+    };
+    format!("{} · {}", label.to_ascii_uppercase(), file_size(size))
 }
 
 pub(super) fn file_choice(id: &str, name: &str, accept: &str, label: &str, help: &str) -> Element {
@@ -181,7 +175,6 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             };
             if (avatar && image.format != ImageFormat::Png)
                 || (icon && (image.format == ImageFormat::Avif || object.size() > MAX_ICON as u64))
-                || !(1..=MAX_FILE as u64).contains(&object.size())
             {
                 continue;
             }
@@ -191,14 +184,17 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 .map(|name| filename(name))
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "未命名图片".into());
+            let mime = metadata
+                .get("media_type")
+                .map_or(image.format.mime(), String::as_str);
             if !text.is_empty()
                 && !name.to_lowercase().contains(&text)
                 && !file.contains(&text)
-                && !image.format.mime().contains(&text)
+                && !mime.contains(&text)
             {
                 continue;
             }
-            let mut details = image_details(image.format, object.size());
+            let mut details = image_details(image.format, mime, object.size());
             if let (Some(w), Some(h)) = (metadata.get("width"), metadata.get("height"))
                 && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
             {
@@ -272,9 +268,9 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
             .unwrap_or_default();
         added = Some((media_markdown(&path, &name), path));
     }
-    let accept = if avatar { "image/png" } else { ACCEPT };
+    let accept = if avatar { "image/png" } else { "" };
     let rules = if avatar {
-        "头像请选择 PNG，最大 10 MiB。头像会随作者已发布的稿件公开。"
+        "头像请选择 PNG。头像会随作者已发布的稿件公开。"
     } else {
         RULES
     };
@@ -332,7 +328,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 p { id: "studio-gallery-status", role: "status", tabindex: "-1", "{notice}" }
             }
             if matches!(references, Some(Err(_))) {
-                p { class: "studio-muted", role: "status", "未能核实全部引用，已暂停删除。请稍后重试。" }
+                p { class: "studio-muted", role: "status", "部分引用信息暂不可用，删除前请确认图片用途。" }
             }
             if pictures.is_empty() {
                 p { id: "studio-media-empty", class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
@@ -366,7 +362,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 h1 { "私有图片" }
             }
             section { class: "panel glass-surface studio-editor glass-reading", aria_label: "私有图片库",
-                p { class: "studio-muted", "只能删除未引用的图片，删除后无法恢复。" }
+                p { class: "studio-muted", "删除原图会使已有引用失效，且无法恢复。" }
                 if param("renamed").is_some() { p { id: "studio-rename-confirmation", role: "status", "图片名称已保存。" } }
                 {content}
             }
@@ -387,7 +383,6 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element
         version,
         usage,
     } = picture;
-    let locked = usage.as_ref().is_none_or(|rows| !rows.is_empty());
     let at = *at;
     let reference = media_markdown(path, name);
     let action = match pick {
@@ -442,19 +437,15 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element
                             button { class: "studio-button", r#type: "submit", "保存" }
                         }
                     }
-                    if locked {
-                        button { class: "studio-button", disabled: true, r#type: "button", "删除" }
-                    } else {
-                        details { class: "studio-delete-confirm",
-                            summary { class: "studio-button", "删除" }
-                            form { class: "studio-media-delete", action: PAGE, method: "post",
-                                input { r#type: "hidden", name: "csrf", value: "{csrf}" }
-                                input { r#type: "hidden", name: "path", value: "{path}" }
-                                input { r#type: "hidden", name: "action", value: "delete" }
-                                input { r#type: "hidden", name: "version", value: "{version}" }
-                                small { "无法恢复" }
-                                button { class: "studio-button", "data-media-delete": "", r#type: "submit", aria_label: "永久删除 {name}", "永久删除" }
-                            }
+                    details { class: "studio-delete-confirm",
+                        summary { class: "studio-button", "删除" }
+                        form { class: "studio-media-delete", action: PAGE, method: "post",
+                            input { r#type: "hidden", name: "csrf", value: "{csrf}" }
+                            input { r#type: "hidden", name: "path", value: "{path}" }
+                            input { r#type: "hidden", name: "action", value: "delete" }
+                            input { r#type: "hidden", name: "version", value: "{version}" }
+                            small { "永久删除后无法恢复，已有引用将失效。" }
+                            button { class: "studio-button", "data-media-delete": "", r#type: "submit", aria_label: "永久删除 {name}", "永久删除" }
                         }
                     }
                 }
@@ -507,9 +498,6 @@ async fn edit(
     let Some(object) = studio.data.media(image, false).await? else {
         return missing();
     };
-    if !(1..=MAX_FILE as u64).contains(&object.size()) {
-        return Err(invalid_object());
-    }
     if was_hidden(studio, &object.key()).await? {
         return missing();
     }
@@ -563,13 +551,6 @@ async fn delete(
         if legacy.as_ref().map(hidden).transpose()?.unwrap_or(false) {
             return missing();
         }
-        match media_usage::read(studio).await {
-            Ok(scan) if scan.used(&file) => {
-                return problem(422, "图片仍在使用，不能删除。请先移除引用。");
-            }
-            Ok(_) => (),
-            Err(_) => return problem(503, "未能核实全部引用，已暂停删除。请稍后重试。"),
-        }
         let Some(object) = studio.data.media(image, true).await? else {
             return missing();
         };
@@ -616,45 +597,7 @@ pub(super) async fn upload(
     if tag.len() >= 512 || tag.split(';').next() != Some("multipart/form-data") {
         return problem(415, "请通过 Studio 的图片上传表单提交。");
     }
-    if request
-        .headers()
-        .get("content-length")?
-        .and_then(|n| n.parse::<u64>().ok())
-        .is_some_and(|length| length > MAX_FORM as u64)
-    {
-        return too_large();
-    }
-    let Some(_transfer) = Transfer::begin() else {
-        return problem(429, "另一张图片或备份正在处理，请稍后重试。");
-    };
-    // Bound actual bytes, including chunked uploads. Feed the native multipart
-    // parser a capped stream rather than copying the whole request twice.
-    let received = Rc::new(Cell::new(0usize));
-    let total = received.clone();
-    let stream = request.stream()?.and_then(move |chunk| {
-        let size = total.get().saturating_add(chunk.len());
-        total.set(size);
-        std::future::ready(if size > MAX_FORM {
-            Err(worker::Error::from("file too large"))
-        } else {
-            Ok(chunk)
-        })
-    });
-    let ResponseBody::Stream(stream) = Response::from_stream(stream)?.into_parts().1 else {
-        return Err(invalid_object());
-    };
-    let headers = Headers::new();
-    headers.set("content-type", &tag)?;
-    let mut init = RequestInit::new();
-    init.with_method(Method::Post)
-        .with_headers(headers)
-        .with_body(Some(stream.into()));
-    let mut bounded = Request::new_with_init(request.url()?.as_str(), &init)?;
-    let form = bounded.form_data().await;
-    if received.get() > MAX_FORM {
-        return too_large();
-    }
-    let Ok(form) = form else {
+    let Ok(form) = request.form_data().await else {
         return problem(400, "无法读取上传表单。");
     };
     let csrf = form.get_all("csrf").unwrap_or_default();
@@ -665,17 +608,46 @@ pub(super) async fn upload(
     let [FormEntry::File(file)] = files.as_slice() else {
         return problem(400, "请选择一张图片。");
     };
-    if file.size() > MAX_FILE {
-        return too_large();
-    }
-    let bytes = file.bytes().await?;
-    let Some(info) = inspect(&bytes).filter(|image| image.format.accepts(&file.type_())) else {
-        return problem(
-            415,
-            "无法识别图片、类型与内容不符或尺寸超限。请选择 PNG、JPEG、GIF、WebP、常见 ICO、无压缩 BMP 或静态 AVIF。",
-        );
+    // Dimensions are optional layout hints. Never buffer large originals in Wasm.
+    let bytes = if file.size() <= 1024 * 1024 {
+        file.bytes().await.unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let (format, size) = (info.format, info.size);
+    let info = inspect(&bytes);
+    let size = info.as_ref().map(|i| i.size);
+    let declared = file.type_().to_ascii_lowercase();
+    let ext = file
+        .name()
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let format = info
+        .map(|i| i.format)
+        .unwrap_or_else(|| match declared.as_str() {
+            "image/jpeg" => ImageFormat::Jpeg,
+            "image/png" => ImageFormat::Png,
+            "image/webp" => ImageFormat::Webp,
+            "image/gif" => ImageFormat::Gif,
+            "image/avif" => ImageFormat::Avif,
+            "image/bmp" => ImageFormat::Bmp,
+            "image/x-icon" | "image/vnd.microsoft.icon" => ImageFormat::Ico,
+            _ if safe_image_type(&declared) => ImageFormat::Other,
+            _ if ext == "jpeg" => ImageFormat::Jpeg,
+            _ => ImageFormat::from_ext(&ext).unwrap_or(ImageFormat::Other),
+        });
+    let media_type = if safe_image_type(&declared) {
+        declared
+    } else {
+        match ext.as_str() {
+            "svg" => "image/svg+xml",
+            "heic" => "image/heic",
+            "heif" => "image/heif",
+            "jxl" => "image/jxl",
+            _ => format.mime(),
+        }
+        .to_owned()
+    };
     let pick = match form.get("pick") {
         Some(FormEntry::Field(value)) => value,
         _ => String::new(),
@@ -689,20 +661,28 @@ pub(super) async fn upload(
     let id = random_hex::<16>()?;
     let image = MediaRef { id: &id, format };
     let name = filename(&file.name());
-    let layout = layout_size(format, size, &bytes);
+    let layout = size.and_then(|s| layout_size(format, s, &bytes));
+    use worker::wasm_bindgen::{JsCast, JsValue};
+    let raw: worker::web_sys::FormData = JsValue::from(form).unchecked_into();
+    let blob: worker::web_sys::File = raw.get("image").unchecked_into();
     let version = studio
         .data
-        .put_image(image, name.clone(), size, layout, bytes)
+        .put_image(
+            image,
+            name.clone(),
+            size,
+            layout,
+            &media_type,
+            blob.stream(),
+        )
         .await?;
     if studio.swap && pick == "gallery" {
         // Render only the new card; no full gallery read per file.
         let path = format!("{PAGE}/{}", image.filename());
-        let details = format!(
-            "{} · {}×{}",
-            image_details(format, file.size() as u64),
-            size.0,
-            size.1
-        );
+        let mut details = image_details(format, &media_type, file.size() as u64);
+        if let Some((w, h)) = size {
+            details.push_str(&format!(" · {w}×{h}"));
+        }
         return Response::from_html(dioxus_ssr::render_element(media_card(
             &Picture {
                 at: super::now_millis() as i64,
@@ -744,13 +724,11 @@ pub(super) fn validate_public_images(
         &mut |path| {
             let file = private_media(path)?;
             ids.insert(file.snapshot_key());
-            (ids.len() <= MAX_IMAGES_PER_PUBLICATION).then(|| "x".repeat(128))
+            Some("x".repeat(128))
         },
     ) {
         return Ok(Err(message));
     }
-    // Existence is verified inside the writer intent before the draft
-    // or publication pointer is committed, never on a stale preflight.
     Ok(Ok(ids.into_iter().collect()))
 }
 
@@ -878,16 +856,19 @@ pub(super) async fn serve(studio: &Studio, file: MediaRef<'_>, head: bool) -> Re
     let Some(object) = object else {
         return missing();
     };
-    if object.size() > MAX_FILE as u64 {
-        return Err(invalid_object());
-    }
+    let metadata = object.custom_metadata()?;
+    let mime = metadata
+        .get("media_type")
+        .filter(|v| file.format == ImageFormat::Other && safe_image_type(v))
+        .map_or(file.format.mime(), String::as_str);
     let mut response = if head {
         Response::empty()?
     } else {
         Response::from_body(object.body().ok_or_else(invalid_object)?.response_body()?)?
     };
     let headers = response.headers_mut();
-    headers.set("content-type", file.format.mime())?;
+    headers.set("content-type", mime)?;
+    headers.set("x-content-type-options", "nosniff")?;
     headers.set(
         "content-security-policy",
         "sandbox; default-src 'none'; frame-ancestors 'none'",
@@ -901,6 +882,13 @@ pub(super) async fn serve(studio: &Studio, file: MediaRef<'_>, head: bool) -> Re
     Ok(response)
 }
 
-fn too_large() -> Result<Response> {
-    problem(413, "图片超过 10 MiB，请缩小后重试。")
+// Never reflect active document types or untrusted parameters into response headers.
+fn safe_image_type(value: &str) -> bool {
+    value.strip_prefix("image/").is_some_and(|sub| {
+        !sub.is_empty()
+            && sub.len() <= 127
+            && sub
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+.-_".contains(&b))
+    })
 }

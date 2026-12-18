@@ -1171,7 +1171,7 @@ mod tests {
             let sheet = stylesheet_for(surface);
             assert!(sheet.contains("--reading-columns:"));
             assert!(sheet.contains("var(--dock-fill)"));
-            assert!(sheet.contains("a:nth-of-type(4)[aria-busy]"));
+            assert!(sheet.contains("a:nth-of-type(3)[aria-busy]"));
             assert!(!sheet.contains("var(--rail-width)"));
             assert_eq!(sheet.matches('{').count(), sheet.matches('}').count());
         }

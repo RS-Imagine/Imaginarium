@@ -108,8 +108,9 @@ test("Studio draft lifecycle", async (t) => {
     assert.doesNotMatch(await request(edit), /name="delete"/);
     if (article) {
       const home = await request("/");
-      assert.match(home, /class="primary-nav reader-glass-nav reader-dock"[^>]*data-items="4"/);
-      assert.match(home, /class="dock-more"[^>]*><a[^>]*href="\/archive\/"/);
+      assert.match(home, /class="primary-nav reader-glass-nav reader-dock"[^>]*data-items="3"/);
+      assert.match(home, /class="dock-more"[^>]*popovertarget="dock-actions"/);
+      assert.match(home, /id="dock-actions"[^>]*popover="auto".*?href="\/about\/".*?href="\/archive\/"/s);
       assert.match(home, /class="nook-frame nook-text"/);
       assert.match(await request("/archive/"), /class="article-archive-link"[^>]*href="\/articles\/demo\/"/);
     }
@@ -122,4 +123,54 @@ test("Studio draft lifecycle", async (t) => {
     assert.equal(bodies.objects.length, 0);
   }
   assert.equal((await bucket.list({ prefix: "studio/v1/control/draft/" })).objects.length, 0);
+
+  await t.test("gallery preserves originals and allows deleting published references", async () => {
+    const paths = [];
+    for (let i = 0; i < 13; i++) {
+      const data = new FormData();
+      data.set("csrf", csrf);
+      data.set("pick", "editor");
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="100">' +
+        (i ? "" : " ".repeat(11 * 1024 * 1024)) + "</svg>";
+      data.set("image", new File([svg], "art.svg", {type: "image/svg+xml"}));
+      const post = new Request(origin, {method: "POST", body: data});
+      const upload = await mf.dispatchFetch(origin + "/studio/media", {
+        method: "POST", headers: {origin, cookie, "content-type": post.headers.get("content-type")},
+        body: await post.arrayBuffer(), redirect: "manual",
+      });
+      const path = await upload.text();
+      assert.equal(upload.status, 200, path.slice(-250));
+      paths.push(path);
+      if (!i) {
+        const original = await mf.dispatchFetch(origin + path, {headers: {cookie}});
+        assert.equal(original.headers.get("content-type"), "image/svg+xml");
+        assert.match(original.headers.get("content-security-policy"), /sandbox/);
+        assert.ok(await original.text() === svg);
+      }
+    }
+    const id = randomBytes(16).toString("hex");
+    const fields = {
+      csrf, title: "图库", slug: "gallery", summary: "测试", date: "2026/06/12",
+      author_names: "画家", markdown: paths.map(path => `![画](${path})`).join("\n\n"),
+    };
+    await request("/studio/articles/new", {...fields, draft_id: id});
+    const edit = `/studio/articles/${id}/edit`;
+    await request(edit, {...fields, revision: 1, publish: 0});
+    const page = await request("/articles/gallery/");
+    for (const path of paths) assert.ok(page.includes(path.replace("/studio/", "/articles/gallery/")));
+    const publicPath = paths[12].replace("/studio/", "/articles/gallery/");
+    const published = await mf.dispatchFetch(origin + publicPath);
+    assert.equal(published.status, 200);
+    assert.equal(published.headers.get("content-type"), "image/svg+xml");
+    await published.arrayBuffer();
+    const gallery = await request("/studio/media");
+    assert.doesNotMatch(gallery, /只能删除未引用|暂停删除/);
+    const form = gallery.match(/<form class="studio-media-delete".*?<\/form>/gs)
+      .find(row => row.includes(paths[12]));
+    const version = form.match(/name="version"[^>]*value="([^"]+)"/)[1];
+    await request("/studio/media", {csrf, path: paths[12], action: "delete", version});
+    await request(paths[12], undefined, 404);
+    await request(publicPath, undefined, 404);
+    await request(edit, {...fields, revision: 2});
+  });
 });

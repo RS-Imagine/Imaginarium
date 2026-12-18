@@ -355,7 +355,6 @@ impl Repository {
         revision: Option<u64>,
         fields: &Fields,
         token_hash: &str,
-        origin: &str,
     ) -> Result<Save> {
         if !valid_id(id) {
             return Err(invalid_object());
@@ -413,7 +412,7 @@ impl Repository {
             metadata.insert("title".into(), fields.title.clone());
             metadata.insert("summary".into(), fields.summary.chars().take(144).collect());
         }
-        let refs = media_usage::images(&fields.markdown, origin)?;
+        let refs = media_usage::images(&fields.markdown)?;
         media_usage::index(&mut metadata, &refs.all);
         if self
             .0
@@ -546,15 +545,19 @@ impl Repository {
         &self,
         file: MediaRef<'_>,
         name: String,
-        size: (u32, u32),
+        size: Option<(u32, u32)>,
         layout: Option<(u32, u32)>,
-        bytes: Vec<u8>,
+        media_type: &str,
+        bytes: worker::web_sys::ReadableStream,
     ) -> Result<String> {
-        let mut metadata = std::collections::HashMap::from([
-            ("filename".to_owned(), name),
-            ("width".to_owned(), size.0.to_string()),
-            ("height".to_owned(), size.1.to_string()),
-        ]);
+        let mut metadata = std::collections::HashMap::from([("filename".to_owned(), name)]);
+        if file.format == crate::image_format::ImageFormat::Other {
+            metadata.insert("media_type".into(), media_type.to_owned());
+        }
+        if let Some((w, h)) = size {
+            metadata.insert("width".into(), w.to_string());
+            metadata.insert("height".into(), h.to_string());
+        }
         if let Some((width, height)) = layout {
             metadata.insert(IMAGE_LAYOUT.to_owned(), format!("{width}:{height}"));
         }

@@ -111,10 +111,12 @@ async fn plan(bucket: &Bucket, selected: usize) -> ExportResult<Plan> {
     digest.update(b"imaginarium-volume-v2");
     let mut total = 1usize;
     let mut count = 0;
-    let mut bytes = 0;
+    let mut bytes = 0usize;
     let mut roots = VersionSet::new();
     let mut add = |key: String, version: String, size: usize| {
-        if count == ROOTS_PER_PART || bytes + size > ROOT_BYTES_PER_PART {
+        if count == ROOTS_PER_PART
+            || (count > 0 && bytes.saturating_add(size) > ROOT_BYTES_PER_PART)
+        {
             total += 1;
             count = 0;
             bytes = 0;
@@ -413,7 +415,7 @@ pub(super) async fn export(
         return invalid_form();
     }
     let Some(transfer) = Transfer::begin() else {
-        return problem(429, "另一张图片或备份正在处理，请稍后重试。");
+        return problem(429, "另一份备份正在处理，请稍后重试。");
     };
     let part = form.part.unwrap_or(1);
     let before = match plan(&studio.data.0, part).await {

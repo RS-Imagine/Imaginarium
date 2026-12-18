@@ -211,7 +211,7 @@ pub(super) fn workspace(
                         {brand_mark("brand-mark", chrome.icon, site_title)}
                         span { class: "site-name", "{site_title} Studio" }
                     }
-                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3], false)}
+                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3..], false)}
                     div { class: "studio-rail-footer",
                         crate::ui::ThemeToggle {}
                         StudioTools { csrf: csrf.to_owned() }
@@ -287,6 +287,11 @@ fn article_overview(totals: [usize; 3], rows: &[DraftListRow]) -> Element {
             div { class: "studio-counts",
                 div { class: "studio-count-main",
                     div { class: "studio-count-cut",
+                        // A single contour avoids seams between mask tiles at fractional zoom.
+                        // No viewBox: the 48px badge, 7px gap and 20px arcs stay fixed.
+                        svg { class: "studio-count-shape", width: "100%", height: "100%", "aria-hidden": "true",
+                            path { d: "M75 0 H4096 V4096 H0 V75 A20 20 0 0 1 20 55 H35 A20 20 0 0 0 55 35 V20 A20 20 0 0 1 75 0 Z" }
+                        }
                         span { "全部文章" }
                         strong { "{all}" }
                         small { "已发布与草稿" }

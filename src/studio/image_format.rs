@@ -5,8 +5,6 @@ pub(crate) mod bitmap;
 
 #[cfg(any(feature = "studio-worker", feature = "studio-live-client"))]
 pub(crate) const MAX_ICON: usize = 50 * 1024;
-#[cfg(any(feature = "studio-worker", feature = "studio-live-client"))]
-pub(crate) const MAX_FILE: usize = 10 * 1024 * 1024;
 #[cfg(feature = "studio-worker")]
 const MAX_SIDE: u32 = 12_288;
 #[cfg(feature = "studio-worker")]
@@ -14,9 +12,8 @@ pub(crate) const JPEG_LAYOUT_PREFIX: u64 = 256 * 1024;
 #[cfg(feature = "studio-worker")]
 pub(crate) const ICON_ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico";
 #[cfg(feature = "studio-worker")]
-pub(crate) const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,.ico,image/avif";
-#[cfg(feature = "studio-worker")]
-pub(crate) const RULES: &str = "PNG、JPEG、GIF、WebP、ICO、无压缩 BMP 或静态 AVIF。单张 ≤ 10 MiB，长边 ≤ 12,288 像素且 ≤ 5,000 万像素。动图最多 240 帧，画布累计 ≤ 1 亿像素。原图可能包含拍摄位置。";
+pub(crate) const RULES: &str =
+    "可多选，按原文件上传。浏览器不支持的格式可能无法预览。原图可能包含拍摄位置。";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageFormat {
@@ -27,6 +24,7 @@ pub(crate) enum ImageFormat {
     Avif,
     Ico,
     Bmp,
+    Other,
 }
 
 impl ImageFormat {
@@ -40,6 +38,7 @@ impl ImageFormat {
             Self::Avif => "avif",
             Self::Ico => "ico",
             Self::Bmp => "bmp",
+            Self::Other => "img",
         }
     }
 
@@ -53,6 +52,7 @@ impl ImageFormat {
             Self::Avif => "image/avif",
             Self::Ico => "image/vnd.microsoft.icon",
             Self::Bmp => "image/bmp",
+            Self::Other => "application/octet-stream",
         }
     }
 
@@ -65,6 +65,7 @@ impl ImageFormat {
             "avif" => Some(Self::Avif),
             "ico" => Some(Self::Ico),
             "bmp" => Some(Self::Bmp),
+            "img" => Some(Self::Other),
             _ => None,
         }
     }
@@ -98,9 +99,6 @@ pub(crate) struct Inspection {
 
 #[cfg(feature = "studio-worker")]
 pub(crate) fn inspect(bytes: &[u8]) -> Option<Inspection> {
-    if bytes.len() > MAX_FILE {
-        return None;
-    }
     if bytes.starts_with(b"\0\0\x01\0") {
         let (size, rgba) = bitmap::ico(bytes)?;
         return Some(Inspection {
@@ -155,7 +153,7 @@ pub(crate) fn layout_size(
         ImageFormat::Jpeg => jpeg_exif(&bytes[..bytes.len().min(JPEG_LAYOUT_PREFIX as usize)])?,
         ImageFormat::Png => chunk_exif(bytes.get(8..)?, b"eXIf", false)?,
         ImageFormat::Webp => chunk_exif(bytes.get(12..)?, b"EXIF", true)?,
-        ImageFormat::Avif | ImageFormat::Ico => return None,
+        ImageFormat::Avif | ImageFormat::Ico | ImageFormat::Other => return None,
     };
     let orientation = match exif {
         Some(data) => Orientation::from_exif_chunk(data.strip_prefix(b"Exif\0\0").unwrap_or(data))?,

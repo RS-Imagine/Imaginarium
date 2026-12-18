@@ -1057,7 +1057,7 @@ async fn save(
     };
     match studio
         .data
-        .save(kind, id, revision, &fields, token_hash, &studio.origin)
+        .save(kind, id, revision, &fields, token_hash)
         .await
     {
         Ok(Save::Saved { revision: next, at }) => {

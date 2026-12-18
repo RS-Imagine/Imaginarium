@@ -9,20 +9,19 @@ pub(super) fn append(css: &mut String) {
 .primary-nav.reader-dock:has(> a:nth-of-type(1)[aria-busy]) { --glass-selection: 0; }
 .primary-nav.reader-dock:has(> a:nth-of-type(2)[aria-busy]) { --glass-selection: 1; }
 .primary-nav.reader-dock:has(> a:nth-of-type(3)[aria-busy]) { --glass-selection: 2; }
-.primary-nav.reader-dock:has(> a:nth-of-type(4)[aria-busy]) { --glass-selection: 3; }
-.primary-nav.reader-dock:has(.dock-more a[aria-busy]) > .glass-track {
+.primary-nav.reader-dock:has(:is(.dock-more,.dock-actions) a[aria-busy]) > .glass-track {
   opacity: 0;
 }
 .primary-nav.reader-dock:has(a[aria-busy]) a[aria-current]:not([aria-busy],:focus-visible) {
   color: var(--muted); background-color: transparent;
 }
 .reader-dock a[aria-busy],
-.reader-dock .dock-more:has(a[aria-busy]) {
+.reader-dock:has(:is(.dock-more,.dock-actions) a[aria-busy]) .dock-more {
   color: var(--accent); background-color: var(--selected);
   box-shadow: inset 0 0 0 1px var(--im-edge);
 }
 @media (forced-colors:active) {
-  .reader-dock a[aria-busy], .reader-dock .dock-more:has(a[aria-busy]) {
+  .reader-dock a[aria-busy], .reader-dock:has(:is(.dock-more,.dock-actions) a[aria-busy]) .dock-more {
     outline: 2px dotted Highlight; outline-offset: -4px;
   }
 }

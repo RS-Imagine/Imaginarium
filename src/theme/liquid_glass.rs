@@ -213,10 +213,37 @@ fn reader_actions(css: &mut String, breakpoint: &str) {
 }
 .primary-nav .dock-more > a:focus-visible { outline-color: currentColor; }
 .dock-more .ui-icon { width: 26px; height: 26px; }
-.dock-more:has([aria-current])::after {
+.dock-more:has([aria-current])::after,
+.reader-dock:has(.dock-actions [aria-current]) .dock-more::after {
   content: ""; position: absolute; inset: 0 0 auto auto; width: 14px;
   aspect-ratio: 1; background: var(--caramel); border: 2px solid var(--paper);
   border-radius: 50%; pointer-events: none;
+}
+button.dock-more {
+  anchor-name: --reader-more; place-items: center; border: 0; padding: 0; cursor: pointer;
+}
+button.dock-more span {
+  width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+  box-shadow: -9px 0, 9px 0;
+}
+.dock-actions:popover-open {
+  display: grid; position: fixed; margin: 0; padding: 6px; gap: 3px;
+  inset: 96px max(136px,calc((100% - var(--page-max)) / 2 + 114px)) auto auto;
+  width: 10rem; border: none; border-radius: var(--tile-radius);
+  background: var(--surface); color: var(--ink); box-shadow: var(--dock-shadow);
+}
+.primary-nav .dock-actions a {
+  flex-direction: row; gap: 12px; font-size: 1rem; min-height: 46px;
+}
+@supports (top: anchor(bottom)) {
+  .dock-actions:popover-open {
+    position-anchor: --reader-more; top: calc(anchor(bottom) + 10px); right: anchor(right);
+  }
+}
+@supports not selector(:popover-open) {
+  button.dock-more { display: none; }
+  .dock-actions { display: contents; }
+  .reader-site .primary-nav.reader-dock { --nav-count: 5; margin-right: 0; }
 }
 @media (hover: hover) { .dock-more:hover { background: var(--accent-fill); } }
 "#,
@@ -227,6 +254,15 @@ fn reader_actions(css: &mut String, breakpoint: &str) {
   --split-edge: max(var(--dock-edge),env(safe-area-inset-left),env(safe-area-inset-right),(100% - 390px) / 2);
   inset-inline: var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height));
   max-width: none;
+}
+.dock-actions:popover-open {
+  inset: auto var(--split-edge) calc(var(--dock-bottom) + var(--dock-height) + 10px) auto;
+}
+@supports (top: anchor(bottom)) {
+  .dock-actions:popover-open { bottom: calc(anchor(top) + 10px); right: anchor(right); }
+}
+@supports not selector(:popover-open) {
+  .reader-site .primary-nav.reader-dock { inset-inline: var(--split-edge); margin-inline: auto; }
 }
 }
 "#);

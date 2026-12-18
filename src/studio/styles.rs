@@ -2303,7 +2303,6 @@ body.studio:has([data-immersive]) #studio-workspace-error { z-index: 102; top: 5
 // Reuse the Reader's tangent mask, mirrored into the top right corner.
 // Rotate the decorative layer only so text stays selectable and upright.
 fn overview(css: &mut String) {
-    theme::nook::cut(css, ".studio-count-cut::before");
     css.push_str(r#"
 .studio-overview {
   display: grid; gap: var(--card-gap); margin-bottom: var(--stack-gap);
@@ -2312,8 +2311,6 @@ fn overview(css: &mut String) {
 .studio-counts {
   display: grid; gap: var(--card-gap); grid-template-columns: 1.22fr 1fr;
   grid-template-rows: repeat(2,var(--stat-height));
-  /* Keep the mask origin on a whole pixel at fractional grid widths. */
-  grid-template-columns: round(down, 53%, 1px) minmax(0, 1fr);
   font: 700 var(--meta-size)/1.3 var(--rounded);
 }
 .studio-count-main { position: relative; grid-row: span 2; }
@@ -2321,10 +2318,10 @@ fn overview(css: &mut String) {
   isolation: isolate; height: 100%; display: grid; align-content: space-between;
   padding: var(--inset); color: var(--paper);
 }
-.studio-count-cut::before {
-  --nook-w: var(--stat-badge); --nook-h: var(--stat-badge);
-  content: ""; position: absolute; inset: 0; z-index: -1;
-  rotate: 180deg; border-radius: var(--panel-radius); background: var(--dock-fill);
+.studio-count-shape {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  transform: scaleX(-1); border-radius: var(--panel-radius); overflow: hidden;
+  fill: var(--dock-fill);
 }
 .studio-count-main strong { font-size: var(--figure-size); line-height: 1; letter-spacing: -.04em; }
 .studio-count-main small { font-size: var(--meta-size); font-weight: 500; }
@@ -2333,7 +2330,7 @@ fn overview(css: &mut String) {
   display: grid; place-items: center; border-radius: 50%;
   background: var(--caramel); color: var(--surface);
 }
-@supports not (mask:linear-gradient(black,black)) { .studio-count-icon { display:none; } }
+
 .studio-count {
   display: grid; align-content: center; padding-inline: var(--inset);
   background: var(--surface); border-radius: var(--tile-radius);

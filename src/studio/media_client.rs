@@ -19,8 +19,6 @@ fn picker_kind(button: &Element) -> &'static str {
     }
 }
 
-const MAX_BATCH: u32 = 12;
-
 fn reveal_image(image: &Element) {
     if image.is_connected()
         && let Some(path) = image.parent_element().and_then(|a| a.get_attribute("href"))
@@ -183,7 +181,7 @@ impl Shell {
         self.invalidate();
         self.error("");
         self.posting.set(true);
-        status.set_text_content(Some("正在核对引用并删除…"));
+        status.set_text_content(Some("正在删除…"));
         let shell = self.clone();
         spawn_local(async move {
             let response = shell.receive(url, Some(data.into()), true, true).await;
@@ -228,26 +226,6 @@ impl Shell {
                 Ok((_, _, 404, _)) => "图片不存在，请刷新图库。",
                 Ok((_, _, 409, _)) => {
                     "图片正被操作或已更新，未删除。请刷新图库；若持续失败，请检查图片写入保护记录。"
-                }
-                Ok((_, _, code @ (422 | 503), _)) => {
-                    // The card can predate a save in a second tab. Avoid
-                    // leaving a stale “unused” badge after a rejected delete.
-                    if let Ok(Some(button)) = card.query_selector("[data-media-delete]") {
-                        let _ = button.set_attribute("disabled", "");
-                    }
-                    if let Ok(Some(label)) = card.query_selector("[data-usage=free]") {
-                        let _ = label.remove_attribute("data-usage");
-                        label.set_text_content(Some(if code == 422 {
-                            "使用中"
-                        } else {
-                            "引用待核实"
-                        }));
-                    }
-                    if code == 422 {
-                        "图片仍在使用，不能删除。请刷新图库查看引用。"
-                    } else {
-                        "未能核实引用或删除结果，请刷新图库后核对。"
-                    }
                 }
                 _ => "未能确认结果，请刷新图库后核对。",
             };
@@ -694,17 +672,13 @@ impl Upload {
             } else {
                 "上传图片"
             },
-            (1..=MAX_BATCH).contains(&n),
+            n > 0,
         );
-        if n == 0 || n > MAX_BATCH {
-            self.status.set_text_content(Some(&if n == 0 {
-                if avatar {
-                    "请选择一张 PNG 头像。".to_owned()
-                } else {
-                    format!("可多选，每批最多 {MAX_BATCH} 张。")
-                }
+        if n == 0 {
+            self.status.set_text_content(Some(if avatar {
+                "请选择一张 PNG 头像。"
             } else {
-                format!("已选 {n} 张，每批最多 {MAX_BATCH} 张，请分批选择。")
+                "可多选图片。"
             }));
             return Ok(());
         }
@@ -742,7 +716,7 @@ impl Upload {
         let files = self.input.files().ok_or("files")?;
         let rows = self.rows.query_selector_all("li")?;
         let n = files.length();
-        if !(1..=MAX_BATCH).contains(&n) || n != rows.length() {
+        if n == 0 || n != rows.length() {
             return Err("selection".into());
         }
         // The disabled file input is deliberately excluded. Set just one
@@ -765,9 +739,7 @@ impl Upload {
                 file.name()
             )));
             let mut stop = false;
-            let result = if file.size() > crate::image_format::MAX_FILE as f64 {
-                Outcome::Rejected("超过 10 MiB".to_owned())
-            } else {
+            let result = {
                 data.set_with_blob("image", &file)?;
                 match shell
                     .receive(url.clone(), Some(data.clone().into()), true, true)

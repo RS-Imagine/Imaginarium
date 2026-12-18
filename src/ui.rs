@@ -79,7 +79,7 @@ pub(crate) fn navigation(
     label: &str,
     class: &str,
     items: &[NavItem<'_>],
-    action: &NavItem<'_>,
+    actions: &[NavItem<'_>],
     list_marker: bool,
 ) -> Element {
     let count = items.len();
@@ -102,11 +102,28 @@ pub(crate) fn navigation(
             for item in items {
                 {link(item)}
             }
-            div { class: "dock-more",
-                a {
-                    class: "tap-link", href: "{action.href}", aria_label: "{action.label}",
-                    title: "{action.name}", aria_current: action.current,
-                    OutlineIcon { icon: action.icon }
+            if let [action] = actions {
+                // Keep the shortcut outside the direct-child lens track.
+                div { class: "dock-more",
+                    a {
+                        class: "tap-link", href: "{action.href}", aria_label: "{action.label}",
+                        title: "{action.name}", aria_current: action.current,
+                        OutlineIcon { icon: action.icon }
+                    }
+                }
+            } else if !actions.is_empty() {
+                button {
+                    class: "dock-more",
+                    r#type: "button", aria_label: "更多", title: "更多",
+                    "popovertarget": "dock-actions",
+                    span { aria_hidden: "true" }
+                }
+                div {
+                    class: "dock-actions",
+                    id: "dock-actions", "popover": "auto",
+                    for action in actions {
+                        {link(action)}
+                    }
                 }
             }
         }

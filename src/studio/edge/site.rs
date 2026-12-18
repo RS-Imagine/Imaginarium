@@ -381,7 +381,7 @@ async fn persist(
     source: Option<&str>,
 ) -> Result<super::media_usage::Commit> {
     use super::media_usage;
-    let mut refs = media_usage::images(&v.settings.about, &studio.origin)?;
+    let mut refs = media_usage::images(&v.settings.about)?;
     if let Some(id) = &v.settings.icon_id
         && let Some(source) = media_usage::icon_source(&studio.data, id).await?
     {

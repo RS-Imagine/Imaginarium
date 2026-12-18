@@ -258,9 +258,7 @@ fn render_markdown(
                     (true, Some(map)) => match map(&dest_url) {
                         Some(path) => Some(path.into()),
                         None => {
-                            return Err(
-                                "公开正文只支持 Studio 上传的图片，每篇最多引用 12 张不同图片。",
-                            );
+                            return Err("公开正文只支持 Studio 上传的图片。");
                         }
                     },
                     (true, None) => return Err("此处不支持发布图片。"),
