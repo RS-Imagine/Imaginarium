@@ -157,17 +157,8 @@ fn reader_assets() -> io::Result<()> {
         let mut css = theme::stylesheet_for(theme::Surface::Reader);
         theme::article_link_title(&mut css, "h2");
         fs::write(bundle.join("theme.css"), css)?;
-        // Fixed-size slots (146×44 or 40×40 plus 7px gap) stay anchored
-        // to the bottom left even when the SVG viewport has fractional size.
-        for (name, w, h) in [("nook.svg", 153, 51), ("nook-pair.svg", 47, 47)] {
-            fs::write(
-                bundle.join(name),
-                format!(
-                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><svg y="100%" overflow="visible"><path d="M0 -4096H4096V0H{}a20 20 0 0 1 -20 -20V-{}a20 20 0 0 0 -20 -20H20a20 20 0 0 1 -20 -20Z"/></svg></svg>"#,
-                    w + 20,
-                    h - 20
-                ),
-            )?;
+        for (name, svg) in theme::nook_masks() {
+            fs::write(bundle.join(name), svg)?;
         }
         let marker = theme::LIST_MARKER_PATH.trim_start_matches('/');
         fs::write(bundle.join(marker), theme::list_marker_stylesheet())?;

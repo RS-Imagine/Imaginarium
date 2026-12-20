@@ -76,10 +76,10 @@ pub(super) async fn archive(studio: &Studio, view: ReaderView) -> Result<Respons
                                     li { key: "{item.key}", class: if matches!(i, 1 | 2) && paired(items) { "nook-pair" } else { "" },
                                         if i < 3 {
                                             if let Some(file) = &item.cover {
-                                                {super::photo_nook(
+                                                {crate::reader::photo::photo_nook(
                                                     &format!("{}media/{file}", detail_path(Kind::Article, &item.key)),
                                                     &detail_path(Kind::Article, &item.key),
-                                                    &item.title, Kind::Article,
+                                                    &item.title, crate::reader::photo::PhotoKind::Article,
                                                     avatars.credit(Kind::Article, &item.key, &super::listed_authors(item, &site), &date.to_string()), false
                                                 )}
                                             }

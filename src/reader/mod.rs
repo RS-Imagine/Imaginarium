@@ -1,6 +1,7 @@
 //! Public document, navigation composition and reader-only panels. Never loads storage.
 pub(crate) mod article;
 pub(crate) mod calendar;
+pub(crate) mod photo;
 use crate::{
     content::{ABOUT_TITLE, ABOUT_URL, ARTICLES_URL, SITE_NAME, SITE_NAME_LANG},
     notes::SHORTS_URL,

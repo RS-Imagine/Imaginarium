@@ -15,7 +15,14 @@ use super::{
     repository::invalid_object,
     site,
 };
-use crate::{reader::ReaderView, site::SiteSettings, ui::SavedTime};
+use crate::{
+    reader::{
+        ReaderView,
+        photo::{PhotoKind, photo_nook},
+    },
+    site::SiteSettings,
+    ui::SavedTime,
+};
 use chrono::NaiveDate;
 use dioxus::prelude::*;
 use futures_util::{StreamExt, TryStreamExt, stream, try_join};
@@ -217,42 +224,6 @@ fn permanent_redirect(location: &str) -> Result<Response> {
     Ok(response)
 }
 
-/// Both viewport layouts render a single, linked cover. The author is its
-/// sibling: keyboard focus, text selection and author links remain independent.
-fn photo_nook(
-    src: &str,
-    href: &str,
-    heading: &str,
-    kind: Kind,
-    credit: Element,
-    hero: bool,
-) -> Element {
-    use crate::ui::{Glyph, OutlineIcon};
-    let icon = if kind == Kind::Article {
-        Glyph::Article
-    } else {
-        Glyph::Notes
-    };
-    let class = if hero {
-        "nook-frame nook-hero"
-    } else {
-        "nook-frame"
-    };
-    let loading = if hero { "eager" } else { "lazy" };
-    rsx! {
-        div { class,
-            a { class: "nook-photo", href: "{href}", aria_label: "{heading}",
-                span { class: "nook-cut",
-                    img { src: "{src}", loading, decoding: "async", alt: "" }
-                    span { class: "nook-tag", OutlineIcon { icon } {kind.label()} }
-                    span { class: "nook-caption", "{heading}" }
-                }
-            }
-            {credit}
-        }
-    }
-}
-
 fn credit_date(dates: PublishedDates) -> String {
     if let Some(day) = dates.article_day {
         return day.to_string();
@@ -294,7 +265,7 @@ fn featured_article(
             "阅读全文 →"
         };
         return rsx! {
-            {photo_nook(&format!("{path}media/{file}"), &path, caption, Kind::Article, credit, true)}
+            {photo_nook(&format!("{path}media/{file}"), &path, caption, PhotoKind::Article, credit, true)}
             div { class: if captioned { "feature-description has-caption" } else { "feature-description" }, {heading} }
         };
     }
@@ -324,7 +295,7 @@ fn featured_note(
     rsx! {
         article { class: "nook-highlight note-card", id: "note-{note.key}",
             span { id: "note:{note.key}", aria_hidden: "true" }
-            {photo_nook(source, &path, "查看短记 →", Kind::Short, credit, true)}
+            {photo_nook(source, &path, "查看短记 →", PhotoKind::Short, credit, true)}
             if !body.trim().is_empty() {
                 div { class: "prose markdown-body note-body", dangerous_inner_html: body }
             }
@@ -473,7 +444,7 @@ fn article_cards(
                         {photo_nook(
                             &format!("{}media/{file}",detail_path(Kind::Article,&entry.key)),
                             &detail_path(Kind::Article,&entry.key),
-                            "阅读全文 →",Kind::Article,
+                            "阅读全文 →",PhotoKind::Article,
                             avatars.credit(Kind::Article,&entry.key,&listed_authors(entry,site),&credit_date(entry.dates)),false
                         )}
                     }

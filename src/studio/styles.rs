@@ -1438,6 +1438,10 @@ fn controls(css: &mut String) {
   width: max-content; max-width: min(21rem,90vw); max-height: 40dvh; overflow: auto;
   padding: .625rem .875rem; border-radius: var(--nook-radius); color: var(--ink); line-height: 1.7;
 }
+.studio-media-usage-list { margin: 0; padding: 0; list-style: none; }
+.studio-media-usage-list li { display: flex; align-items: baseline; gap: .625rem; overflow-wrap: anywhere; }
+.studio-media-usage-list li small { white-space: nowrap; }
+.studio-media-usage-list a { color: var(--accent); text-decoration: underline; }
 @supports (anchor-scope: --usage) and (bottom: anchor(top)) {
   .studio-media-usage-panel {
     position-anchor: --usage; inset: auto; margin: 0; bottom: anchor(top); left: anchor(left);

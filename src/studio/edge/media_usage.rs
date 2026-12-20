@@ -1,6 +1,9 @@
 //! One private reference graph per request, not a query per image. Current
 //! pointers only: an abandoned body or an old snapshot is not a live link.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use futures_util::{future::try_join_all, try_join};
 use pulldown_cmark::{Event, Tag};
@@ -25,9 +28,37 @@ const AUTHORS: &str = "studio/v1/author-avatar/";
 
 type Metadata = HashMap<String, String>;
 pub(super) const INDEX_METADATA_BUDGET: usize = 1900;
-pub(super) type Usage = BTreeMap<&'static str, usize>;
+/// Titles are private metadata, shared across an article's references.
+#[derive(Clone)]
+pub(super) struct ArticleUsage {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) published: bool,
+}
 
-// Coordinate concurrent mutations without blocking deletion of referenced files.
+#[derive(Clone, Default)]
+pub(super) struct Usage {
+    pub(super) articles: Vec<Rc<ArticleUsage>>,
+    pub(super) other: BTreeMap<&'static str, usize>,
+}
+
+impl Usage {
+    pub(super) fn count(&self) -> usize {
+        self.articles.len() + self.other.values().sum::<usize>()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.articles.is_empty() && self.other.is_empty()
+    }
+}
+
+enum Source {
+    Article(Rc<ArticleUsage>),
+    Other(&'static str),
+}
+
+// Coordinate concurrent mutations. The deletion intent stays registered until
+// the current references are checked and the removal is acknowledged.
 const WRITES: &str = "studio/v1/control/media/write/";
 const DELETES: &str = "studio/v1/control/media/delete/";
 const BUSY: &str =
@@ -247,17 +278,19 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    fn add(&mut self, label: &'static str, keys: &[String]) -> Result<()> {
+    fn add(&mut self, source: Source, keys: &[String], only: Option<&str>) -> Result<()> {
         for key in keys {
-            let file = MediaRef::from_snapshot_key(key)
-                .ok_or_else(invalid_object)?
-                .filename();
-            *self
-                .files
-                .entry(file)
-                .or_default()
-                .entry(label)
-                .or_default() += 1;
+            let image = MediaRef::from_snapshot_key(key).ok_or_else(invalid_object)?;
+            // A delete needs definitive emptiness for only one file. Still
+            // validate metadata even when it describes a different file.
+            if only.is_some_and(|expected| expected != key) {
+                continue;
+            }
+            let usage = self.files.entry(image.filename()).or_default();
+            match &source {
+                Source::Article(row) => usage.articles.push(row.clone()),
+                Source::Other(label) => *usage.other.entry(label).or_default() += 1,
+            }
             if self.files.len() > 16384 {
                 return Err(invalid_object());
             }
@@ -266,12 +299,34 @@ impl Scan {
     }
 
     pub(super) fn usage(&self, file: &str) -> Usage {
-        self.files.get(file).cloned().unwrap_or_default()
+        let mut usage = self.files.get(file).cloned().unwrap_or_default();
+        usage.articles.sort_unstable_by(|a, b| {
+            a.title
+                .cmp(&b.title)
+                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| b.published.cmp(&a.published))
+        });
+        usage
+    }
+
+    fn has_references(&self) -> bool {
+        self.files.values().any(|usage| !usage.is_empty())
     }
 }
+
 pub(super) async fn read(studio: &Studio) -> Result<Scan> {
+    scan(studio, None).await
+}
+
+pub(super) async fn referenced(studio: &Studio, image: MediaRef<'_>) -> Result<bool> {
+    scan(studio, Some(&image.snapshot_key()))
+        .await
+        .map(|scan| scan.has_references())
+}
+
+async fn scan(studio: &Studio, only: Option<&str>) -> Result<Scan> {
     let (mut roots, draft, live) = try_join!(
-        try_join_all([DRAFTS, GATES, AUTHORS].map(|prefix| list(studio, prefix))),
+        try_join_all([DRAFTS, GATES, AUTHORS].map(|prefix| list(studio, prefix, only))),
         site::gallery_settings(studio, false),
         site::gallery_settings(studio, true)
     )?;
@@ -282,7 +337,10 @@ pub(super) async fn read(studio: &Studio) -> Result<Scan> {
     );
     for other in roots {
         for (file, usage) in other.files {
-            scan.files.entry(file).or_default().extend(usage);
+            let entry = scan.files.entry(file).or_default();
+            entry.articles.extend(usage.articles);
+            // Different roots have disjoint source kinds.
+            entry.other.extend(usage.other);
         }
     }
     let mut icons = HashMap::new();
@@ -293,14 +351,14 @@ pub(super) async fn read(studio: &Studio) -> Result<Scan> {
         let Some((_, settings)) = row else {
             continue;
         };
-        scan.add(about, &images(&settings.about)?.all)?;
+        scan.add(Source::Other(about), &images(&settings.about)?.all, only)?;
         if let Some(id) = settings.icon_id {
             if !icons.contains_key(&id) {
                 let source = icon_source(&studio.data, &id).await?;
                 icons.insert(id.clone(), source);
             }
             if let Some(source) = &icons[&id] {
-                scan.add(icon, std::slice::from_ref(source))?;
+                scan.add(Source::Other(icon), std::slice::from_ref(source), only)?;
             }
         }
     }
@@ -309,7 +367,7 @@ pub(super) async fn read(studio: &Studio) -> Result<Scan> {
 
 // Older pointers may lack indexes. Read their authoritative content within
 // bounded work; any failed, malformed or partial scan disables removal.
-async fn list(studio: &Studio, prefix: &'static str) -> Result<Scan> {
+async fn list(studio: &Studio, prefix: &'static str, only: Option<&str>) -> Result<Scan> {
     let mut scan = Scan::default();
     let mut cursor: Option<String> = None;
     let mut seen = BTreeSet::new();
@@ -348,7 +406,7 @@ async fn list(studio: &Studio, prefix: &'static str) -> Result<Scan> {
                 };
                 // Removed bylines can still serve a historical article's avatar.
                 if let Some(image) = profile.image {
-                    scan.add("作者头像", &[image])?;
+                    scan.add(Source::Other("作者头像"), &[image], only)?;
                 }
             } else {
                 let (segment, raw) = relative.split_once('/').ok_or_else(invalid_object)?;
@@ -366,6 +424,7 @@ async fn list(studio: &Studio, prefix: &'static str) -> Result<Scan> {
                 if !valid_id(id) {
                     return Err(invalid_object());
                 }
+                let mut title = meta.remove("title");
                 let refs: Vec<String> = if let Some(json) = meta.remove("image_refs") {
                     serde_json::from_str(&json).map_err(|_| invalid_object())?
                 } else {
@@ -377,6 +436,7 @@ async fn list(studio: &Studio, prefix: &'static str) -> Result<Scan> {
                             .await?
                             .ok_or_else(invalid_object)?;
                         bytes += snapshot.fields.markdown.len();
+                        title = Some(snapshot.fields.title);
                         snapshot.images
                     } else {
                         let draft = studio
@@ -385,16 +445,22 @@ async fn list(studio: &Studio, prefix: &'static str) -> Result<Scan> {
                             .await?
                             .ok_or_else(invalid_object)?;
                         bytes += draft.fields.markdown.len();
+                        title = Some(draft.fields.title);
                         images(&draft.fields.markdown)?.all
                     }
                 };
-                let label = match (kind, published) {
-                    (Kind::Article, false) => "文章 · 草稿",
-                    (Kind::Article, true) => "文章 · 已发布",
-                    (Kind::Short, false) => "短记 · 草稿",
-                    (Kind::Short, true) => "短记 · 已发布",
+                let source = match (kind, published) {
+                    (Kind::Article, _) => Source::Article(Rc::new(ArticleUsage {
+                        id: id.to_owned(),
+                        title: title
+                            .filter(|value| !value.trim().is_empty())
+                            .unwrap_or_else(|| "未命名文章".to_owned()),
+                        published,
+                    })),
+                    (Kind::Short, false) => Source::Other("短记 · 草稿"),
+                    (Kind::Short, true) => Source::Other("短记 · 已发布"),
                 };
-                scan.add(label, &refs)?;
+                scan.add(source, &refs, only)?;
             }
             if legacy > 96 || bytes > 8 * 1024 * 1024 {
                 return Err(invalid_object());

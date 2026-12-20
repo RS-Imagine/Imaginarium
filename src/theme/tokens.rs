@@ -171,6 +171,7 @@ pub(super) fn append(css: &mut String) {
     palette(css, ":root:not([data-theme=light])", "dark", DARK);
     css.push_str("}\n");
 
+    let px = |size| format!("{size}px");
     super::rule(
         css,
         ":root",
@@ -189,11 +190,11 @@ pub(super) fn append(css: &mut String) {
             ("--day-radius", "11px"),
             ("--photo-hero", "34px"),
             ("--photo-detail", "38px"),
-            ("--nook-radius", "20px"),
-            ("--nook-gap", "7px"),
-            ("--author-width", "146px"),
-            ("--author-height", "44px"),
-            ("--nook-avatar", "40px"),
+            ("--nook-radius", &px(super::nook::RADIUS)),
+            ("--nook-gap", &px(super::nook::GAP)),
+            ("--author-width", &px(super::nook::AUTHOR_WIDTH)),
+            ("--author-height", &px(super::nook::AUTHOR_HEIGHT)),
+            ("--nook-avatar", &px(super::nook::AVATAR)),
             ("--card-gap", "10px"),
             ("--stack-gap", "22px"),
             ("--column-gap", "24px"),

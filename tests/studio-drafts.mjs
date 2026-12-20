@@ -39,6 +39,17 @@ test("Studio draft lifecycle", async (t) => {
     return text;
   }
 
+  async function multipart(path, data, status = 200) {
+    const post = new Request(origin, {method: "POST", body: data});
+    const response = await mf.dispatchFetch(origin + path, {
+      method: "POST", headers: {origin, cookie, "content-type": post.headers.get("content-type")},
+      body: await post.arrayBuffer(), redirect: "manual",
+    });
+    const text = await response.text();
+    assert.equal(response.status, status, `${path}: ${text.slice(-250)}`);
+    return text;
+  }
+
   // The sign-in page can use the shared Studio stylesheet before authentication.
   const cssURL = origin + "/studio/theme.css";
   const css = await mf.dispatchFetch(cssURL);
@@ -124,7 +135,7 @@ test("Studio draft lifecycle", async (t) => {
   }
   assert.equal((await bucket.list({ prefix: "studio/v1/control/draft/" })).objects.length, 0);
 
-  await t.test("gallery preserves originals and allows deleting published references", async () => {
+  await t.test("gallery preserves originals and prevents removing current references", async () => {
     const paths = [];
     for (let i = 0; i < 13; i++) {
       const data = new FormData();
@@ -133,13 +144,7 @@ test("Studio draft lifecycle", async (t) => {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="100">' +
         (i ? "" : " ".repeat(11 * 1024 * 1024)) + "</svg>";
       data.set("image", new File([svg], "art.svg", {type: "image/svg+xml"}));
-      const post = new Request(origin, {method: "POST", body: data});
-      const upload = await mf.dispatchFetch(origin + "/studio/media", {
-        method: "POST", headers: {origin, cookie, "content-type": post.headers.get("content-type")},
-        body: await post.arrayBuffer(), redirect: "manual",
-      });
-      const path = await upload.text();
-      assert.equal(upload.status, 200, path.slice(-250));
+      const path = await multipart("/studio/media", data);
       paths.push(path);
       if (!i) {
         const original = await mf.dispatchFetch(origin + path, {headers: {cookie}});
@@ -149,6 +154,14 @@ test("Studio draft lifecycle", async (t) => {
         assert.ok(await original.text() === svg);
       }
     }
+    const target = paths[12];
+    const galleryPath = "/studio/media?q=" + target.split("/").pop();
+    const free = await request(galleryPath);
+    assert.match(free, /data-usage="free"/);
+    const form = free.match(/<form class="studio-media-delete".*?<\/form>/s)[0];
+    const version = form.match(/name="version"[^>]*value="([^"]+)"/)[1];
+    const deletion = {csrf, path: target, action: "delete", version};
+
     const id = randomBytes(16).toString("hex");
     const fields = {
       csrf, title: "图库", slug: "gallery", summary: "测试", date: "2026/06/12",
@@ -167,15 +180,96 @@ test("Studio draft lifecycle", async (t) => {
     assert.match(published.headers.get("cache-control"), /private, max-age=60/);
     const headers = {"If-None-Match": published.headers.get("etag")};
     assert.equal((await mf.dispatchFetch(origin + publicPath, {headers})).status, 304);
-    const gallery = await request("/studio/media?q=" + paths[12].split("/").pop());
-    assert.doesNotMatch(gallery, /只能删除未引用|暂停删除/);
-    const form = gallery.match(/<form class="studio-media-delete".*?<\/form>/gs)
-      .find(row => row.includes(paths[12]));
-    const version = form.match(/name="version"[^>]*value="([^"]+)"/)[1];
-    await request("/studio/media", {csrf, path: paths[12], action: "delete", version});
-    await request(paths[12], undefined, 404);
+    const nextId = randomBytes(16).toString("hex");
+    const otherFields = {csrf, title: "另一篇文章", markdown: `[原图](${target})`};
+    await request("/studio/articles/new", {...otherFields, draft_id: nextId});
+    const otherEdit = `/studio/articles/${nextId}/edit`;
+    await request(edit, {...fields, title: "图库待发布", revision: 2});
+
+    const gallery = await request(galleryPath);
+    assert.match(gallery, /使用中 · 3 处/);
+    assert.ok(gallery.includes(`href="${edit}">图库</a>`));
+    assert.ok(gallery.includes(`href="${edit}">图库待发布</a>`));
+    assert.ok(gallery.includes(`href="${otherEdit}">另一篇文章</a>`));
+    assert.match(gallery, />图库<\/a><small[^>]*>已发布/);
+    assert.match(gallery, />图库待发布<\/a><small[^>]*>草稿/);
+    assert.match(gallery, /disabled[^>]*aria-label="图片正在使用，不能删除"/);
+    assert.doesNotMatch(gallery, /class="studio-media-delete"/);
+    // A tab opened before publication may still offer its old confirmation.
+    assert.match(await request("/studio/media", deletion, 422), /仍被引用/);
+    await request(target);
+    assert.equal((await mf.dispatchFetch(origin + publicPath, {headers})).status, 304);
+
+    await request(edit, {...fields, revision: 3, markdown: "无图片"});
+    await request(otherEdit, {...otherFields, revision: 1, markdown: "无链接"});
+    assert.match(await request(galleryPath), /使用中 · 1 处/);
+    await request("/studio/media", deletion, 422); // Published copy remains.
+    const shortId = randomBytes(16).toString("hex");
+    const short = {csrf, draft_id: shortId, markdown: `![图](${target})`};
+    await request("/studio/shorts/new", short);
+    await request(`/studio/articles/${id}/publication`, {csrf, generation: 1, action: "withdraw"});
+    assert.match(await request(galleryPath), /短记 · 草稿 × 1/);
+    await request("/studio/media", deletion, 422);
+
+    const settings = {csrf, title: "山海集", headline: "测试", reading_font: "sans",
+      subtitle: "", description: "", footer: "", default_author: ""};
+    await request("/studio/settings", {...settings, revision: 1, about: `[原图](${target})`});
+    await request(`/studio/shorts/${shortId}/edit`, {csrf, revision: 1, markdown: "无图片", delete: 0});
+    assert.match(await request(galleryPath), /关于 · 草稿 × 1/);
+    await request("/studio/media", deletion, 422);
+    await request("/studio/settings", {...settings, revision: 2, about: ""});
+
+    // A damaged index must never be treated as an empty reference graph.
+    const damaged = "studio/v1/drafts/articles/not-a-draft";
+    await bucket.put(damaged, "{}");
+    assert.match(await request(galleryPath), /暂时无法核实引用/);
+    await request("/studio/media", deletion, 503);
+    await request(target);
+    await bucket.delete(damaged);
+    assert.match(await request(galleryPath), /data-usage="free"/);
+    await request("/studio/media", deletion);
+    await request(target, undefined, 404);
     assert.equal((await mf.dispatchFetch(origin + publicPath, {headers})).status, 404);
-    await request(edit, {...fields, revision: 2});
+    assert.equal((await bucket.list({prefix: "studio/v1/control/media/"})).objects.length, 0);
+  });
+
+  await t.test("gallery protects a shared avatar and both site icon versions", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==", "base64");
+    const data = new FormData();
+    data.set("csrf", csrf);
+    data.set("pick", "avatar");
+    data.set("image", new File([png], "avatar.png", {type: "image/png"}));
+    const path = await multipart("/studio/media", data);
+    const gallery = "/studio/media?q=" + path.split("/").pop();
+    const version = (await request(gallery)).match(/name="version"[^>]*value="([^"]+)"/)[1];
+    const deletion = {csrf, path, action: "delete", version};
+
+    const name = "图库验证员";
+    await request("/studio/authors", {csrf, action: "add", name});
+    const authorVersion = async () => {
+      const list = await request("/studio/authors");
+      const record = list.match(/<form [^>]*>[^<]*<input[^>]*name="csrf".*?<\/form>/gs)
+        .find(row => row.includes(`name="name" value="${name}"`) && row.includes('name="version"'));
+      return record.match(/name="version"[^>]*value="([^"]+)"/)[1];
+    };
+    await request("/studio/authors", {csrf, action: "save", name, image_url: path, version: await authorVersion()});
+    assert.match(await request(gallery), /作者头像 × 1/);
+    await request("/studio/media", deletion, 422);
+
+    const icon = new FormData();
+    icon.set("csrf", csrf);
+    icon.set("revision", "3");
+    icon.set("source", path);
+    await multipart("/studio/settings/icon", icon, 303);
+    await request("/studio/settings/publish", {csrf, revision: 4, public_revision: 0});
+    await request("/studio/authors", {csrf, action: "save", name, image_url: "", version: await authorVersion()});
+    assert.match(await request(gallery), /网站图标 · 草稿 × 1/);
+    assert.match(await request(gallery), /网站图标 · 已发布 × 1/);
+    await request("/studio/settings/icon/reset", {csrf, revision: 4});
+    await request("/studio/media", deletion, 422);
+    await request("/studio/settings/publish", {csrf, revision: 5, public_revision: 4});
+    await request("/studio/media", deletion);
+    await request(path, undefined, 404);
   });
 
   await t.test("publication dates precede draft key order across pages", async () => {

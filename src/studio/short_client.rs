@@ -86,15 +86,7 @@ impl Shell {
             .and_then(|list| list.get_attribute("data-list"))
             .and_then(|href| self.target(&href))
         {
-            self.load(
-                url,
-                None,
-                Load {
-                    search: true,
-                    refresh: true,
-                    ..Load::default()
-                },
-            );
+            self.load(url, None, Load::read(ReadAction::RefreshShorts));
         }
     }
 

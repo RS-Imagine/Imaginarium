@@ -2,6 +2,28 @@
 //! over its picture. The two convex arcs are tangent to the cut's inner arc.
 use super::rule;
 
+pub(super) const RADIUS: u16 = 20;
+pub(super) const GAP: u16 = 7;
+pub(super) const AUTHOR_WIDTH: u16 = 146;
+pub(super) const AUTHOR_HEIGHT: u16 = 44;
+pub(super) const AVATAR: u16 = 40;
+
+/// Match the CSS mask when a browser needs the SVG fallback. Fixed-size
+/// slots retain their bottom-left anchor at fractional viewport sizes.
+pub fn masks() -> [(&'static str, String); 2] {
+    [
+        ("nook.svg", AUTHOR_WIDTH, AUTHOR_HEIGHT),
+        ("nook-pair.svg", AVATAR, AVATAR),
+    ].map(|(name, width, height)| {
+        let edge = width + GAP + RADIUS;
+        let top = height + GAP - RADIUS;
+        let r = RADIUS;
+        (name, format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><svg y="100%" overflow="visible"><path d="M0 -4096H4096V0H{edge}a{r} {r} 0 0 1 -{r} -{r}V-{top}a{r} {r} 0 0 0 -{r} -{r}H{r}a{r} {r} 0 0 1 -{r} -{r}Z"/></svg></svg>"#,
+        ))
+    })
+}
+
 /// The caller chooses the slot size (--nook-w, --nook-h), not the outer width.
 /// Keep the outer corners on the element's own border radius.
 pub(crate) fn cut(css: &mut String, selector: &str) {

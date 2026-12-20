@@ -1,6 +1,8 @@
 //! Same-document Studio navigation. The Rust Worker still owns rendering and authorization.
 #[path = "../content_switch.rs"]
 mod content_switch;
+#[path = "editor_client.rs"]
+mod editor_client;
 #[path = "editor_tools.rs"]
 mod editor_tools;
 #[path = "media_client.rs"]
@@ -40,21 +42,78 @@ enum MarkdownModule {
     Unavailable,
 }
 
-#[derive(Default)]
+enum ReadAction {
+    Open,
+    ArticlePreview,
+    CloseShort,
+    Filter,
+    RefreshShorts,
+}
+
+enum LoadAction {
+    Read(ReadAction),
+    SaveDraft { auto: bool },
+    PublishDraft(Release),
+    WithdrawDraft,
+    DeleteDraft,
+    Logout,
+    Submit(Option<Release>),
+}
+
 struct Load {
-    posting: bool,
-    search: bool,
-    refresh: bool,
-    close_short: bool,
-    article_preview: bool,
-    withdraw: bool,
-    deleting: bool,
-    draft: bool,
-    auto: bool,
-    logout: bool,
-    release: Option<Release>,
+    action: LoadAction,
     submitter: Option<HtmlElement>,
     confirmation: Option<&'static str>,
+}
+
+impl LoadAction {
+    fn release(&self) -> Option<&Release> {
+        match self {
+            Self::PublishDraft(release) | Self::Submit(Some(release)) => Some(release),
+            _ => None,
+        }
+    }
+
+    fn posting(&self) -> bool {
+        !matches!(self, Self::Read(_))
+    }
+    fn search(&self) -> bool {
+        matches!(
+            self,
+            Self::Read(ReadAction::Filter | ReadAction::RefreshShorts)
+        )
+    }
+    fn refresh(&self) -> bool {
+        matches!(self, Self::Read(ReadAction::RefreshShorts))
+    }
+    fn draft(&self) -> bool {
+        matches!(
+            self,
+            Self::SaveDraft { .. } | Self::PublishDraft(_) | Self::WithdrawDraft
+        )
+    }
+    fn saving(&self) -> bool {
+        matches!(self, Self::SaveDraft { .. })
+    }
+    fn auto(&self) -> bool {
+        matches!(self, Self::SaveDraft { auto: true })
+    }
+    fn withdraw(&self) -> bool {
+        matches!(self, Self::WithdrawDraft)
+    }
+    fn deleting(&self) -> bool {
+        matches!(self, Self::DeleteDraft)
+    }
+}
+
+impl Load {
+    fn read(action: ReadAction) -> Self {
+        Self {
+            action: LoadAction::Read(action),
+            submitter: None,
+            confirmation: None,
+        }
+    }
 }
 
 // Keep the native label, focus and button dimensions. The request owns its
@@ -75,16 +134,6 @@ impl Drop for PendingButton {
         let _ = self.0.remove_attribute("aria-disabled");
     }
 }
-
-const EDITOR_FIELDS: &[&str] = &[
-    "draft-title",
-    "draft-date",
-    "draft-updated",
-    "draft-slug",
-    "draft-markdown",
-    "draft-summary",
-    "draft-authors",
-];
 
 struct Shell {
     myself: Weak<Shell>,
@@ -311,32 +360,6 @@ pub fn start_studio(load_markdown: Function) -> Result<()> {
 }
 
 impl Shell {
-    fn dirty(&self) -> bool {
-        let Some(form) = self.doc.get_element_by_id("studio-edit-form") else {
-            return false;
-        };
-        form.has_attribute("data-uncommitted")
-            || ["draft-title", "draft-date", "draft-updated", "draft-slug"]
-                .iter()
-                .any(|id| {
-                    self.doc
-                        .get_element_by_id(id)
-                        .and_then(|x| x.dyn_into::<HtmlInputElement>().ok())
-                        .is_some_and(|x| x.value() != x.default_value())
-                })
-            || ["draft-markdown", "draft-summary", "draft-authors"]
-                .iter()
-                .any(|id| {
-                    self.doc
-                        .get_element_by_id(id)
-                        .and_then(|x| x.dyn_into::<HtmlTextAreaElement>().ok())
-                        .is_some_and(|x| {
-                            x.default_value()
-                                .is_ok_and(|baseline| x.value() != baseline)
-                        })
-                })
-    }
-
     fn changed_form(&self) -> bool {
         self.doc
             .query_selector("#main form[data-im-changed]")
@@ -362,34 +385,6 @@ impl Shell {
                 .win
                 .confirm_with_message("当前表单有未保存的修改。确定放弃并切换吗？")
                 .unwrap_or(false)
-    }
-
-    fn may_leave(&self) -> bool {
-        !self.dirty()
-            || self
-                .win
-                .confirm_with_message(
-                    "当前稿件有未保存的修改。确定放弃并切换吗？选「取消」可留在这里保存。",
-                )
-                .unwrap_or(false)
-    }
-
-    fn editor_values(&self) -> Vec<(&'static str, String)> {
-        EDITOR_FIELDS
-            .iter()
-            .copied()
-            .filter_map(|id| {
-                let el = self.doc.get_element_by_id(id)?;
-                let value = el
-                    .dyn_ref::<HtmlInputElement>()
-                    .map(HtmlInputElement::value)
-                    .or_else(|| {
-                        el.dyn_ref::<HtmlTextAreaElement>()
-                            .map(HtmlTextAreaElement::value)
-                    })?;
-                Some((id, value))
-            })
-            .collect()
     }
 
     fn target(&self, href: &str) -> Option<Url> {
@@ -572,12 +567,15 @@ impl Shell {
                 self.load(
                     url,
                     None,
-                    Load {
-                        search,
-                        close_short,
-                        article_preview: editor.is_some(),
-                        ..Load::default()
-                    },
+                    Load::read(if search {
+                        ReadAction::Filter
+                    } else if close_short {
+                        ReadAction::CloseShort
+                    } else if editor.is_some() {
+                        ReadAction::ArticlePreview
+                    } else {
+                        ReadAction::Open
+                    }),
                 );
             }
         } else if self.posting.get() || !self.may_navigate(None) {
@@ -764,21 +762,33 @@ impl Shell {
             _ if path.ends_with("/publication") => Some("#studio-withdraw-confirmation"),
             _ => None,
         };
+        let action = if !posting {
+            LoadAction::Read(if search {
+                ReadAction::Filter
+            } else {
+                ReadAction::Open
+            })
+        } else if logout {
+            LoadAction::Logout
+        } else if deleting {
+            LoadAction::DeleteDraft
+        } else if withdraw {
+            LoadAction::WithdrawDraft
+        } else if draft {
+            match release {
+                Some(release) => LoadAction::PublishDraft(release),
+                None => LoadAction::SaveDraft { auto },
+            }
+        } else {
+            LoadAction::Submit(release)
+        };
         self.load(
             url,
             body,
             Load {
-                posting,
-                search,
-                draft,
+                action,
                 submitter,
                 confirmation,
-                withdraw,
-                deleting,
-                auto,
-                logout,
-                release,
-                ..Load::default()
             },
         );
         Ok(())
@@ -921,128 +931,38 @@ impl Shell {
         }
     }
 
-    fn article_form(&self) -> Option<HtmlFormElement> {
-        self.doc
-            .get_element_by_id("studio-edit-form")
-            .filter(|form| form.has_attribute("data-autosave"))
-            .and_then(|form| form.dyn_into().ok())
-    }
-
-    fn autosave_status(&self, message: &str) {
-        if let Some(element) = self
-            .doc
-            .get_element_by_id("studio-autosave-status")
-            .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-        {
-            element.set_text_content(Some(message));
-            element.set_hidden(message.is_empty());
-        }
-    }
-
-    fn cancel_autosave(&self) {
-        if let Some(id) = self.autosave_timer.take() {
-            self.win.clear_timeout_with_handle(id);
-        }
-    }
-
-    fn schedule_autosave(&self) {
-        self.cancel_autosave();
-        if self.posting.get()
-            || self.composing.get()
-            || self.autosave_blocked.get()
-            || !self.dirty()
-            || self.article_form().is_none()
-        {
-            return;
-        }
-        self.autosave_status("有未保存修改。");
-        if let Some(callback) = self.autosave_callback.borrow().as_ref()
-            && let Ok(timer) = self
-                .win
-                .set_timeout_with_callback_and_timeout_and_arguments_0(
-                    callback.as_ref().unchecked_ref(),
-                    1500,
-                )
-        {
-            self.autosave_timer.set(Some(timer));
-        }
-    }
-
-    fn save_editor(self: &Rc<Self>, auto: bool) -> bool {
-        if self.posting.get() || self.composing.get() {
-            return false;
-        }
-        let Some(form) = self
-            .doc
-            .get_element_by_id("studio-edit-form")
-            .and_then(|form| form.dyn_into::<HtmlFormElement>().ok())
-        else {
-            return false;
-        };
-        if !form.check_validity() {
-            if auto {
-                let reason = self
-                    .doc
-                    .get_element_by_id("draft-markdown")
-                    .and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
-                    .and_then(|body| body.validation_message().ok())
-                    .filter(|s| !s.is_empty());
-                self.autosave_status(reason.as_deref().unwrap_or("请补齐必填项后再自动保存。"));
-            } else {
-                if form.has_attribute("data-immersive") {
-                    self.markdown_action("immersive");
-                }
-                form.report_validity();
-            }
-            return false;
-        }
-        if !auto {
-            self.autosave_blocked.set(false);
-        }
-        let Some(url) = self.target(&form.get_attribute("action").unwrap_or_default()) else {
-            return false;
-        };
-        self.send_form(&form, url, None, auto).is_ok()
-    }
-
-    fn auto_error(&self, message: &str) {
-        self.autosave_blocked.set(true);
-        self.queued_navigation.borrow_mut().take();
-        self.autosave_status("自动保存未完成；请保留当前输入并手动重试。");
-        self.error(message);
-    }
-
     fn load(self: &Rc<Self>, url: Url, body: Option<JsValue>, mode: Load) {
         self.cancel_search_timer();
         self.cancel_autosave();
         self.invalidate();
         self.error("");
-        self.status(if let Some(release) = &mode.release {
+        self.status(if let Some(release) = mode.action.release() {
             release.start(&self.doc);
             "正在发布。"
-        } else if mode.posting {
+        } else if mode.action.posting() {
             "正在提交。"
         } else {
             "正在加载。"
         });
-        self.posting.set(mode.posting);
+        self.posting.set(mode.action.posting());
         self.edited_while_posting.set(false);
-        self.active_draft_save
-            .set(mode.draft && !mode.withdraw && mode.release.is_none());
-        if mode.withdraw {
+        self.active_draft_save.set(mode.action.saving());
+        if mode.action.withdraw() {
             self.autosave_status("正在取消发布。");
-        } else if mode.draft && mode.release.is_none() {
+        } else if mode.action.saving() {
             self.autosave_status("正在保存。");
         }
         let s = self.clone();
         let version = self.generation.get();
-        let list_only = mode.search && self.short_list().is_some();
+        let list_only = mode.action.search() && self.short_list().is_some();
         self.short_list_read.set(list_only);
         // Use delayed feedback for all clean reads, including editor, preview
         // and pagination. Never obscure an active search box or unsaved input.
-        if !mode.posting && !mode.refresh && (list_only || (!self.dirty() && !self.changed_form()))
+        if !mode.action.posting()
+            && !mode.action.refresh()
+            && (list_only || (!self.dirty() && !self.changed_form()))
         {
-            let results = if mode.search {
+            let results = if mode.action.search() {
                 self.doc
                     .query_selector(
                         ".studio-list-surface > :is(.studio-draft-list, div.studio-empty)",
@@ -1064,7 +984,7 @@ impl Shell {
             } else {
                 None
             };
-            if !mode.search || results.is_some() {
+            if !mode.action.search() || results.is_some() {
                 let path = url.pathname();
                 let layout = match path.as_str() {
                     STUDIO_URL | "/studio/" | "/studio/articles" => "drafts",
@@ -1096,8 +1016,8 @@ impl Shell {
                 ));
             }
         }
-        if !mode.auto
-            && mode.release.is_none()
+        if !mode.action.auto()
+            && mode.action.release().is_none()
             && self.feedback.borrow().is_none()
             && let Some(main) = self.doc.get_element_by_id("main")
         {
@@ -1110,7 +1030,7 @@ impl Shell {
         let before = self.editor_values();
         spawn_local(async move {
             let url_path = url.pathname();
-            let result = s.receive(url, body, mode.posting, false).await;
+            let result = s.receive(url, body, mode.action.posting(), false).await;
             drop(pending);
             if version != s.generation.get() {
                 return;
@@ -1129,21 +1049,21 @@ impl Shell {
                         .is_some_and(|(_, old)| value != old)
                 })
                 .collect();
-            if !mode.posting && !list_only && !newer.is_empty() {
+            if !mode.action.posting() && !list_only && !newer.is_empty() {
                 s.error("加载期间稿件有新输入，已保留在当前编辑器。");
                 s.schedule_autosave();
                 return;
             }
             // A slow settings / upload response must not erase subsequent edits.
             let focused = mode
-                .release
-                .as_ref()
+                .action
+                .release()
                 .is_some_and(|release| release.focused(&s.doc));
-            let outcome = if mode.posting
-                && !mode.draft
-                && !mode.logout
+            let outcome = if mode.action.posting()
+                && !mode.action.draft()
+                && !matches!(mode.action, LoadAction::Logout)
                 && s.edited_while_posting.get()
-                && !mode.release.as_ref().is_some_and(Release::site)
+                && !mode.action.release().is_some_and(Release::site)
             {
                 Err("提交期间有新输入，已保留在当前页面。请核对提交结果。".into())
             } else {
@@ -1152,34 +1072,34 @@ impl Shell {
                     Err(_) => Err("网络请求未完成，当前输入已保留。请核对最近版本后重试。".into()),
                 }
             };
-            if !mode.refresh {
+            if !mode.action.refresh() {
                 s.status("");
             }
             if outcome.is_ok()
-                && mode.posting
-                && (mode.draft || url_path.ends_with("/publication"))
-                && !mode.release.as_ref().is_some_and(|release| release.quick)
+                && mode.action.posting()
+                && (mode.action.draft() || url_path.ends_with("/publication"))
+                && !mode.action.release().is_some_and(|release| release.quick)
             {
                 s.refresh_short_list();
             }
-            if let Some(release) = &mode.release {
-                let _ = release.finish(&s, outcome.is_ok(), focused, mode.draft);
+            if let Some(release) = mode.action.release() {
+                let _ = release.finish(&s, outcome.is_ok(), focused, mode.action.draft());
             }
             match outcome {
                 Ok(()) => {
                     if let Some(notice) = mode.confirmation
                         && !s.leaving.get()
-                        && (!mode.draft || !s.dirty())
+                        && (!mode.action.draft() || !s.dirty())
                         && let Ok(Some(content)) = s.doc.query_selector(notice)
                         && let Some(text) = content.text_content()
                     {
                         s.confirm(&text);
-                    } else if mode.deleting {
+                    } else if mode.action.deleting() {
                         s.confirm("草稿已删除。");
-                    } else if mode.release.is_none() && !mode.refresh {
+                    } else if mode.action.release().is_none() && !mode.action.refresh() {
                         s.status("工作台已更新。");
                     }
-                    if mode.withdraw {
+                    if mode.action.withdraw() {
                         let message = if s.dirty() {
                             "已取消发布，仍有未保存修改。"
                         } else {
@@ -1189,19 +1109,24 @@ impl Shell {
                         s.confirm(message);
                         return;
                     }
-                    if mode.draft {
+                    if mode.action.draft() {
                         s.autosave_blocked.set(false);
-                        s.autosave_status(if mode.auto { "已自动保存。" } else { "" });
+                        s.autosave_status(if mode.action.auto() {
+                            "已自动保存。"
+                        } else {
+                            ""
+                        });
                         let pending = s.queued_navigation.borrow_mut().take();
                         if let Some((url, search)) = pending {
                             if !s.dirty() {
                                 s.load(
                                     url,
                                     None,
-                                    Load {
-                                        search,
-                                        ..Load::default()
-                                    },
+                                    Load::read(if search {
+                                        ReadAction::Filter
+                                    } else {
+                                        ReadAction::Open
+                                    }),
                                 );
                             } else {
                                 *s.queued_navigation.borrow_mut() = Some((url, search));
@@ -1212,141 +1137,26 @@ impl Shell {
                         } else if s.dirty() {
                             s.schedule_autosave();
                         }
-                    } else if !mode.posting {
+                    } else if !mode.action.posting() {
                         s.autosave_blocked.set(false);
                     }
                 }
-                Err(message) if mode.withdraw => {
+                Err(message) if mode.action.withdraw() => {
                     s.autosave_status("撤回未确认。");
                     s.error(&message);
                 }
-                Err(message) if mode.draft && mode.release.is_some() => {
+                Err(message) if mode.action.draft() && mode.action.release().is_some() => {
                     s.autosave_blocked.set(true);
                     s.queued_navigation.borrow_mut().take();
                     s.autosave_status("");
                     s.error(&message);
                 }
-                Err(message) if mode.draft => s.auto_error(&message),
+                Err(message) if mode.action.draft() => s.auto_error(&message),
                 Err(message) => s.error(&message),
             }
         });
     }
 
-    // Preserve the actual writing controls on first save, manual save and
-    // autosave. Replacing even a focused-then-restored textarea loses IME state,
-    // the native undo stack and the soft keyboard on some mobile browsers.
-    fn update_editor(&self, incoming: &Element, newer: &[(&str, String)]) -> Result<()> {
-        let old = self
-            .doc
-            .get_element_by_id("studio-edit-form")
-            .ok_or("editor")?;
-        let form = incoming
-            .query_selector("#studio-edit-form")?
-            .ok_or("editor")?;
-        let action = form.get_attribute("action").ok_or("action")?;
-        let token = old
-            .query_selector("input[name=revision], input[name=draft_id]")?
-            .ok_or("token")?;
-        let revision = form
-            .query_selector("input[name=revision]")?
-            .ok_or("revision")?;
-        let path = self
-            .target(&old.get_attribute("action").ok_or("action")?)
-            .ok_or("path")?
-            .pathname();
-        let expected = match path.strip_suffix("/new") {
-            Some(base) => format!("{base}/{}/edit", token.get_attribute("value").ok_or("id")?),
-            None => path,
-        };
-        if self
-            .target(&action)
-            .is_none_or(|url| url.pathname() != expected)
-        {
-            return Err("wrong draft".into());
-        }
-        if form.has_attribute("data-withdrawn") {
-            // The returned page acknowledges a gate change, not a saved
-            // draft. Never replace input, baseline or version in this branch.
-            for selector in [".studio-editor-heading", ".studio-article-release"] {
-                old.query_selector(selector)?
-                    .ok_or("editor")?
-                    .replace_with_with_node_1(
-                        &form.query_selector(selector)?.ok_or("editor")?.into(),
-                    )?;
-            }
-            if let Some(label) = old.query_selector("#studio-save-confirmation")? {
-                label.set_text_content(Some("上次保存"));
-            }
-            return Ok(());
-        }
-        old.set_attribute("action", &action)?;
-        old.replace_child(&revision, &token)?;
-        old.remove_attribute("data-uncommitted")?;
-        if let Some(error) = old.query_selector(".studio-edit-error")? {
-            error.remove();
-        }
-        for selector in [
-            ".studio-editor-heading",
-            ".studio-save-state",
-            "#draft-date-hint",
-            ".studio-picker-nav",
-            ".studio-article-release",
-        ] {
-            if let (Some(current), Some(fresh)) = (
-                old.query_selector(selector)?,
-                form.query_selector(selector)?,
-            ) {
-                current.replace_with_with_node_1(&fresh)?;
-            }
-        }
-        for &id in EDITOR_FIELDS {
-            let Some(original) = incoming.query_selector(&format!("#{id}"))? else {
-                continue;
-            };
-            let Some(field) = self.doc.get_element_by_id(id) else {
-                continue;
-            };
-            let more = newer
-                .iter()
-                .find_map(|(key, value)| (*key == id).then_some(value.as_str()));
-            if let (Some(field), Some(original)) = (
-                field.dyn_ref::<HtmlInputElement>(),
-                original.dyn_ref::<HtmlInputElement>(),
-            ) {
-                let baseline = original.default_value();
-                field.set_default_value(&baseline);
-                field.set_read_only(original.read_only());
-                let desired = if original.read_only() {
-                    &baseline
-                } else {
-                    more.unwrap_or(&baseline)
-                };
-                if field.value() != desired {
-                    field.set_value(desired);
-                }
-            }
-            if let (Some(field), Some(original)) = (
-                field.dyn_ref::<HtmlTextAreaElement>(),
-                original.dyn_ref::<HtmlTextAreaElement>(),
-            ) && let Ok(baseline) = original.default_value()
-            {
-                let _ = field.set_default_value(&baseline);
-                let desired = more.unwrap_or(&baseline);
-                if field.value() != desired {
-                    field.set_value(desired);
-                }
-            }
-        }
-        let _ = self.sync_byline(true);
-        self.sync_calendars();
-        self.hints();
-        self.repaint();
-        Ok(())
-    }
-
-    // Keep the search control and its ancestors connected. Update their
-    // siblings (including empty state, status, context and pagination) from
-    // one validated server response, without a focus / blur cycle.
     fn update_filter(&self, incoming: &Element) -> Result<bool> {
         let Some(input) = self
             .doc
@@ -1470,8 +1280,8 @@ impl Shell {
         let url = self.target(&href).ok_or_else(error)?;
         let login = url.pathname() == "/studio/login";
         if (status == 401 || login)
-            && (!mode.logout || self.edited_while_posting.get())
-            && (mode.release.is_some()
+            && (!matches!(mode.action, LoadAction::Logout) || self.edited_while_posting.get())
+            && (mode.action.release().is_some()
                 || self.doc.get_element_by_id("studio-edit-form").is_some()
                 || self.changed_form())
         {
@@ -1502,7 +1312,7 @@ impl Shell {
                 .unwrap_or_else(error));
         }
         let incoming = incoming.ok_or_else(error)?;
-        if mode.deleting
+        if mode.action.deleting()
             && (status != 200
                 || !matches!(
                     incoming.query_selector(".studio-list-masthead"),
@@ -1529,7 +1339,7 @@ impl Shell {
         {
             return Err("未收到操作确认，已保留输入。请先核对结果再重试。".into());
         }
-        if mode.withdraw
+        if mode.action.withdraw()
             && !matches!(
                 incoming.query_selector("#studio-edit-form[data-withdrawn]"),
                 Ok(Some(_))
@@ -1537,7 +1347,7 @@ impl Shell {
         {
             return Err("取消发布未确认，请先核对公开版本。".into());
         }
-        if let Some(release) = &mode.release {
+        if let Some(release) = mode.action.release() {
             release.check(status, receipt.as_deref(), &incoming, self, newer)?;
             if release.site() {
                 if url.pathname() != publish_client::SITE_PUBLISH {
@@ -1556,7 +1366,7 @@ impl Shell {
                 return release.sync_quick(&self.doc).map_err(|_| error());
             }
         }
-        if mode.draft {
+        if mode.action.draft() {
             self.update_editor(&incoming, newer)
                 .map_err(|_| "保存响应不能确认，当前输入已保留。".to_owned())?;
             if self.short_composer().is_none() {
@@ -1575,26 +1385,31 @@ impl Shell {
             return Ok(());
         }
         if let Some(pane) = self.short_composer() {
-            if mode.search {
+            if mode.action.search() {
                 return self
-                    .update_short_list(&incoming, mode.refresh)
+                    .update_short_list(&incoming, mode.action.refresh())
                     .map_err(|_| error());
             }
             if url.pathname().starts_with("/studio/shorts/") {
                 return self
-                    .switch_short(&incoming, pane, &url.pathname(), mode.close_short)
+                    .switch_short(
+                        &incoming,
+                        pane,
+                        &url.pathname(),
+                        matches!(mode.action, LoadAction::Read(ReadAction::CloseShort)),
+                    )
                     .map_err(|_| error());
             }
         }
-        if mode.search && self.update_filter(&incoming).map_err(|_| error())? {
+        if mode.action.search() && self.update_filter(&incoming).map_err(|_| error())? {
             return Ok(());
         }
-        let navigate = mode.deleting || (!mode.search && !mode.posting);
+        let navigate = mode.action.deleting() || (!mode.action.search() && !mode.action.posting());
         if navigate {
             let _ = incoming.set_attribute("data-im-enter", "");
         }
         let current = self.doc.get_element_by_id("main").ok_or_else(error)?;
-        if mode.posting
+        if mode.action.posting()
             && let Ok(groups) = current.query_selector_all(".studio-settings details[open]")
         {
             for i in 0..groups.length() {
@@ -1642,11 +1457,11 @@ impl Shell {
             }
         }
         self.mounted();
-        if mode.article_preview {
+        if matches!(mode.action, LoadAction::Read(ReadAction::ArticlePreview)) {
             self.editor_mode(true);
         }
         // A directly opened editor would otherwise reload a deleted draft.
-        if mode.deleting
+        if mode.action.deleting()
             && let Ok(path) = self.win.location().pathname()
             && path.ends_with("/edit")
             && let Ok(history) = self.win.history()
@@ -1747,329 +1562,6 @@ impl Shell {
             {
                 calendar.set_value(&text.value().replace('/', "-"));
             }
-        }
-    }
-
-    fn editor_mode(&self, preview: bool) {
-        self.set_view(if preview { "preview" } else { "write" });
-    }
-
-    fn available_view<'a>(&self, view: &'a str) -> &'a str {
-        match (
-            view,
-            self.desktop.as_ref().map(web_sys::MediaQueryList::matches),
-        ) {
-            ("info", Some(true)) | ("split", Some(false)) => "write",
-            _ => view,
-        }
-    }
-
-    fn set_view(&self, view: &str) {
-        if view == "info"
-            && let Some(details) = self.doc.get_element_by_id("studio-document-info")
-        {
-            let _ = details.set_attribute("open", "");
-        }
-        let view = self.available_view(view);
-        *self.split.borrow_mut() = if view == "split" {
-            split_scroll::SplitScroll::attach(&self.doc)
-        } else {
-            None
-        };
-        if let Some(panes) = self.doc.get_element_by_id("studio-editor-panes") {
-            let _ = panes.set_attribute("data-live-view", view);
-        }
-        for (id, selected) in [
-            ("studio-show-writing", view == "write"),
-            ("studio-show-preview", view == "preview"),
-            ("studio-show-info", view == "info"),
-            ("studio-show-split", view == "split"),
-        ] {
-            if let Some(button) = self.doc.get_element_by_id(id) {
-                let _ =
-                    button.set_attribute("aria-pressed", if selected { "true" } else { "false" });
-            }
-        }
-        self.repaint();
-    }
-
-    // The original form field remains the only source of ordered names, including
-    // unsaved edits made while autosave was in flight and pre-roster bylines.
-    fn byline(&self) -> Result<(HtmlTextAreaElement, Vec<String>)> {
-        let authors = self
-            .doc
-            .get_element_by_id("draft-authors")
-            .ok_or("byline")?
-            .dyn_into::<HtmlTextAreaElement>()?;
-        let mut names = Vec::new();
-        for name in authors.value().lines().map(str::trim) {
-            if !name.is_empty() && !names.iter().any(|known| known == name) {
-                names.push(name.to_owned());
-            }
-        }
-        Ok((authors, names))
-    }
-
-    fn sync_byline(&self, include_custom: bool) -> Result<()> {
-        let Some(row) = self
-            .doc
-            .query_selector("#studio-byline-options .studio-byline-row")?
-        else {
-            return Ok(());
-        };
-        let (_, names) = self.byline()?;
-        let label = if names.is_empty() {
-            "选择作者".to_owned()
-        } else {
-            names.join("、")
-        };
-        let current = self
-            .doc
-            .get_element_by_id("studio-byline-current")
-            .ok_or("byline")?;
-        current.set_text_content(Some(&label));
-        current.set_attribute("title", &label)?;
-        // Never rebuild the button under the pointer or keyboard focus.
-        let buttons = row.query_selector_all("button[data-byline-choice]")?;
-        let mut missing = names.iter().map(String::as_str).collect::<Vec<_>>();
-        for index in 0..buttons.length() {
-            let button = buttons.item(index).ok_or("choice")?.dyn_into::<Element>()?;
-            let name = button.get_attribute("data-byline-choice").ok_or("author")?;
-            let selected = missing.contains(&name.as_str());
-            button.set_attribute("aria-pressed", if selected { "true" } else { "false" })?;
-            if selected {
-                missing.retain(|s| *s != name);
-            }
-        }
-        // Only add one-off names on mount, save or a committed manual edit,
-        // never one chip for each keystroke. They stay local to this editor.
-        if include_custom {
-            for name in missing {
-                let chip = self.doc.create_element("button")?;
-                chip.set_class_name("studio-button");
-                chip.set_attribute("type", "button")?;
-                chip.set_attribute("data-byline-choice", name)?;
-                chip.set_attribute("aria-pressed", "true")?;
-                chip.set_text_content(Some(name));
-                row.append_child(&chip)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn toggle_byline(&self, button: &Element) -> Result<()> {
-        let name = button.get_attribute("data-byline-choice").ok_or("author")?;
-        let (authors, mut names) = self.byline()?;
-        if let Some(index) = names.iter().position(|s| s == &name) {
-            names.remove(index);
-        } else {
-            names.push(name);
-        }
-        authors.set_value(&names.join("\n"));
-        let init = web_sys::EventInit::new();
-        init.set_bubbles(true);
-        authors.dispatch_event(&Event::new_with_event_init_dict("input", &init)?)?;
-        Ok(())
-    }
-
-    fn download_draft(&self) -> Result<()> {
-        let source = self
-            .doc
-            .get_element_by_id("draft-markdown")
-            .ok_or("source")?
-            .dyn_into::<HtmlTextAreaElement>()?;
-        let link = self.doc.create_element("a")?.dyn_into::<HtmlElement>()?;
-        link.set_attribute("download", "article.md")?;
-        let body = web_sys::js_sys::encode_uri_component(&source.value());
-        link.set_attribute("href", &format!("data:text/markdown;charset=utf-8,{body}"))?;
-        link.click();
-        Ok(())
-    }
-
-    fn request_markdown(&self) {
-        let mut state = self.markdown.borrow_mut();
-        if !matches!(*state, MarkdownModule::Needed) {
-            return;
-        }
-        *state = MarkdownModule::Loading;
-        let result = self.load_markdown.call0(&JsValue::UNDEFINED);
-        let weak = self.myself.clone();
-        spawn_local(async move {
-            let loaded = match result.and_then(JsCast::dyn_into::<Promise>) {
-                Ok(promise) => JsFuture::from(promise)
-                    .await
-                    .and_then(JsCast::dyn_into::<Function>),
-                Err(error) => Err(error),
-            };
-            if let Some(shell) = weak.upgrade() {
-                *shell.markdown.borrow_mut() = match loaded {
-                    Ok(analyze) => MarkdownModule::Ready(analyze),
-                    Err(_) => MarkdownModule::Unavailable,
-                };
-                // Resolve the current form again: the user may have typed,
-                // switched drafts or left the editor during the request.
-                shell.repaint();
-            }
-        });
-    }
-
-    fn analyze_markdown(&self, source: &str, count: bool, private_media: bool) -> Option<String> {
-        let state = self.markdown.borrow();
-        let MarkdownModule::Ready(analyze) = &*state else {
-            return None;
-        };
-        analyze
-            .call3(
-                &JsValue::UNDEFINED,
-                &JsValue::from_str(source),
-                &JsValue::from_bool(count),
-                &JsValue::from_bool(private_media),
-            )
-            .ok()?
-            .as_string()
-    }
-
-    fn update_word_count(&self, label: &Element, source: &str) {
-        if let Some(count) = self.analyze_markdown(source, true, false) {
-            label.set_text_content(Some(&count));
-        } else {
-            self.request_markdown();
-            // Keep the accurate SSR count while the untouched editor starts.
-            let changed = self
-                .doc
-                .get_element_by_id("draft-markdown")
-                .and_then(|field| field.dyn_into::<HtmlTextAreaElement>().ok())
-                .and_then(|field| field.default_value().ok())
-                .is_none_or(|initial| initial != source);
-            if changed {
-                label.set_text_content(Some("字数 —"));
-            }
-        }
-    }
-
-    fn repaint(&self) {
-        let Some(source) = self
-            .doc
-            .get_element_by_id("draft-markdown")
-            .and_then(|x| x.dyn_into::<HtmlTextAreaElement>().ok())
-        else {
-            return;
-        };
-        let Some(output) = self.doc.get_element_by_id("studio-live-output") else {
-            return;
-        };
-        let Some(hint) = self
-            .doc
-            .get_element_by_id("studio-live-hint")
-            .and_then(|x| x.dyn_into::<HtmlElement>().ok())
-        else {
-            return;
-        };
-        let markdown = source.value();
-        let short = self.doc.get_element_by_id("studio-short-count");
-        if let Some(count) = &short {
-            let length = markdown.chars().filter(|c| !c.is_whitespace()).count();
-            count.set_text_content(Some(&format!("{length} 字")));
-        }
-        let error = crate::markdown_limits::check_source(&markdown).err();
-        if let Some(timer) = self.word_timer.take() {
-            self.win.clear_timeout_with_handle(timer);
-        }
-        if let Some(count) = self.doc.get_element_by_id("studio-article-count") {
-            // Never parse a large document on every keystroke. The callback
-            // resolves the current editor, not a retained copy of a draft.
-            if error.is_some() {
-                count.set_text_content(Some("字数 —"));
-            } else if markdown.len() > 16 * 1024
-                && let Some(callback) = self.word_callback.borrow().as_ref()
-                && let Ok(timer) = self
-                    .win
-                    .set_timeout_with_callback_and_timeout_and_arguments_0(
-                        callback.as_ref().unchecked_ref(),
-                        180,
-                    )
-            {
-                self.word_timer.set(Some(timer));
-            } else {
-                self.update_word_count(&count, &markdown);
-            }
-        }
-        source.set_custom_validity(error.unwrap_or_default());
-        // Validation and counts stay live; rendering, fonts and private
-        // media belong only to a visible preview. Never detach the textarea.
-        let Some(page) = self.doc.get_element_by_id("studio-live-page") else {
-            return;
-        };
-        let Some(panes) = self.doc.get_element_by_id("studio-editor-panes") else {
-            return;
-        };
-        if !matches!(
-            panes.get_attribute("data-live-view").as_deref(),
-            Some("preview" | "split")
-        ) && (short.is_none()
-            || (self.preview_observer.borrow().is_some() && page.client_width() == 0))
-        {
-            if !page.has_attribute("data-stale") {
-                let _ = page.set_attribute("data-stale", "");
-                output.set_text_content(None);
-            }
-            return;
-        }
-        let _ = page.remove_attribute("data-stale");
-        let saved = self.doc.get_element_by_id("studio-live-saved");
-        if let Some(link) = &saved {
-            let _ = link.set_attribute("hidden", "");
-        }
-        let message = error.or_else(|| {
-            markdown
-                .trim()
-                .is_empty()
-                .then_some("输入 Markdown 后在这里预览。")
-        });
-        hint.set_hidden(message.is_none());
-        if let Some(message) = message {
-            hint.set_text_content(Some(message));
-            output.set_text_content(None);
-        } else {
-            if let Ok(Some(template)) = page.query_selector("template")
-                && let Some(link) = template
-                    .unchecked_ref::<web_sys::HtmlTemplateElement>()
-                    .content()
-                    .first_element_child()
-            {
-                let _ = template.replace_with_with_node_1(&link);
-            }
-            let media = panes.has_attribute("data-private-media");
-            if let Some(html) = self.analyze_markdown(&markdown, false, media) {
-                output.set_inner_html(&html);
-            } else {
-                self.request_markdown();
-                let unavailable = matches!(
-                    *self.markdown.borrow(),
-                    MarkdownModule::Ready(_) | MarkdownModule::Unavailable
-                );
-                if unavailable
-                    && let Some(link) = &saved
-                    && self
-                        .doc
-                        .query_selector("#studio-edit-form input[name=revision]")
-                        .ok()
-                        .flatten()
-                        .is_some()
-                {
-                    let _ = link.remove_attribute("hidden");
-                }
-                hint.set_hidden(false);
-                hint.set_text_content(Some(if unavailable {
-                    "实时预览暂不可用，仍可继续编辑和保存。"
-                } else {
-                    "正在载入预览…"
-                }));
-                output.set_text_content(None);
-            }
-        }
-        if let Some(split) = self.split.borrow().as_ref() {
-            split.repaint(&output);
         }
     }
 

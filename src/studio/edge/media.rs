@@ -328,7 +328,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 p { id: "studio-gallery-status", role: "status", tabindex: "-1", "{notice}" }
             }
             if matches!(references, Some(Err(_))) {
-                p { class: "studio-muted", role: "status", "部分引用信息暂不可用，删除前请确认图片用途。" }
+                p { class: "studio-muted", role: "status", "暂时无法核实引用，已暂停删除。请稍后刷新图库。" }
             }
             if pictures.is_empty() {
                 p { id: "studio-media-empty", class: "studio-muted", if next.is_some() { "本批未找到图片，请继续查看下一页。" }
@@ -362,7 +362,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 h1 { "私有图片" }
             }
             section { class: "panel glass-surface studio-editor glass-reading", aria_label: "私有图片库",
-                p { class: "studio-muted", "删除原图会使已有引用失效，且无法恢复。" }
+                p { class: "studio-muted", "只能删除未被引用的图片。永久删除后无法恢复。" }
                 if param("renamed").is_some() { p { id: "studio-rename-confirmation", role: "status", "图片名称已保存。" } }
                 {content}
             }
@@ -412,12 +412,22 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element
                     } else {
                         div { class: "studio-media-usage",
                             button { class: "studio-action", r#type: "button", "popovertarget": "usage-{path}",
-                                "使用中 · {rows.values().sum::<usize>()} 处"
+                                "使用中 · {rows.count()} 处"
                             }
                             div { class: "glass-surface glass-floating studio-media-usage-panel", id: "usage-{path}",
                                 "popover": "auto", role: "group", aria_label: "图片引用",
-                                for (kind, count) in rows {
-                                    div { "{kind} × {count}" }
+                                ul { class: "studio-media-usage-list",
+                                    for article in &rows.articles {
+                                        li { key: "{article.id}-{article.published}",
+                                            a { href: Kind::Article.edit_url(&article.id), "{article.title}" }
+                                            small { class: "studio-muted",
+                                                if article.published { "已发布" } else { "草稿" }
+                                            }
+                                        }
+                                    }
+                                    for (kind, count) in &rows.other {
+                                        li { "{kind} × {count}" }
+                                    }
                                 }
                             }
                         }
@@ -437,15 +447,22 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element
                             button { class: "studio-button", r#type: "submit", "保存" }
                         }
                     }
-                    details { class: "studio-delete-confirm",
-                        summary { class: "studio-button", "删除" }
-                        form { class: "studio-media-delete", action: PAGE, method: "post",
-                            input { r#type: "hidden", name: "csrf", value: "{csrf}" }
-                            input { r#type: "hidden", name: "path", value: "{path}" }
-                            input { r#type: "hidden", name: "action", value: "delete" }
-                            input { r#type: "hidden", name: "version", value: "{version}" }
-                            small { "永久删除后无法恢复，已有引用将失效。" }
-                            button { class: "studio-button", "data-media-delete": "", r#type: "submit", aria_label: "永久删除 {name}", "永久删除" }
+                    if usage.as_ref().is_some_and(media_usage::Usage::is_empty) {
+                        details { class: "studio-delete-confirm",
+                            summary { class: "studio-button", "删除" }
+                            form { class: "studio-media-delete", action: PAGE, method: "post",
+                                input { r#type: "hidden", name: "csrf", value: "{csrf}" }
+                                input { r#type: "hidden", name: "path", value: "{path}" }
+                                input { r#type: "hidden", name: "action", value: "delete" }
+                                input { r#type: "hidden", name: "version", value: "{version}" }
+                                small { "永久删除后无法恢复。" }
+                                button { class: "studio-button", "data-media-delete": "", r#type: "submit", aria_label: "永久删除 {name}", "永久删除" }
+                            }
+                        }
+                    } else {
+                        button { class: "studio-button", r#type: "button", disabled: true,
+                            aria_label: if usage.is_some() { "图片正在使用，不能删除" } else { "引用未核实，不能删除" },
+                            "删除"
                         }
                     }
                 }
@@ -556,6 +573,14 @@ async fn delete(
         };
         if version.is_empty() || object.version() != version {
             return problem(409, "图片状态已变化，请刷新图库。");
+        }
+        // Hold the deletion intent through the authoritative scan and DELETE.
+        // A writer introducing this image must first register a conflicting
+        // intent, so stale gallery state cannot authorize removal.
+        match media_usage::referenced(studio, image).await {
+            Ok(false) => {}
+            Ok(true) => return problem(422, "这张图片仍被引用，未删除。请先移除所有引用。"),
+            Err(_) => return problem(503, "暂时无法核实图片引用，未删除。请刷新图库后重试。"),
         }
         if studio.data.session(token).await?.is_none() {
             return unauthorized(false);

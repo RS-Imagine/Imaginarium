@@ -57,6 +57,7 @@ fn main() -> io::Result<()> {
         "src/markdown_limits.rs",
         "src/word_count.rs",
         "src/studio/markdown_client.rs",
+        "src/studio/editor_client.rs",
         "src/studio/editor_tools.rs",
         "src/studio/identifiers.rs",
         "src/studio/image_format.rs",

@@ -5,6 +5,7 @@ mod search;
 pub use liquid_glass::{FILTER_PATH as GLASS_FILTER_PATH, optics as glass_optics};
 use std::fmt::Write;
 pub(crate) mod nook;
+pub use nook::masks as nook_masks;
 mod tokens;
 use tokens::*;
 
