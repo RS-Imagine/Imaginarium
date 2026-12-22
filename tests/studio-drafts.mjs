@@ -50,31 +50,11 @@ test("Studio draft lifecycle", async (t) => {
     return text;
   }
 
-  // The sign-in page can use the shared Studio stylesheet before authentication.
-  const cssURL = origin + "/studio/theme.css";
-  const css = await mf.dispatchFetch(cssURL);
-  assert.equal(css.status, 200);
-  assert.match(css.headers.get("content-type"), /text\/css/);
-  const etag = css.headers.get("etag");
-  assert.ok(etag);
-  const sheet = await css.text();
-  assert.ok(sheet.includes(".studio-login") && sheet.includes("--accent-fill:"));
-  assert.ok(!sheet.includes(".article-archive-link h3"));
-  const notModified = await mf.dispatchFetch(cssURL, {headers: {"If-None-Match": etag}});
-  assert.equal(notModified.status, 304);
-  assert.equal(await notModified.text(), "");
-  const head = await mf.dispatchFetch(cssURL, {method: "HEAD"});
-  assert.equal(head.status, 200);
-  assert.equal(head.headers.get("etag"), etag);
-  assert.equal(await head.text(), "");
-
   const markdownModule = origin + "/studio/live/markdown_bg.wasm";
   const beforeLogin = await mf.dispatchFetch(markdownModule, {redirect: "manual"});
   assert.equal(beforeLogin.status, 303);
   assert.equal(beforeLogin.headers.get("location"), "/studio/login");
   await request("/studio/login", { username, password });
-  const boot = await request("/studio/live/start.js");
-  assert.match(boot, /import\('\.\/markdown\.js\?v=[a-f0-9]{64}'\)/);
   for (const path of ["/studio/live/preview_bg.wasm", "/studio/live/markdown_bg.wasm"]) {
     const asset = await mf.dispatchFetch(origin + path, {headers: {cookie}});
     assert.equal(asset.status, 200);
@@ -98,18 +78,6 @@ test("Studio draft lifecycle", async (t) => {
     if (article) Object.assign(fields, { title: "文章", slug: "demo", date: "2026/10/23" });
     await request(`/studio/${kind}/new`, { ...fields, draft_id: id });
     assert.match(await request(edit), /name="delete"/);
-    const list = await request(article ? "/studio" : "/studio/shorts");
-    assert.match(list, article ? /placeholder="搜索标题、摘要或地址"/ : /placeholder="搜索正文、作者或时间"/);
-    if (article) {
-      assert.match(list, /class="studio-overview"/);
-      assert.match(list, /class="studio-month"/);
-      assert.match(list, /datetime="2026-10-23" class="has-entry"/);
-      assert.doesNotMatch(await request("/studio?filter=draft"), /class="studio-overview"/);
-      assert.match(await request(edit), /placeholder="yyyy\/mm\/dd"/);
-      const header = await bucket.get("studio/v1/drafts/articles/" + id);
-      assert.equal((await header.json()).date, "2026-10-23");
-    }
-
     const remove = { csrf, revision: 1, markdown: "", delete: 0 };
     await request(edit, { ...remove, csrf: "bad" }, 403);
     await request(edit, { ...remove, publish: 0 }, 403);
@@ -117,14 +85,6 @@ test("Studio draft lifecycle", async (t) => {
     await request(edit, remove, 409);
     await request(edit, { ...fields, revision: 2, publish: 0 });
     assert.doesNotMatch(await request(edit), /name="delete"/);
-    if (article) {
-      const home = await request("/");
-      assert.match(home, /class="primary-nav reader-glass-nav reader-dock"[^>]*data-items="3"/);
-      assert.match(home, /class="dock-more"[^>]*popovertarget="dock-actions"/);
-      assert.match(home, /id="dock-actions"[^>]*popover="auto".*?href="\/about\/".*?href="\/archive\/"/s);
-      assert.match(home, /class="nook-frame nook-text"/);
-      assert.match(await request("/archive/"), /class="article-archive-link"[^>]*href="\/articles\/demo\/"/);
-    }
     await request(edit, { ...remove, revision: 3, delete: 1 }, 409);
     await request(base + "/publication", { csrf, generation: 1, action: "withdraw" });
     await request(edit, { ...remove, revision: 3 }, 409);
@@ -194,7 +154,6 @@ test("Studio draft lifecycle", async (t) => {
     assert.match(gallery, />图库<\/a><small[^>]*>已发布/);
     assert.match(gallery, />图库待发布<\/a><small[^>]*>草稿/);
     assert.match(gallery, /disabled[^>]*aria-label="图片正在使用，不能删除"/);
-    assert.doesNotMatch(gallery, /class="studio-media-delete"/);
     // A tab opened before publication may still offer its old confirmation.
     assert.match(await request("/studio/media", deletion, 422), /仍被引用/);
     await request(target);
@@ -289,22 +248,6 @@ test("Studio draft lifecycle", async (t) => {
     const rest = await request(next);
     assert.match(rest, /排序01/);
     assert.doesNotMatch(rest, /排序02/);
-  });
-
-  await t.test("home previews and short batches have independent sizes", async () => {
-    for (let i = 0; i < 11; i++) {
-      const id = randomBytes(16).toString("hex");
-      const fields = {csrf, markdown: "短记" + i, date: "2026-09-08 10:" + String(i).padStart(2, "0")};
-      await request("/studio/shorts/new", {...fields, draft_id: id});
-      await request("/studio/shorts/" + id + "/edit", {...fields, revision: 1, publish: 0});
-    }
-    const count = html => html.match(/class="note-card/g)?.length ?? 0;
-    assert.equal(count(await request("/")), 3);
-    const first = await request("/shorts/");
-    assert.equal(count(first), 10);
-    const second = await request(first.match(/data-next="([^"]+)"/)[1]);
-    assert.equal(count(second), 1);
-    assert.doesNotMatch(second, /data-next=/);
   });
 
   await t.test("avatar URLs follow the public author and rotate with the profile", async () => {

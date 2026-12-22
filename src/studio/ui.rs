@@ -1,11 +1,12 @@
 use dioxus::prelude::*;
+use imaginarium_ui::{Glyph, NavItem, OutlineIcon, navigation};
 use http::StatusCode;
 
 use crate::{
     content::SITE_NAME,
     markdown,
     site::ReadingFont,
-    ui::{Glyph, NavItem, OutlineIcon, SavedTime, brand_mark, navigation},
+    chrome::{SavedTime, brand_mark},
 };
 
 use super::{
@@ -52,7 +53,7 @@ fn render(title: &str, page: Element, script: Option<&'static str>, chrome: Chro
                 meta { name: "robots", content: "noindex, nofollow" }
                 title { "{label}" }
                 if let Some(id) = icon {
-                    {crate::ui::site_icon_links(id, false)}
+                    {crate::chrome::site_icon_links(id, false)}
                 }
                 link { rel: "stylesheet", href: "/studio/theme.css" }
                 if let Some(src) = script {
@@ -100,7 +101,7 @@ pub(super) fn login(message: Option<&str>, chrome: Chrome<'_>) -> String {
                                 id: "password", name: "password", r#type: "password",
                                 autocomplete: "current-password", required: true,
                             }
-                            button { class: "studio-button is-primary", r#type: "submit", "登录" }
+                            imaginarium_ui::ActionButton { class: "studio-button", submit: true, primary: true, "登录" }
                         }
                     }
                 }
@@ -211,9 +212,9 @@ pub(super) fn workspace(
                         {brand_mark("brand-mark", chrome.icon, site_title)}
                         span { class: "site-name", "{site_title} Studio" }
                     }
-                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3..], false)}
+                    {navigation("写作空间导航", "studio-nav reader-dock", &destinations[..3], &destinations[3..], false, "dock-actions", "更多")}
                     div { class: "studio-rail-footer",
-                        crate::ui::ThemeToggle {}
+                        imaginarium_ui::ThemeToggle {}
                         StudioTools { csrf: csrf.to_owned() }
                     }
                 }
@@ -223,7 +224,7 @@ pub(super) fn workspace(
                             {brand_mark("brand-mark", chrome.icon, site_title)}
                             span { class: "site-name", "{site_title} Studio" }
                         }
-                        crate::ui::ThemeToggle {}
+                        imaginarium_ui::ThemeToggle {}
                         details { class: "studio-quick-menu",
                             summary { class: "studio-button", "更多" }
                             div { class: "panel glass-surface studio-quick-panel glass-floating",
@@ -231,7 +232,7 @@ pub(super) fn workspace(
                             }
                         }
                     }
-                    crate::ui::ThemePanel {}
+                    imaginarium_ui::ThemePanel {}
                     div { id: "studio-workspace-status", class: "studio-workspace-status", role: "status", aria_live: "polite" }
                     p { id: "studio-workspace-error", class: "studio-save-error", role: "alert", hidden: true }
                     main { id: "main", class: "studio-main", tabindex: "-1", {page} }
@@ -805,7 +806,7 @@ pub(super) fn editor(
                     title: editor_title(kind, revision.is_some()),
                     back_href: context.list_url(),
                     back_label: "返回列表",
-                    button { class: "studio-button", r#type: "submit", "保存草稿" }
+                    imaginarium_ui::ActionButton { class: "studio-button", submit: true, "保存草稿" }
                     if let Some(token) = generation {
                         PublishAction { generation: token, label: if live_revision.is_some() { "发布新版" } else { "发布这篇" } }
                     }
@@ -897,7 +898,7 @@ pub(super) fn editor(
                         }
                         if live_assets::AVAILABLE {
                             section { id: "studio-live-page", class: "studio-live-page", "data-reading-font": reading_font.key(), aria_labelledby: "studio-live-title", tabindex: "0", hidden: true,
-                                template { {crate::ui::reading_font_link(reading_font)} }
+                                template { {crate::chrome::reading_font_link(reading_font)} }
                                 header { class: "studio-live-heading",
                                     h2 { id: "studio-live-title", "实时预览" }
                                     p { id: "studio-live-description", class: "studio-muted", "仅预览当前正文" }
@@ -916,7 +917,7 @@ pub(super) fn editor(
                     }
                     if short {
                         footer { class: "studio-editor-heading studio-editor-commands",
-                            button { class: "studio-button", r#type: "submit", "保存草稿" }
+                            imaginarium_ui::ActionButton { class: "studio-button", submit: true, "保存草稿" }
                             if let Some(token) = generation {
                                 PublishAction { generation: token, label: if live_revision.is_some() { "发布新版" } else { "发布" } }
                             }
@@ -929,7 +930,7 @@ pub(super) fn editor(
                     }
                 }
                 if !short {
-                    aside { id: "studio-article-context", class: "studio-editor-context panel glass-surface", aria_label: "文章信息与发布状态",
+                    imaginarium_ui::SupportingPane { id: "studio-article-context", class: "studio-editor-context panel glass-surface", label: "文章信息与发布状态",
                         details { id: "studio-document-info", open: true,
                             summary { h2 { "文章信息" } }
                             div { class: "studio-editor-actions", {details} }
@@ -1196,7 +1197,7 @@ pub(super) fn preview(context: ListContext, draft: &Draft, reading_font: Reading
             }
         }
         article { class: "panel glass-surface studio-preview-panel glass-reading", "data-reading-font": reading_font.key(),
-            {crate::ui::reading_font_link(reading_font)}
+            {crate::chrome::reading_font_link(reading_font)}
             header { class: "studio-preview-heading",
                 p { class: "studio-muted", "此预览仅在 Studio 内可见。保存草稿不会更新公开版本。" }
                 if kind == Kind::Article {

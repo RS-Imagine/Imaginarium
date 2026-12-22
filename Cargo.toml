@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["reader/shell"]
+members = ["reader/shell", "ui"]
 default-members = ["."]
 
 [lib]
@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["studio-worker"]
 studio-worker = [
+    "dep:imaginarium-ui",
     "dep:worker", "dep:pulldown-cmark", "dep:png", "dep:image", "dep:zip", "dep:chrono", "dep:serde_json",
     "dep:dioxus", "dep:dioxus-ssr", "dep:http", "dep:blake3", "dep:serde",
     "dep:serde_urlencoded", "dep:subtle", "dep:zeroize", "dep:futures-util",
@@ -28,6 +29,9 @@ studio-live-client = [
 studio-markdown-client = ["dep:pulldown-cmark", "dep:wasm-bindgen"]
 
 [workspace.dependencies]
+imaginarium-ui = { path = "ui", default-features = false }
+dioxus = { version = "0.7", default-features = false, features = ["macro", "html", "signals", "hooks"] }
+
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
@@ -43,7 +47,11 @@ web-sys = { version = "0.3", features = [
     "UrlSearchParams", "Window",
 ] }
 
+[build-dependencies]
+imaginarium-ui.workspace = true
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+imaginarium-ui.workspace = true
 sha2 = "0.10"
 chrono.workspace = true
 serde_json.workspace = true
@@ -54,7 +62,8 @@ pulldown-cmark = { version = "0.13", optional = true, default-features = false, 
 # Keep server rendering and storage dependencies out of the Studio preview build.
 chrono = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-dioxus = { version = "0.7", optional = true, default-features = false, features = ["macro", "html", "signals", "hooks"] }
+imaginarium-ui = { workspace = true, optional = true, features = ["components"] }
+dioxus = { workspace = true, optional = true }
 dioxus-ssr = { version = "0.7", optional = true }
 http = { version = "1", optional = true }
 blake3 = { version = "1", optional = true, features = ["pure"] }

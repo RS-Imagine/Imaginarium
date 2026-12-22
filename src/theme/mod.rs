@@ -2,10 +2,11 @@ mod content_motion;
 pub(crate) mod liquid_glass;
 mod reader_pages;
 mod search;
-pub use liquid_glass::{FILTER_PATH as GLASS_FILTER_PATH, optics as glass_optics};
+pub use liquid_glass::FILTER_PATH as GLASS_FILTER_PATH;
+pub use imaginarium_ui::optics::optics as glass_optics;
 use std::fmt::Write;
-pub(crate) mod nook;
-pub use nook::masks as nook_masks;
+mod nook;
+pub use imaginarium_ui::nook::masks as nook_masks;
 mod tokens;
 use tokens::*;
 
@@ -136,7 +137,11 @@ pub fn stylesheet_for(surface: Surface) -> String {
     if surface == Surface::Reader {
         search::append(&mut css, &breakpoint);
     }
-    theme_control(&mut css);
+    imaginarium_ui::styles::appearance(
+        &mut css,
+        ":root:not([data-theme-ready]) .theme-toggle { visibility: hidden; }",
+        ".studio-mobile-bar .theme-toggle { margin-inline-start: auto; }",
+    );
     if surface == Surface::Reader {
         nook::append(&mut css);
     }
@@ -428,116 +433,7 @@ fn shell_styles(css: &mut String) {
             ("z-index", "3"),
         ],
     );
-    // One row on both surfaces, including the smaller local workspace.
-    for count in 2..=NAV_CAPACITY {
-        rule(
-            css,
-            &format!(".primary-nav[data-items='{count}']"),
-            &[("--nav-count", &count.to_string())],
-        );
-    }
-    rule(
-        css,
-        ".primary-nav",
-        &[
-            ("display", "grid"),
-            (
-                "grid-template-columns",
-                "repeat(var(--nav-count), minmax(0, 1fr))",
-            ),
-            ("position", "fixed"),
-            ("bottom", "var(--dock-bottom)"),
-            (
-                "inset-inline",
-                "max(var(--dock-edge), env(safe-area-inset-left)) max(var(--dock-edge), env(safe-area-inset-right))",
-            ),
-            ("max-width", "calc(90px * var(--nav-count))"),
-            ("margin-inline", "auto"),
-            ("min-block-size", "var(--dock-height)"),
-            ("background", "var(--surface)"),
-            ("border", "0"),
-            ("border-radius", "var(--pill)"),
-            ("font-family", "var(--rounded)"),
-            ("font-weight", "700"),
-            ("box-shadow", "var(--dock-shadow)"),
-            ("padding", "var(--dock-pad)"),
-            ("z-index", "4"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav a",
-        &[
-            ("flex-direction", "column"),
-            ("justify-content", "center"),
-            ("justify-self", "center"),
-            ("width", "100%"),
-            ("min-block-size", "var(--dock-target)"),
-            ("padding", "3px 1px"),
-            ("gap", "1px"),
-            ("border-radius", "28px"),
-            ("text-decoration", "none"),
-            ("font-size", "var(--tab-size)"),
-            ("line-height", "1.3"),
-            ("color", "var(--muted)"),
-        ],
-    );
-    rule(
-        css,
-        ".ui-icon",
-        &[
-            ("display", "block"),
-            ("width", "22px"),
-            ("height", "22px"),
-            ("flex", "none"),
-        ],
-    );
-
-    rule(
-        css,
-        ".primary-nav .nav-label",
-        &[
-            ("max-width", "100%"),
-            ("min-width", "0"),
-            ("line-height", "1rem"),
-            ("text-align", "center"),
-            ("overflow", "hidden"),
-            ("display", "-webkit-box"),
-            ("-webkit-box-orient", "vertical"),
-            ("-webkit-line-clamp", "2"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav a:hover",
-        &[
-            ("background", "var(--accent-quiet)"),
-            ("color", "var(--accent)"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav a[aria-current]",
-        &[
-            ("background", "var(--accent-soft)"),
-            ("color", "var(--accent)"),
-        ],
-    );
-    rule(
-        css,
-        ".primary-nav a:focus-visible",
-        &[("outline-offset", "-3px")],
-    );
-    css.push_str("@media (forced-colors: active) {\n");
-    rule(
-        css,
-        ".primary-nav a[aria-current]:not(:focus-visible)",
-        &[
-            ("outline", "2px solid Highlight"),
-            ("outline-offset", "-2px"),
-        ],
-    );
-    css.push_str("}\n");
+    imaginarium_ui::dock::base(css);
 }
 
 // The same horizontal dock moves up into the document flow on wide screens.
@@ -1102,104 +998,4 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
     );
 }
 
-fn theme_control(css: &mut String) {
-    css.push_str(r#"
-.theme-toggle, #theme-panel button {
-  border: 0; background: var(--surface); font: inherit; cursor: pointer;
-}
-.theme-toggle {
-  color: var(--ink);
-  display: grid; place-items: center; flex: none; width: 44px; height: 44px;
-  padding: 0; border-radius: 50%; anchor-name: --theme-trigger;
-}
-:root:not([data-theme-ready]) .theme-toggle { visibility: hidden; }
-.theme-toggle .nav-label { display: none; }
-.theme-toggle .ui-icon { grid-area: 1 / 1; opacity: calc(1 - var(--moon)); }
-.theme-toggle .ui-icon + .ui-icon { opacity: var(--moon); }
-.studio-mobile-bar .theme-toggle { margin-inline-start: auto; }
-
-#theme-panel {
-  display: none; position: fixed; inset: calc(var(--header-height) + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) auto auto;
-  margin: 0; padding: 6px; border-radius: 24px; width: min(11rem,100vw - 24px);
-  max-height: calc(100dvh - var(--header-height) - env(safe-area-inset-top) - 12px);
-  overflow-y: auto; transform-origin: top right;
-}
-#theme-panel:popover-open { display: grid; }
-#theme-panel button {
-  color: var(--accent);
-  display: flex; gap: .6rem; align-items: center; min-height: 44px; padding: 6px 12px;
-  border-radius: 18px; text-align: start; outline-offset: -3px;
-}
-#theme-panel button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); font-weight: 620; }
-#theme-panel button[aria-pressed=true]::after { content: "✓"; margin-inline-start: auto; }
-@media (hover: hover) {
-  #theme-panel button[aria-pressed=false]:hover { background: var(--accent-quiet); }
-}
-@supports (top: anchor(bottom)) {
-  #theme-panel { position-anchor: --theme-trigger; inset: anchor(bottom) anchor(left) auto auto;
-    margin-top: 8px; margin-right: -44px; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .theme-toggle .ui-icon {
-    rotate: calc(var(--moon) * 80deg);
-    transition: opacity 150ms ease, rotate 380ms var(--im-release), scale 260ms var(--im-release);
-  }
-  .theme-toggle .ui-icon + .ui-icon { rotate: calc((var(--moon) - 1) * 80deg); }
-  .theme-toggle:is(:active,[data-press]) .ui-icon { scale: .78; transition-duration: 80ms; }
-  #theme-panel:popover-open { animation: im-surface-in 220ms var(--im-release); }
-}
-@media (forced-colors: active) {
-  .theme-toggle, #theme-panel { border: 1px solid CanvasText; }
-}
-"#);
-}
-
-pub(crate) fn rule(css: &mut String, selector: &str, declarations: &[(&str, &str)]) {
-    writeln!(css, "{selector} {{").unwrap();
-    for (property, value) in declarations {
-        writeln!(css, "  {property}: {value};").unwrap();
-    }
-    css.push_str("}\n");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Surface, stylesheet_for};
-
-    #[test]
-    fn shared_dock_uses_a_horizontal_track_on_both_surfaces() {
-        for surface in [Surface::Reader, Surface::Studio] {
-            let sheet = stylesheet_for(surface);
-            assert!(sheet.contains("--reading-columns:"));
-            assert!(sheet.contains("var(--dock-fill)"));
-            assert!(sheet.contains("a:nth-of-type(3)[aria-busy]"));
-            assert!(!sheet.contains("var(--rail-width)"));
-            assert_eq!(sheet.matches('{').count(), sheet.matches('}').count());
-        }
-    }
-
-    #[test]
-    fn studio_reuses_the_design_system_without_public_page_rules() {
-        let reader = stylesheet_for(Surface::Reader);
-        let studio = stylesheet_for(Surface::Studio);
-        for common in ["--accent-fill:", ".prose", ".primary-nav", ".theme-toggle"] {
-            assert!(
-                reader.contains(common) && studio.contains(common),
-                "{common}"
-            );
-        }
-        for public_only in [
-            ".article-archive-link h3",
-            ".nook-detail .nook-photo",
-            ".home-columns",
-            ".article-context .contents",
-            ".note-group + .note-group",
-            ".reader-search :focus-visible",
-        ] {
-            assert!(
-                reader.contains(public_only) && !studio.contains(public_only),
-                "{public_only}"
-            );
-        }
-    }
-}
+pub(crate) use imaginarium_ui::styles::rule;

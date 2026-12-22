@@ -6,12 +6,10 @@ use crate::{
     content::{ABOUT_TITLE, ABOUT_URL, ARTICLES_URL, SITE_NAME, SITE_NAME_LANG},
     notes::SHORTS_URL,
     site::SiteSettings,
-    ui::{
-        Glyph, ListMarker, NavItem, OutlineIcon, ThemePanel, ThemeToggle, brand_mark, navigation,
-        reading_font_link, site_icon_links,
-    },
+    chrome::{brand_mark, reading_font_link, site_icon_links},
 };
 use dioxus::prelude::*;
+use imaginarium_ui::{Glyph, ListMarker, NavItem, OutlineIcon, ThemePanel, ThemeToggle, navigation};
 pub fn document_shell(theme: &str, document: String) -> String {
     format!("<!doctype html>\n<html lang=\"zh-CN\" data-theme=\"{theme}\">{document}</html>\n")
 }
@@ -279,7 +277,7 @@ fn Masthead(route: String, list_marker: bool, reader_shell: bool, site: SiteSett
                 {brand_mark("brand-mark", site.icon_id.as_deref(), &site.title)}
                 span { class: "site-name", "{site.title}" }
             }
-            {navigation("主导航", "reader-dock", &items, &actions, list_marker)}
+            {navigation("主导航", "reader-dock", &items, &actions, list_marker, "dock-actions", "更多")}
             if reader_shell { ReaderTools {} }
             {sidebar_intro(&route, &site)}
         }

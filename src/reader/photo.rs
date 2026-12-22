@@ -1,5 +1,5 @@
 //! Pure linked photo cards shared by the public reader's responsive layouts.
-use crate::ui::{Glyph, OutlineIcon};
+use imaginarium_ui::{Glyph, OutlineIcon};
 use dioxus::prelude::*;
 
 pub(crate) enum PhotoKind {
@@ -21,22 +21,10 @@ pub(crate) fn photo_nook(
         PhotoKind::Article => (Glyph::Article, "文章"),
         PhotoKind::Short => (Glyph::Notes, "短记"),
     };
-    let class = if hero {
-        "nook-frame nook-hero"
-    } else {
-        "nook-frame"
-    };
-    let loading = if hero { "eager" } else { "lazy" };
     rsx! {
-        div { class,
-            a { class: "nook-photo", href: "{href}", aria_label: "{heading}",
-                span { class: "nook-cut",
-                    img { src: "{src}", loading, decoding: "async", alt: "" }
-                    span { class: "nook-tag", OutlineIcon { icon } "{label}" }
-                    span { class: "nook-caption", "{heading}" }
-                }
-            }
-            {credit}
+        imaginarium_ui::PhotoCard {
+            src, href, heading, hero, credit,
+            badge: rsx! { OutlineIcon { icon } "{label}" }
         }
     }
 }

@@ -1,8 +1,6 @@
 //! Public article card, table of contents, reading view and contextual rail.
-use crate::{
-    markdown,
-    ui::{Glyph, OutlineIcon},
-};
+use imaginarium_ui::{Glyph, OutlineIcon};
+use crate::markdown;
 use dioxus::prelude::*;
 
 pub(crate) fn article_card_link(
@@ -118,9 +116,9 @@ pub(crate) fn article_layout(
     words: &str,
 ) -> Element {
     rsx! {
-        div { class: "reader-columns article-layout",
+        imaginarium_ui::PaneLayout { class: "reader-columns article-layout",
             {body}
-            aside { class: "reader-context reader-stack article-context", aria_label: "文章信息",
+            imaginarium_ui::SupportingPane { class: "reader-context reader-stack article-context", label: "文章信息",
                 if !headings.is_empty() {
                     nav {
                         class: "panel glass-surface contents", id: "article_outline",

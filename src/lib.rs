@@ -37,7 +37,7 @@ pub mod theme;
 #[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
 pub(crate) mod time;
 #[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
-pub mod ui;
+pub(crate) mod chrome;
 #[cfg(all(
     target_arch = "wasm32",
     any(feature = "studio-worker", feature = "studio-markdown-client")

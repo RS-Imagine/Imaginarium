@@ -1,3 +1,4 @@
+use imaginarium_ui::{Glyph, OutlineIcon};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -14,11 +15,10 @@ use super::{
     redirect, screen_at, unauthorized,
 };
 use crate::markdown::{self, Markdown};
-use crate::ui::SavedTime;
+use crate::chrome::SavedTime;
 use crate::{
     image_format::{ImageFormat, MAX_ICON, RULES, bounded, icon_size, inspect, layout_size},
     studio_identifiers::{MediaRef, filename, media_markdown, private_media},
-    ui::{Glyph, OutlineIcon},
 };
 
 pub(super) const PAGE: &str = "/studio/media";
@@ -322,7 +322,7 @@ pub(super) async fn page(studio: &Studio, grant: &Grant, url: &Url) -> Result<Re
                 input { r#type: "hidden", name: "pick", value: "{pick}" }
                 input { name: "q", r#type: "search", value: "{query}", maxlength: "100",
                     aria_label: "搜索图片", placeholder: "按名称、格式或图片 ID 搜索" }
-                button { class: "studio-button", r#type: "submit", "搜索" }
+                imaginarium_ui::ActionButton { class: "studio-button", submit: true, "搜索" }
             }
             if !picking {
                 p { id: "studio-gallery-status", role: "status", tabindex: "-1", "{notice}" }
@@ -444,7 +444,7 @@ fn media_card(picture: &Picture, pick: &str, csrf: &str, defer: bool) -> Element
                             input { r#type: "hidden", name: "csrf", value: "{csrf}" }
                             input { r#type: "hidden", name: "path", value: "{path}" }
                             input { name: "filename", value: "{name}", maxlength: "100", required: true, aria_label: "图片新名称" }
-                            button { class: "studio-button", r#type: "submit", "保存" }
+                            imaginarium_ui::ActionButton { class: "studio-button", submit: true, "保存" }
                         }
                     }
                     if usage.as_ref().is_some_and(media_usage::Usage::is_empty) {

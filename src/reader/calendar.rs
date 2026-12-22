@@ -1,12 +1,12 @@
 //! The same calendar sits in the desktop rail and the narrow-screen sheet.
 //! Date links work without Wasm. The shell changes only the grid on month steps.
+use imaginarium_ui::{Glyph, OutlineIcon};
 use crate::{
     notes::{
         CalendarIndex, calendar_url, day_label, day_link, days_in, month_label, month_start,
         offset_month,
     },
     reader::SiteContext,
-    ui::{Glyph, OutlineIcon},
 };
 use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;

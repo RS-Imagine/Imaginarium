@@ -353,7 +353,7 @@ pub(super) async fn manager(
             input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
             input { r#type: "hidden", name: "action", value: "add" }
             input { id: "author-name", name: "name", aria_label: "作者姓名", placeholder: "输入作者姓名", required: true, maxlength: "80" }
-            button { class: "studio-button is-primary", r#type: "submit", "添加作者" }
+            imaginarium_ui::ActionButton { class: "studio-button", submit: true, primary: true, "添加作者" }
         }
         small { class: "studio-muted",
             "移出名单只会隐藏文章和短记中的候选作者。已有署名、头像和默认作者不变，按原名添加即可恢复。"

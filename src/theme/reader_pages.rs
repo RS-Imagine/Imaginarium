@@ -2,19 +2,7 @@
 use super::{READING_FACE, article_link_title, rule, tokens::TAP_TARGET_PX};
 
 pub(super) fn reader_columns(css: &mut String) {
-    rule(
-        css,
-        ".reader-columns, .reader-stack",
-        &[
-            ("display", "grid"),
-            ("grid-template-columns", "minmax(0, 1fr)"),
-            ("align-items", "start"),
-            ("align-content", "start"),
-            ("min-width", "0"),
-        ],
-    );
-    rule(css, ".reader-columns", &[("gap", "var(--column-gap)")]);
-    rule(css, ".reader-stack", &[("gap", "var(--stack-gap)")]);
+    imaginarium_ui::styles::panes(css, ".reader-columns", ".reader-stack");
 }
 
 pub(super) fn reader_cards(css: &mut String) {

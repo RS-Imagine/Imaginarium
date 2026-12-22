@@ -1,4 +1,5 @@
 //! Save and publish are separate R2 compare-and-set operations.
+use imaginarium_ui::{Glyph, OutlineIcon};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use worker::{Request, Response, Result, Url};
@@ -12,7 +13,6 @@ use crate::{
     markdown,
     site::{ReadingFont, SiteSettings},
     studio::ui::{PublishAction, media_picker},
-    ui::{Glyph, OutlineIcon},
 };
 
 pub(super) const PAGE: &str = "/studio/settings";
@@ -295,13 +295,13 @@ async fn show(
                                         input { id: "site-icon-source", r#type: "hidden", name: "source", value: "" }
                                         {super::media::file_choice("site-icon-upload", "icon", crate::image_format::ICON_ACCEPT, "选择本地图片", "site-icon-rules site-icon-status")}
                                         button { id: "site-icon-gallery", class: "studio-button", r#type: "button", aria_haspopup: "dialog", "从图库选择" }
-                                        button { class: "studio-button is-primary", r#type: "submit", "保存图标草稿" }
+                                        imaginarium_ui::ActionButton { class: "studio-button", submit: true, primary: true, "保存图标草稿" }
                                     }
                                     if site.icon_id.is_some() {
                                         form { method: "post", action: site_icons::RESET,
                                             input { r#type: "hidden", name: "csrf", value: "{grant.csrf}" }
                                             input { r#type: "hidden", name: "revision", value: "{revision}" }
-                                            button { class: "studio-button", r#type: "submit", "移除图标" }
+                                            imaginarium_ui::ActionButton { class: "studio-button", submit: true, "移除图标" }
                                         }
                                     }
                                     small { id: "site-icon-status", class: "studio-muted", role: "status" }

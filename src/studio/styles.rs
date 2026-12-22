@@ -1218,43 +1218,7 @@ fn controls(css: &mut String) {
         ],
     );
     css.push_str("}\n");
-    rule(
-        css,
-        ".studio-button",
-        &[
-            ("display", "inline-flex"),
-            ("align-items", "center"),
-            ("justify-content", "center"),
-            ("min-height", "44px"),
-            ("padding", ".5rem .875rem"),
-            ("border", "0"),
-            ("border-radius", "var(--pill)"),
-            ("gap", ".25rem"),
-            ("color", "var(--cocoa-deep)"),
-            ("background", "var(--studio-soft)"),
-            ("font", "700 var(--pill-name-size)/1.25 var(--rounded)"),
-            ("text-decoration", "none"),
-            ("cursor", "pointer"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-button:where(:hover:not(:disabled))",
-        &[("background", "var(--accent-quiet)")],
-    );
-    rule(
-        css,
-        ".studio-button.is-primary",
-        &[
-            ("color", "var(--accent-on-fill)"),
-            ("background", "var(--accent-fill)"),
-        ],
-    );
-    rule(
-        css,
-        ".studio-button.is-primary:hover:not(:disabled)",
-        &[("background", "var(--accent-hover)")],
-    );
+    imaginarium_ui::styles::action_button(css, ".studio-button", "var(--studio-soft)");
     rule(
         css,
         ".studio-login-form, .studio-field",
@@ -1695,7 +1659,7 @@ fn gallery_styles(css: &mut String) {
     css.push_str(
         "@supports (mask:linear-gradient(black,black)) { @container media (min-width:14rem) {\n",
     );
-    theme::nook::cut(
+    imaginarium_ui::nook::cut(
         css,
         ".studio-media-card:has(> :is(.studio-media-usage,[data-usage=free])) > a > img",
     );

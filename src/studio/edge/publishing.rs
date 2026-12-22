@@ -182,7 +182,7 @@ pub(super) async fn manage(
                             input { id: "legacy-address", name: "alias", required: true, maxlength: "100", placeholder: "Old_Post_2024", aria_describedby: "legacy-address-help" }
                             small { id: "legacy-address-help", class: "studio-muted", "仅填旧链接最后一段，不填完整网址。保留原大小写；已属于其他稿件的地址不会被覆盖。" }
                         }
-                        button { class: "studio-button", r#type: "submit", "登记旧链接" }
+                        imaginarium_ui::ActionButton { class: "studio-button", submit: true, "登记旧链接" }
                     }
                     }
                 }

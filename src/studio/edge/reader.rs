@@ -1,5 +1,6 @@
 //! Public HTTP reader adapter. Resolve published data and enforce visibility before rendering.
 mod discovery;
+use imaginarium_ui::{Glyph, OutlineIcon};
 use discovery::{archive, publication_window, publication_xml, search};
 
 use super::super::{
@@ -21,7 +22,7 @@ use crate::{
         photo::{PhotoKind, photo_nook},
     },
     site::SiteSettings,
-    ui::SavedTime,
+    chrome::SavedTime,
 };
 use chrono::NaiveDate;
 use dioxus::prelude::*;
@@ -315,7 +316,6 @@ fn home(
         content::{ABOUT_TITLE, ARTICLES_URL},
         notes::SHORTS_URL,
         reader::AboutEntry,
-        ui::{Glyph, OutlineIcon},
     };
 
     // Promote only a real published picture. Never fetch extra posts, invent

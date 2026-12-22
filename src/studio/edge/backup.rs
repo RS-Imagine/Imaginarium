@@ -232,7 +232,7 @@ pub(super) async fn controls(studio: &Studio, grant: &Grant, prepare: bool) -> E
                     }
                 }
             }
-            button { class: "studio-button", r#type: "submit", "{label}" }
+            imaginarium_ui::ActionButton { class: "studio-button", submit: true, "{label}" }
         }
         small { class: "studio-muted", "内容有变动时请整组重下。中断或校验失败的 ZIP 不可用。" }
     }
