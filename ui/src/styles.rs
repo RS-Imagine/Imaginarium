@@ -124,17 +124,18 @@ pub fn appearance(css: &mut String, before_icons: &str, after_icons: &str) {
   #theme-panel { position-anchor: --theme-trigger; inset: anchor(bottom) anchor(left) auto auto;
     margin-top: 8px; margin-right: -44px; }
 }
-@media (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .theme-toggle .ui-icon {
     rotate: calc(var(--moon) * 80deg);
-    transition: opacity 150ms ease, rotate 380ms var(--im-release), scale 260ms var(--im-release);
+    transition: opacity var(--im-fast) var(--im-ease), rotate var(--im-slow) var(--im-release), scale var(--im-base) var(--im-release);
   }
   .theme-toggle .ui-icon + .ui-icon { rotate: calc((var(--moon) - 1) * 80deg); }
-  .theme-toggle:is(:active,[data-press]) .ui-icon { scale: .78; transition-duration: 80ms; }
-  #theme-panel:popover-open { animation: im-surface-in 220ms var(--im-release); }
+  .theme-toggle:is(:active,[data-press]) .ui-icon { scale: .78; transition-duration: var(--im-press); }
 }
 @media (forced-colors: active) {
   .theme-toggle, #theme-panel { border: 1px solid CanvasText; }
 }
 "#);
+    crate::motion::popover(css, "#theme-panel");
+    crate::motion::exclusive_options(css, "#theme-panel");
 }

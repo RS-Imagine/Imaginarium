@@ -6,6 +6,7 @@ use std::fmt::Write;
 pub const FILTER_PATH: &str = "/reader-glass.svg";
 
 pub fn append(css: &mut String, breakpoint: &str) {
+    imaginarium_ui::motion::foundation(css);
     surfaces(css);
     imaginarium_ui::dock::selection(css);
     imaginarium_ui::dock::actions(css, breakpoint, ".reader-site");
@@ -17,12 +18,7 @@ fn surfaces(css: &mut String) {
     rule(
         css,
         ".glass-app",
-        &[
-            ("--im-release", "cubic-bezier(.2,1.18,.32,1)"),
-            ("--im-ease", "cubic-bezier(.2,.7,.2,1)"),
-            ("--im-edge", "var(--line)"),
-            ("min-height", "100vh"),
-        ],
+        &[("--im-edge", "var(--line)"), ("min-height", "100vh")],
     );
     rule(
         css,
@@ -75,45 +71,35 @@ fn surfaces(css: &mut String) {
         )],
     );
     css.push_str("}\n}\n");
-    css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
+    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     let control = ".glass-app :is(.studio-button,.calendar-nav a,.narrow-calendar,.feature-read,.reader-button,.reader-search button,.studio-live-switch button,.dock-more,.search-entry)";
     rule(
         css,
         control,
         &[(
             "transition",
-            "scale 220ms var(--im-release),background-color 140ms var(--im-ease)",
+            "scale var(--im-base) var(--im-release),background-color var(--im-fast) var(--im-ease)",
         )],
     );
     rule(
         css,
         &format!("{control}:not(:disabled):is(:active,[data-press])"),
-        &[("scale", ".97"), ("transition-duration", "90ms")],
+        &[
+            ("scale", "var(--im-pressed)"),
+            ("transition-duration", "var(--im-press)"),
+        ],
     );
     rule(
         css,
         ".glass-glint-track:is(button,a)",
         &[("transform-origin", "var(--im-local-glint-x,50%) center")],
     );
-    rule(
+    css.push_str("}\n");
+    imaginarium_ui::motion::enter(
         css,
         ".studio-quick-menu[open] > .studio-quick-panel",
-        &[
-            ("transform-origin", "top right"),
-            ("animation", "im-surface-in 220ms var(--im-release) both"),
-        ],
+        "top right",
     );
-    css.push_str("@keyframes im-surface-in {\n");
-    rule(
-        css,
-        "from",
-        &[
-            ("opacity", "0"),
-            ("transform", "translateY(-6px) scale(.97)"),
-        ],
-    );
-    rule(css, "to", &[("opacity", "1"), ("transform", "none")]);
-    css.push_str("}\n}\n");
     css.push_str("@media (forced-colors: active), (prefers-contrast: more) {\n");
     rule(
         css,

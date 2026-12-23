@@ -125,11 +125,14 @@ pub fn stylesheet_for(surface: Surface) -> String {
     }
     css.push_str("}\n");
 
-    css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
+    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     rule(
         &mut css,
         ".reader-button, .feature-read, .primary-nav a",
-        &[("transition", "background-color 140ms ease")],
+        &[(
+            "transition",
+            "background-color var(--im-fast) var(--im-ease)",
+        )],
     );
     css.push_str("}\n");
     liquid_glass::append(&mut css, &breakpoint);
@@ -144,6 +147,14 @@ pub fn stylesheet_for(surface: Surface) -> String {
     );
     if surface == Surface::Reader {
         nook::append(&mut css);
+        imaginarium_ui::motion::multi_options(
+            &mut css,
+            ":is(.article-filters,.short-filters) a.author-chip",
+        );
+        imaginarium_ui::motion::arrivals(&mut css, ".note-card", ".note-body");
+        css.push_str("@media(width < 1100px){\n");
+        imaginarium_ui::motion::popover(&mut css, ".calendar-drawer[popover]");
+        css.push_str("}\n");
     }
     css
 }
@@ -619,11 +630,6 @@ a.author-chip:where(:not(.nook-credit)):is([aria-pressed="true"], :focus-visible
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  :is(.article-filters,.short-filters) a.author-chip::before {
-    transition: background-color .17s var(--im-release);
-  }
-}
 @media (any-pointer: coarse), (width < 1100px) {
   a.author-chip:where(:not(.nook-credit)) { --chip-inset: 8px; min-inline-size: 44px; min-block-size: 44px; }
   .published-authors { margin-block: 0; row-gap: 0; }
@@ -882,15 +888,8 @@ fn note_styles(css: &mut String) {
 .short-preview .note-body { font-family: var(--body-face); line-height: 1.65; color: var(--text); }
 .short-preview .note-body { font-size: .9375rem; }
 .note-card:target, .note-group:target > .note-card:first-of-type { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 8px; }
-@media (prefers-reduced-motion: no-preference) {
-  @keyframes short-locate {
-    0%,55% {
-      background: color-mix(in srgb, var(--accent) 10%, transparent);
-      box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 10%, transparent);
-    }
-    to { background: transparent; box-shadow: none; }
-  }
-  .note-group:focus > .note-card:first-of-type, .note-feed .note-card:focus { animation: short-locate 1.5s ease-out; border-radius: 12px; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .note-group:focus > .note-card:first-of-type, .note-feed .note-card:focus { animation: var(--im-feedback-locate); border-radius: 12px; }
   html:has(.note-group:focus) { scroll-behavior: smooth; }
 }
 
@@ -964,7 +963,8 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
     .calendar-fallback, .calendar-panel:not(:popover-open) { display: none; }
     .calendar-trigger { display: inline-flex; }
     .calendar-close { display: grid; background: var(--wash); cursor: pointer; }
-    .calendar-drawer:popover-open {
+    .calendar-drawer[popover] {
+      --im-origin: bottom center; --im-shift: var(--im-rise);
       position: fixed; inset: auto 0 calc(18px + env(safe-area-inset-bottom)); margin: 0 auto;
       inline-size: min(26rem, calc(100% - 2 * max(18px,env(safe-area-inset-left),env(safe-area-inset-right))));
       max-block-size: 78dvh; padding: 20px; overflow-y: auto; overscroll-behavior: contain;
@@ -975,10 +975,6 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
     .calendar-nav .month-step, .calendar-close { width: 34px; min-block-size: 36px; }
     html:has(.calendar-drawer:popover-open) { overflow: hidden; }
     .glass-app .shorts-context .calendar-drawer::backdrop { pointer-events: auto; mask-image: none; }
-    @media (prefers-reduced-motion: no-preference) {
-      @keyframes reader-sheet-open { from { opacity: 0; transform: translateY(16px); } }
-      .calendar-drawer:popover-open { animation: reader-sheet-open 220ms ease-out; }
-    }
   }
 }
 @media (width < 48rem) {
@@ -990,7 +986,7 @@ a.calendar-day[aria-current=date] { box-shadow: 0 0 0 1.5px var(--surface),0 0 0
   .reader-site:has(.shorts-layout) { padding-bottom: calc(206px + env(safe-area-inset-bottom)); }
 }
 @media (width < 23rem) {
-  .calendar-drawer:popover-open { padding-inline: 12px; }
+  .calendar-drawer[popover] { padding-inline: 12px; }
   .calendar-title .ui-icon { display: none; }
   .calendar-month { font-size: .6875rem; padding-inline: 6px 0; }
   .calendar-nav .month-step { width: 32px; }

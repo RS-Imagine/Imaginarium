@@ -9,6 +9,7 @@ mod controls;
 #[cfg(feature = "components")]
 pub use appearance::{ThemePanel, ThemeToggle};
 pub mod foundation;
+pub mod motion;
 #[cfg(feature = "components")]
 pub use card::PhotoCard;
 pub mod dock;
@@ -31,6 +32,7 @@ pub fn stylesheet() -> String {
     use foundation::*;
     use styles::*;
     let mut css = String::new();
+    motion::foundation(&mut css);
     append_palette(&mut css);
     css.push_str(":root {\n");
     for group in [SURFACE_TOKENS, SPACING_TOKENS, TYPE_TOKENS] {
@@ -66,7 +68,6 @@ pub fn stylesheet() -> String {
             ("--dock-bottom", "max(27px,env(safe-area-inset-bottom))"),
             ("--dock-edge", "20px"),
             ("--page-max", "1160px"),
-            ("--im-release", "ease-out"),
         ],
     );
     rule(
@@ -141,14 +142,12 @@ pub fn stylesheet() -> String {
             ("border-radius", "50%"),
         ],
     );
-    css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
+    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     rule(
         &mut css,
         ".im-action[aria-busy=true]::after",
-        &[("animation", "im-ui-spin .75s linear infinite")],
+        &[("animation", "var(--im-feedback-spin)")],
     );
-    css.push_str("@keyframes im-ui-spin {\n");
-    rule(&mut css, "to", &[("transform", "rotate(360deg)")]);
-    css.push_str("}\n}\n");
+    css.push_str("}\n");
     css
 }

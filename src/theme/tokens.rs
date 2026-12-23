@@ -46,8 +46,6 @@ pub(super) fn append(css: &mut String) {
         ("--hero-height", "clamp(250px, 88cqi, 318px)"),
         ("--lead-height", "clamp(180px, 69cqi, 250px)"),
         ("--pair-height", "196px"),
-        ("--press-scale", ".97"),
-        ("--quick", "160ms ease-out"),
         ("--dock-fade", "110px"),
         ("--screen-bottom", "120px"),
     ];

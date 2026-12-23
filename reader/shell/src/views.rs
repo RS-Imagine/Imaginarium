@@ -96,6 +96,13 @@ impl Shell {
                 target.append_child(&required(nodes.item(i))?.clone_node_with_deep(true)?)?;
             }
         }
+        // Leave pagination markers in the snapshot, but never replay an old arrival.
+        let arrived = page.query_selector_all("[data-im-arrive]")?;
+        for i in 0..arrived.length() {
+            required(arrived.item(i))?
+                .unchecked_ref::<Element>()
+                .remove_attribute("data-im-arrive")?;
+        }
         self.views.save(route, page, self.window.scroll_y()?);
         Ok(())
     }

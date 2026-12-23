@@ -37,3 +37,7 @@ fn app() -> Element {
 - **外观**：每个文档放一组 `ThemeToggle {}`、`ThemePanel {}`；使用 `selected` 和 `on_choice` 读取或更新选择，由应用设置文档的 `data-theme`。
 - **导航**：`navigation(label, "reader-dock", &items, &actions, false, menu_id, more_label)`。每个 `NavItem` 的目标、文字、图标及当前状态由宿主填写；不同导航菜单采用各自的 `menu_id`。默认支持 2–5 个主入口。
 - **不用 Dioxus**：不启用 `components` 即可直接使用 `foundation::LIGHT` / `DARK` 的 RGB、样式生成器及图形。HTML/WebView 可以复用渲染组件；SwiftUI/Compose 等原生控件只复用设计值，不会转换成原生组件。
+
+**动效**：`stylesheet()` 已包含 `motion` 的时长、曲线和关键帧。自行组装样式时，先调用一次 `motion::foundation`，再按需使用 `popover`、`enter`、`exclusive_options`（三态）、`multi_options` 或 `arrivals`。最后一项只给真正新插入的项添加 `data-im-arrive`（取值 0 到 4），恢复缓存时移除。键盘焦点和数据状态不等待动画，减少动态效果或强制颜色时直接显示终态。
+
+**跨应用复用**：骨架、等待环、展开、页面到达、确认与定位使用同一组语义动效（`--im-feedback-*`、`--im-view-*`）。接入方只把它们关联到自己的加载、展开与成功状态；不要把网络超时、保存逻辑或路由写进 UI 库。弹层只在浏览器支持时延续视觉退场，键盘和焦点立即生效。

@@ -113,26 +113,21 @@ pub(super) fn append(css: &mut String) {
   background: var(--selected); box-shadow: 0 1.4rem 0 var(--selected), 9vw 1.4rem 0 var(--selected);
 }
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  @keyframes im-read-wait { from { opacity: .62; } to { opacity: 1; } }
-  @keyframes im-read-arrive {
-    from { opacity: .72; translate: 0 6px; }
-    to { opacity: 1; translate: none; }
-  }
   #studio-short-list [data-im-pending] > .studio-short-card::before,
   #main .im-skeleton :is(.im-primary,.im-secondary), #reader-search-results[aria-busy=true]:empty::before {
-    animation: im-read-wait 850ms ease-in-out infinite alternate;
+    animation: var(--im-feedback-wait);
   }
-  #main .im-skeleton .im-secondary { animation-delay: -350ms; }
+  #main .im-skeleton .im-secondary { animation-delay: var(--im-skeleton-phase); }
   /* Never animate #main or a wrapper around a fixed dock, dialog or calendar.
-     Primary content settles first; side information follows by one beat. */
-  #main[data-im-enter] :is(.home-writing,.home-heading,.reader-columns > section,.reader-columns > article,
+     Primary content settles first; the short feed owns its incremental arrivals. */
+  #main[data-im-enter] :is(.home-writing,.home-heading,.reader-columns:not(.shorts-layout) > section,.reader-columns > article,
       .studio-manage-layout > .studio-list-panel,.studio-editor-document,.studio-edit-layout > .studio-editor,#studio-short-list),
   #main[data-im-enter] > :is(.studio-settings,.studio-editor,.studio-preview-panel) {
-    animation: im-read-arrive 225ms var(--im-release);
+    animation: var(--im-view-enter);
   }
   #main[data-im-enter]:not([data-im-enter=primary]) :is(.reader-columns > aside,.reader-columns > .shorts-context,
       .studio-list-context,#studio-article-context,#studio-short-composer) {
-    animation: im-read-arrive 260ms var(--im-release) 32ms backwards;
+    animation: var(--im-view-follow);
   }
 }
 @media (forced-colors:active) {

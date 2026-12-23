@@ -40,8 +40,8 @@ pub fn list_marker_stylesheet() -> String {
         out,
         GROUP,
         &[
-            ("animation-duration", "280ms"),
-            ("animation-timing-function", "cubic-bezier(.2,0,0,1)"),
+            ("animation-duration", "var(--im-slow)"),
+            ("animation-timing-function", "var(--im-ease)"),
         ],
     );
     mobile_content(out);
@@ -71,11 +71,6 @@ fn mobile_content(css: &mut String) {
         ],
     );
     rule(css, GROUP, &[("position", "fixed"), ("z-index", "3")]);
-    css.push_str("@keyframes list-out {\n");
-    rule(css, "from", &[("opacity", "1")]);
-    rule(css, "to", &[("opacity", "0")]);
-    css.push_str("}\n");
-
     for name in ["articles", "shorts"] {
         let group = format!("::view-transition-group({name})");
         let old = format!("::view-transition-old({name})");
@@ -102,7 +97,7 @@ fn mobile_content(css: &mut String) {
             &[
                 ("display", "block"),
                 ("mix-blend-mode", "normal"),
-                ("animation", "list-out 220ms ease-in-out both"),
+                ("animation", "var(--im-view-leave)"),
             ],
         );
     }

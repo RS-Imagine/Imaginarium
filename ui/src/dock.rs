@@ -202,13 +202,13 @@ pub fn selection(css: &mut String) {
         )],
     );
     css.push_str("}\n}\n}\n");
-    css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
+    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     rule(
         css,
         ".reader-glass-nav > .glass-track",
         &[(
             "transition",
-            "translate 320ms var(--im-release), opacity 140ms ease",
+            "translate var(--im-slow) var(--im-release), opacity var(--im-fast) var(--im-ease)",
         )],
     );
     rule(
@@ -219,13 +219,16 @@ pub fn selection(css: &mut String) {
                 "transform-origin",
                 "var(--glass-pointer-x,50%) var(--glass-pointer-y,50%)",
             ),
-            ("transition", "scale 260ms var(--im-release)"),
+            ("transition", "scale var(--im-base) var(--im-release)"),
         ],
     );
     rule(
         css,
         ".reader-glass-nav > a:is(:active,[data-press]) .ui-icon",
-        &[("scale", ".97"), ("transition-duration", "90ms")],
+        &[
+            ("scale", "var(--im-pressed)"),
+            ("transition-duration", "var(--im-press)"),
+        ],
     );
     css.push_str("}\n");
     css.push_str("@media (forced-colors: active) {\n");
@@ -267,8 +270,9 @@ button.dock-more span {
   width: 5px; height: 5px; border-radius: 50%; background: currentColor;
   box-shadow: -9px 0, 9px 0;
 }
-.dock-actions:popover-open {
-  display: grid; position: fixed; margin: 0; padding: 6px; gap: 3px;
+.dock-actions:popover-open { display:grid; }
+.dock-actions[popover] {
+  position: fixed; margin: 0; padding: 6px; gap: 3px;
   inset: 96px max(136px,calc((100% - var(--page-max)) / 2 + 114px)) auto auto;
   width: 10rem; border: none; border-radius: var(--tile-radius);
   background: var(--surface); color: var(--ink); box-shadow: var(--dock-shadow);
@@ -277,13 +281,13 @@ button.dock-more span {
   flex-direction: row; gap: 12px; font-size: 1rem; min-height: 46px;
 }
 @supports (top: anchor(bottom)) {
-  .dock-actions:popover-open {
+  .dock-actions[popover] {
     position-anchor: --reader-more; top: calc(anchor(bottom) + 10px); right: anchor(right);
   }
 }
 @supports not selector(:popover-open) {
   button.dock-more { display: none; }
-  .dock-actions { display: contents; }
+  .dock-actions[popover] { all:unset; display:contents; }
   @HOST@ .primary-nav.reader-dock { --nav-count: 5; margin-right: 0; }
 }
 @media (hover: hover) { .dock-more:hover { background: var(--accent-fill); } }
@@ -297,15 +301,17 @@ button.dock-more span {
   inset-inline: var(--split-edge) calc(var(--split-edge) + var(--split-gap) + var(--dock-height));
   max-width: none;
 }
-.dock-actions:popover-open {
+.dock-actions[popover] {
+  --im-origin: bottom right; --im-shift: var(--im-rise);
   inset: auto var(--split-edge) calc(var(--dock-bottom) + var(--dock-height) + 10px) auto;
 }
 @supports (top: anchor(bottom)) {
-  .dock-actions:popover-open { bottom: calc(anchor(top) + 10px); right: anchor(right); }
+  .dock-actions[popover] { bottom: calc(anchor(top) + 10px); right: anchor(right); }
 }
 @supports not selector(:popover-open) {
   @HOST@ .primary-nav.reader-dock { inset-inline: var(--split-edge); margin-inline: auto; }
 }
 }
 "#.replace("@HOST@",host));
+    crate::motion::popover(css, ".dock-actions[popover]");
 }

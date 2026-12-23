@@ -130,13 +130,13 @@ fn short_notes(css: &mut String) {
   .studio-short-card:has(.studio-short-body[aria-current]) ~ .studio-short-card,
   #studio-short-list :is(.studio-pager,.studio-empty) { order: 2; }
   .studio-short-editor .studio-save-state { min-height: 0; }
-  @media (prefers-reduced-motion:no-preference) {
+  @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
     html:has(#studio-short-composer[data-open]) { scroll-behavior: smooth; }
   }
 }
-@media (prefers-reduced-motion:no-preference) {
-  #studio-short-composer[data-open] > :not(dialog) { animation: im-read-arrive 150ms ease-out; }
-  .studio-short-card { transition: background-color 150ms; }
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  #studio-short-composer[data-open] > :not(dialog) { animation: var(--im-view-enter); }
+  .studio-short-card { transition: background-color var(--im-fast) var(--im-ease); }
 }
 "#,
     );
@@ -933,8 +933,8 @@ input[form=site-form]:not(:focus) { text-overflow: ellipsis; }
 [data-workbench-ready] .studio-author-row:not([data-im-changed]) [data-registered=true] { display: none; }
 .studio-author-row[data-im-changed] .studio-author-avatar,
 .studio-author-avatar:is(:hover,:focus-visible) { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
-@media (prefers-reduced-motion: no-preference) {
-  .studio-setting-list details[open] > .studio-setting-fields { animation: im-surface-in .18s var(--im-ease); }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .studio-setting-list details[open] > .studio-setting-fields { animation: var(--im-feedback-enter); }
 }
 "#);
 }
@@ -1203,8 +1203,8 @@ fn controls(css: &mut String) {
   rotate: -45deg;
 }
 .studio details[open] > summary:not(.studio-button)::after { rotate: 45deg; }
-@media (prefers-reduced-motion: no-preference) {
-  .studio summary:not(.studio-button)::after { transition: rotate .25s var(--im-release); }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .studio summary:not(.studio-button)::after { transition: rotate var(--im-base) var(--im-release); }
 }
 "#,
     );
@@ -1417,8 +1417,8 @@ fn controls(css: &mut String) {
   .studio-media-usage:is(:hover,:focus-within) .studio-media-usage-panel { display: block; }
 }
 @media (pointer: coarse) { .studio-media-usage button { min-height: 2.75rem; } }
-@media (prefers-reduced-motion: no-preference) {
-  .studio-media-usage-panel:popover-open { animation: im-read-wait .14s ease-out; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .studio-media-usage-panel:popover-open { animation: var(--im-feedback-veil); }
 }
 .studio-media-tools button:disabled { cursor: not-allowed; opacity: .55; box-shadow: none; }
 .studio-media-tools :is(.studio-delete-confirm:not([open]) > summary, [data-media-delete]) { color: color-mix(in srgb,#d23337 58%,var(--ink)); }
@@ -1466,7 +1466,7 @@ fn controls(css: &mut String) {
   margin-top: 9.65rem; background: var(--selected);
 }
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  .studio-picker-skeleton { animation: im-read-wait 850ms ease-in-out infinite alternate; }
+  .studio-picker-skeleton { animation: var(--im-feedback-wait); }
 }
 "#,
     );
@@ -2121,7 +2121,7 @@ fn publish_action(css: &mut String) {
     css.push_str(r#"
 .studio.glass-app .studio-button.studio-publish {
   --drop: 2.25rem;
-  --fill: var(--accent-fill);
+  --fill: var(--accent-fill); --im-action-fill: var(--fill);
   isolation:isolate; position:relative; gap:.32rem; min-height:44px;
   padding:0; border:none; background:none; box-shadow:none; white-space:nowrap;
 }
@@ -2170,24 +2170,23 @@ fn publish_action(css: &mut String) {
   content:""; width:1rem; aspect-ratio:1; border-radius:50%;
   border:2px solid color-mix(in srgb,currentColor 35%,transparent); border-top-color:currentColor;
 }
-@media (prefers-reduced-motion:no-preference) {
-  .studio-publish::before { transition:right .27s var(--im-ease); }
-  .studio-publish-drop { transition:translate .26s var(--im-ease); }
-  .studio-publish[data-release=pending] .studio-publish-drop { animation:im-drop-join .28s both; }
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  /* Keep the original endpoints; slide a rounded extension, not a layout edge. */
+  .studio-publish::after {
+    content:""; position:absolute; inset:2px 0 2px auto; width:calc(var(--drop) + 1.5rem);
+    border-radius:0 var(--pill) var(--pill) 0; z-index:-1; pointer-events:none;
+    background:var(--fill); opacity:0; translate:calc(-1 * (var(--drop) + .32rem)) 0;
+    transition:translate var(--im-base) var(--im-ease),opacity var(--im-fast) var(--im-ease);
+  }
+  .studio-publish:is(:active,[data-release=pending],[data-release=done])::before { right:calc(var(--drop) + .32rem); }
+  .studio-publish:is(:active,[data-release=pending],[data-release=done])::after { opacity:1; translate:0; }
+  .studio-publish-drop { transition:translate var(--im-base) var(--im-ease); }
+  .studio-publish[data-release=pending] .studio-publish-drop { animation:var(--im-feedback-join); }
   .studio button[aria-busy=true]:not(.studio-publish)::after,
-  .studio-publish[data-release=pending] .studio-publish-drop::before { animation:im-release-spin .75s linear infinite; }
-  .studio-publish[data-release=done] { animation:im-release-pulse .53s var(--im-ease); }
-  .studio-publish[data-release=done] .publish-check { stroke-dasharray:22; animation:im-release-check .35s ease-out; }
-  @keyframes im-drop-join {
-    from { background-color:var(--fill); }
-    44% { scale:1.24 .79; background-color:var(--fill); }
-    to { background-color:transparent; }
-  }
-  @keyframes im-release-spin { to { rotate:360deg; } }
-  @keyframes im-release-check { from { stroke-dashoffset:22; } }
-  @keyframes im-release-pulse {
-    28% { scale:1.045; }
-  }
+  .studio-publish[data-release=pending] .studio-publish-drop::before { animation:var(--im-feedback-spin); }
+  .studio-publish[data-release=done] { animation:var(--im-feedback-done); }
+  .studio-publish[data-release=done] .publish-check { stroke-dasharray:var(--im-check-length,22); animation:var(--im-feedback-check); }
+
 }
 "#);
 }
@@ -2214,9 +2213,9 @@ fn article_tools(css: &mut String) {
 @media (forced-colors: none) {
   .studio-article-editor :is(textarea,input)::selection { background: var(--accent-fill); color: var(--accent-on-fill); }
 }
-@media (prefers-reduced-motion:no-preference) {
-  .studio-format-tools button, #studio-immersive { transition: background-color .18s, scale .2s var(--im-release); }
-  .studio-format-tools button:active, #studio-immersive:active { scale: .97; }
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .studio-format-tools button, #studio-immersive { transition: background-color var(--im-fast) var(--im-ease), scale var(--im-base) var(--im-release); }
+  .studio-format-tools button:active, #studio-immersive:active { scale: var(--im-pressed); }
 }
 :where(#studio-immersive) {
   grid-column: -2; grid-row: 1; min-width: 44px; font: inherit; font-size: .875rem;

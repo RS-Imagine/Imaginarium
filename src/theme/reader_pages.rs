@@ -797,8 +797,9 @@ pub(super) fn reader_article(css: &mut String) {
     .article-context .contents ul { max-block-size: none; overscroll-behavior: contain; }
     .article-context .contents::backdrop { background: rgb(25 16 9 / .32); pointer-events: auto; }
     html:has(#article_outline:popover-open) { overflow: hidden; }
-    @media (prefers-reduced-motion: no-preference) {
-      .article-context .contents:popover-open { animation: reader-sheet-open 190ms ease-out; }
+    @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+      .article-context .contents:popover-open { animation: var(--im-sheet-enter); }
+      .article-context .contents:popover-open::backdrop { animation: var(--im-feedback-veil); }
     }
   }
 }

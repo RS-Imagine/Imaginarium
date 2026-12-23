@@ -68,7 +68,7 @@ impl Shell {
             o.disconnect();
         }
         if let Some(view) = self.views.take(&next)
-            && self.add_batch(&next, &view.page, &marker).is_ok()
+            && self.add_batch(&next, &view.page, &marker, false).is_ok()
         {
             self.mount_stream();
             return;
@@ -83,7 +83,7 @@ impl Shell {
             }
             let _ = marker.remove_attribute("aria-busy");
             if result
-                .and_then(|page| shell.add_batch(&next, &page, &marker))
+                .and_then(|page| shell.add_batch(&next, &page, &marker, true))
                 .is_ok()
             {
                 shell.mount_stream();
@@ -95,7 +95,7 @@ impl Shell {
         });
     }
 
-    fn add_batch(&self, next: &str, page: &Document, marker: &Element) -> Result<()> {
+    fn add_batch(&self, next: &str, page: &Document, marker: &Element, fresh: bool) -> Result<()> {
         if !marker.has_attribute("data-first-next") {
             marker.set_attribute("data-first-next", next)?;
         }
@@ -112,16 +112,23 @@ impl Shell {
             return Err(JsValue::UNDEFINED);
         }
         let groups = incoming.query_selector_all(".note-group")?;
+        let mut beat = 0u8;
         for i in 0..groups.length() {
             let group: Element = required(groups.item(i))?.unchecked_into();
             let existing = self.document.get_element_by_id(&group.id());
             let cards = group.query_selector_all(".note-card")?;
             for j in 0..cards.length() {
                 let card: Element = required(cards.item(j))?.unchecked_into();
-                card.set_attribute("data-appended", "")?;
                 if self.document.get_element_by_id(&card.id()).is_some() {
                     card.remove();
-                } else if let Some(day) = &existing {
+                    continue;
+                }
+                card.set_attribute("data-appended", "")?;
+                if fresh {
+                    card.set_attribute("data-im-arrive", &beat.to_string())?;
+                    beat = (beat + 1).min(4);
+                }
+                if let Some(day) = &existing {
                     day.append_child(&card)?;
                 }
             }

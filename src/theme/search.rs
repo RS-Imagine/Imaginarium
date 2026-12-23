@@ -154,10 +154,9 @@ html:has(#reader-search-dialog[open]) { overflow: hidden; }
   #reader-search-results:where([aria-busy=true]) { opacity: .68; }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  #reader-search-dialog[open] { animation: im-surface-in 240ms var(--im-ease); }
-  #reader-search-dialog .search-tray { transition: grid-template-rows 220ms var(--im-ease); }
-  #reader-search-dialog :is(button,.note-card) { transition: background-color 130ms ease; }
-  #reader-search-results[aria-busy=true]:not(:empty) { animation: im-read-wait .8s ease infinite alternate; }
+  #reader-search-dialog .search-tray { transition: grid-template-rows var(--im-base) var(--im-ease); }
+  #reader-search-dialog :is(button,.note-card) { transition: background-color var(--im-fast) var(--im-ease); }
+  #reader-search-results[aria-busy=true]:not(:empty) { animation: var(--im-feedback-wait); }
 }
 @media (forced-colors: active) {
   #reader-search-dialog, .search-entry { border: 1px solid CanvasText; }
@@ -167,6 +166,8 @@ html:has(#reader-search-dialog[open]) { overflow: hidden; }
 }
 "#,
     );
+    imaginarium_ui::motion::enter(css, "#reader-search-dialog[open]", "top center");
+    imaginarium_ui::motion::backdrop(css, "#reader-search-dialog[open]");
 }
 
 /// Standalone, no-script reader search page.

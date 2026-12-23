@@ -302,13 +302,17 @@ pub(super) fn append(css: &mut String) {
         ],
     );
     css.push_str("}\n");
-    css.push_str("@media (prefers-reduced-motion: no-preference) {\n");
+    css.push_str("@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {\n");
     let tappable = ":is(.nook-photo, .nook-credit, .author-chip, .feature-read, .reader-button)";
-    rule(css, tappable, &[("transition", "scale var(--quick)")]);
+    rule(
+        css,
+        tappable,
+        &[("transition", "scale var(--im-exit) var(--im-release)")],
+    );
     rule(
         css,
         &format!("{tappable}:is(:active, [data-press])"),
-        &[("scale", "var(--press-scale)")],
+        &[("scale", "var(--im-pressed)")],
     );
     css.push_str("}\n");
     css.push_str("@supports not (mask:linear-gradient(black,black)) {\n");
