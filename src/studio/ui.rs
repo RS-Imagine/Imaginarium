@@ -1004,14 +1004,13 @@ fn article_date_input(name: &str, value: Option<&str>) -> Element {
     }
 }
 
-fn choose_image(short: bool) -> Element {
+fn choose_image(surface: imaginarium_ui::ToolbarSurface) -> Element {
     rsx! {
-        button {
-            id: "studio-choose-image", class: short.then_some("studio-button"), r#type: "button",
+        imaginarium_ui::ToolbarButton {
+            surface, label: "插入图片", id: "studio-choose-image",
             aria_controls: "studio-media-picker", aria_haspopup: "dialog", hidden: true,
-            aria_label: "插入图片", title: "插入图片",
             OutlineIcon { icon: Glyph::Image }
-            if short { "插入图片" }
+            if surface == imaginarium_ui::ToolbarSurface::Filled { "插入图片" }
         }
     }
 }
@@ -1055,6 +1054,12 @@ fn insert_dialog(command: &'static str, title: &'static str) -> Element {
 }
 
 fn format_tools(short: bool) -> Element {
+    use imaginarium_ui::ToolbarSurface;
+    let surface = if short {
+        ToolbarSurface::Filled
+    } else {
+        ToolbarSurface::Plain
+    };
     let commands = [
         (
             "heading",
@@ -1107,7 +1112,7 @@ fn format_tools(short: bool) -> Element {
     rsx! {
         div { class: if short { "studio-short-tools" } else { "studio-format-tools" }, role: "group", aria_label: "Markdown 格式",
             for (command, label, path) in commands.into_iter().filter(|(cmd, _, _)| !short || matches!(*cmd, "link" | "table")) {
-                button { r#type: "button", "data-markdown": command, aria_label: label, title: label,
+                imaginarium_ui::ToolbarButton { surface, label, "data-markdown": command,
                     aria_controls: "draft-markdown", aria_haspopup: matches!(command, "link" | "table").then_some("dialog"),
                     svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
                         stroke_width: if command == "bold" { "2.5" } else { "1.85" },
@@ -1116,7 +1121,7 @@ fn format_tools(short: bool) -> Element {
                     }
                 }
             }
-            {choose_image(short)}
+            {choose_image(surface)}
         }
         if !short {
             button { id: "studio-immersive", r#type: "button", "data-markdown": "immersive",

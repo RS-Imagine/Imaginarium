@@ -28,6 +28,35 @@ pub fn ActionButton(
     }
 }
 
+/// Presentation of an entire set of tools, independent of which commands it offers.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolbarSurface {
+    #[default]
+    Plain,
+    Filled,
+}
+
+/// A labelled, non-submitting tool. The host supplies its icon, command and target.
+#[component]
+pub fn ToolbarButton(
+    label: String,
+    #[props(default)] surface: ToolbarSurface,
+    #[props(extends = GlobalAttributes, extends = button)] attributes: Vec<Attribute>,
+    children: Element,
+) -> Element {
+    rsx! {
+        button {
+            class: match surface {
+                ToolbarSurface::Plain => "im-toolbar-button",
+                ToolbarSurface::Filled => "im-toolbar-button im-toolbar-filled",
+            },
+            r#type: "button", aria_label: "{label}", title: "{label}",
+            ..attributes,
+            {children}
+        }
+    }
+}
+
 /// An adaptive primary/supporting grid. Children stay mounted when the window changes size.
 #[component]
 pub fn PaneLayout(

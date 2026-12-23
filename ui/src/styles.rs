@@ -50,6 +50,34 @@ pub fn action_button(css: &mut String, selector: &str, surface: &str) {
         &[("background", "var(--accent-hover)")],
     );
 }
+/// Appearance and interaction belong to the control, not its toolbar's DOM structure.
+pub fn toolbar_button(css: &mut String) {
+    css.push_str(r#"
+.im-toolbar-button {
+  appearance: none; box-sizing: border-box; display: inline-flex;
+  align-items: center; justify-content: center; gap: .35rem;
+  min-inline-size: 0; min-block-size: 44px; padding: 0; margin: 0;
+  border: 0; border-radius: var(--pill); background: transparent;
+  color: var(--cocoa-deep); font: 700 var(--pill-name-size)/1.25 var(--rounded); cursor: pointer;
+}
+.im-toolbar-button.im-toolbar-filled { min-inline-size: 44px; padding-inline: .65rem; background: var(--accent-soft); }
+.im-toolbar-button[hidden] { display: none; }
+.im-toolbar-button:disabled { opacity: .65; cursor: default; }
+.im-toolbar-button:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: -3px; }
+@media (hover:hover) and (pointer:fine) and (forced-colors:none) {
+  .im-toolbar-button:enabled:hover { background: var(--accent-quiet); color: var(--accent); }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .im-toolbar-button { transition: background-color var(--im-fast) var(--im-ease), scale var(--im-base) var(--im-release); }
+  .im-toolbar-button:enabled:active { scale: var(--im-pressed); }
+}
+@media (forced-colors:active) {
+  .im-toolbar-button { border: 1px solid ButtonText; }
+  .im-toolbar-button:focus-visible { outline-color: Highlight; }
+}
+"#);
+}
+
 pub fn panes(css: &mut String, columns: &str, stack: &str) {
     rule(
         css,

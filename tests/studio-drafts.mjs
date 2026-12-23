@@ -116,7 +116,20 @@ test("Studio draft lifecycle", async (t) => {
     const fields = { csrf, markdown: "正文" };
     if (article) Object.assign(fields, { title: "文章", slug: "demo", date: "2026/10/23" });
     await request(`/studio/${kind}/new`, { ...fields, draft_id: id });
-    assert.match(await request(edit), /name="delete"/);
+    const editor = await request(edit);
+    assert.match(editor, /name="delete"/);
+    // New format commands must keep the toolbar's shared surface and never submit a draft.
+    const group = editor.match(/<div\b[^>]*aria-label="Markdown 格式"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+    assert.ok(group, `${kind}: format toolbar`);
+    const tools = [...group.matchAll(/<button\b[^>]*>/g)].map(([tag]) => tag);
+    for (const required of ['data-markdown="table"', 'data-markdown="link"', 'id="studio-choose-image"'])
+      assert.ok(tools.some(tag => tag.includes(required)), `${kind}: ${required}`);
+    for (const tag of tools) {
+      assert.match(tag, /\bim-toolbar-button\b/);
+      assert.equal(/\bim-toolbar-filled\b/.test(tag), !article);
+      assert.match(tag, /type="button"/);
+      assert.match(tag, /aria-label="[^"]+"/);
+    }
     const remove = { csrf, revision: 1, markdown: "", delete: 0 };
     await request(edit, { ...remove, csrf: "bad" }, 403);
     await request(edit, { ...remove, publish: 0 }, 403);

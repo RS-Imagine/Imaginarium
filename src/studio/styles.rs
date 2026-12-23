@@ -1179,7 +1179,7 @@ fn layout(css: &mut String) {
 }
 
 fn controls(css: &mut String) {
-    let action = ".studio :where(summary,.studio-action,.studio-tool,.studio-live-toolbar button):not(.studio-button)";
+    let action = ".studio :where(summary,.studio-action,.studio-tool,.studio-live-toolbar button):not(.studio-button,.im-toolbar-button)";
     rule(
         css,
         action,
@@ -1219,6 +1219,7 @@ fn controls(css: &mut String) {
     );
     css.push_str("}\n");
     imaginarium_ui::styles::action_button(css, ".studio-button", "var(--studio-soft)");
+    imaginarium_ui::styles::toolbar_button(css);
     rule(
         css,
         ".studio-login-form, .studio-field",
@@ -2201,7 +2202,7 @@ fn article_tools(css: &mut String) {
   display: grid; grid-template-columns: repeat(12,minmax(0,1fr));
   width: min(100%,33rem); justify-self: end;
 }
-.studio-format-tools button, :where(#studio-immersive) {
+:where(#studio-immersive) {
   border: 0; background: transparent; padding: 0; color: var(--muted); cursor: pointer;
   display: flex; align-items: center; justify-content: center; gap: .35rem;
   min-width: 0; min-height: 44px;
@@ -2214,8 +2215,8 @@ fn article_tools(css: &mut String) {
   .studio-article-editor :is(textarea,input)::selection { background: var(--accent-fill); color: var(--accent-on-fill); }
 }
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  .studio-format-tools button, #studio-immersive { transition: background-color var(--im-fast) var(--im-ease), scale var(--im-base) var(--im-release); }
-  .studio-format-tools button:active, #studio-immersive:active { scale: var(--im-pressed); }
+  #studio-immersive { transition: background-color var(--im-fast) var(--im-ease), scale var(--im-base) var(--im-release); }
+  #studio-immersive:active { scale: var(--im-pressed); }
 }
 :where(#studio-immersive) {
   grid-column: -2; grid-row: 1; min-width: 44px; font: inherit; font-size: .875rem;
@@ -2246,7 +2247,6 @@ fn article_tools(css: &mut String) {
 .studio-md-dialog .studio-actions { display: flex; justify-content: end; gap: .5rem; }
 .studio-md-sizes { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
 .studio-short-tools { display: flex; align-items: center; gap: .3rem; }
-.studio-short-tools button[data-markdown] { min-height: 44px; min-width: 44px; }
 @container (width < 40rem) {
   .studio-short-editor:has([data-live-view=preview]) .studio-short-tools { display: none; }
 }

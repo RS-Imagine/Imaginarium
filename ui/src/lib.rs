@@ -23,7 +23,7 @@ pub use navigation::{ListMarker, NavItem, navigation};
 mod icons;
 pub mod styles;
 #[cfg(feature = "components")]
-pub use controls::{ActionButton, PaneLayout, SupportingPane};
+pub use controls::{ActionButton, PaneLayout, SupportingPane, ToolbarButton, ToolbarSurface};
 #[cfg(feature = "components")]
 pub use icons::{Glyph, OutlineIcon};
 
@@ -93,6 +93,7 @@ pub fn stylesheet() -> String {
     );
     css.push_str("}\n");
     action_button(&mut css, ".im-action", "var(--surface)");
+    toolbar_button(&mut css);
     panes(&mut css, ".im-panes", ".im-support");
     // Opt in at the application root; a library should not reset an existing host page.
     rule(
