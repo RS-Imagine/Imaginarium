@@ -1,3 +1,5 @@
+#[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
+pub(crate) mod chrome;
 pub mod content;
 pub mod deploy_origin;
 #[cfg(target_arch = "wasm32")]
@@ -12,6 +14,8 @@ mod imaginarium_backup;
 pub mod markdown;
 #[cfg(target_arch = "wasm32")]
 mod markdown_limits;
+#[cfg(target_arch = "wasm32")]
+mod markdown_links;
 #[cfg(any(not(target_arch = "wasm32"), feature = "studio-worker"))]
 pub mod notes;
 #[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
@@ -36,8 +40,6 @@ mod studio_markdown_client;
 pub mod theme;
 #[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
 pub(crate) mod time;
-#[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
-pub(crate) mod chrome;
 #[cfg(all(
     target_arch = "wasm32",
     any(feature = "studio-worker", feature = "studio-markdown-client")

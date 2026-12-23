@@ -6,6 +6,6 @@ pub fn analyze_markdown(source: &str, count: bool, private_media: bool) -> Strin
     if count {
         crate::word_count::editor_label(source)
     } else {
-        crate::markdown::render_live(source, private_media).html
+        crate::markdown::preview(source, private_media).html
     }
 }

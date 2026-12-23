@@ -1,12 +1,12 @@
 use dioxus::prelude::*;
-use imaginarium_ui::{Glyph, NavItem, OutlineIcon, navigation};
 use http::StatusCode;
+use imaginarium_ui::{Glyph, NavItem, OutlineIcon, navigation};
 
 use crate::{
+    chrome::{SavedTime, brand_mark},
     content::SITE_NAME,
     markdown,
     site::ReadingFont,
-    chrome::{SavedTime, brand_mark},
 };
 
 use super::{
@@ -864,7 +864,7 @@ pub(super) fn editor(
                     }
                     if live_assets::AVAILABLE {
                         div { class: "studio-live-toolbar",
-                            if short { {choose_image(true)} }
+                            if short { {format_tools(true)} }
                             div { id: "studio-live-switch", class: "studio-live-switch", role: "group", aria_label: "编辑视图", hidden: true,
                                 button { id: "studio-show-writing", r#type: "button", aria_controls: "studio-writing", aria_pressed: "true", "写作" }
                                 if !short {
@@ -875,7 +875,7 @@ pub(super) fn editor(
                                     button { id: "studio-show-info", r#type: "button", aria_controls: "studio-article-context", aria_pressed: "false", "文章信息" }
                                 }
                             }
-                            if !short { {article_tools()} }
+                            if !short { {format_tools(false)} }
                         }
                     }
                     div { id: "studio-editor-panes", class: "studio-editor-panes",
@@ -970,7 +970,11 @@ pub(super) fn editor(
                 }
             }
         }
-        if live_assets::AVAILABLE { {media_picker()} }
+        if live_assets::AVAILABLE {
+            {media_picker()}
+            {insert_dialog("link", "插入链接")}
+            {insert_dialog("table", "插入表格")}
+        }
     }
 }
 
@@ -1012,7 +1016,45 @@ fn choose_image(short: bool) -> Element {
     }
 }
 
-fn article_tools() -> Element {
+fn insert_dialog(command: &'static str, title: &'static str) -> Element {
+    rsx! {
+        dialog { class: "panel glass-surface glass-lifted studio-md-dialog",
+            id: "studio-{command}-dialog", aria_labelledby: "studio-{command}-title",
+            form { method: "dialog", "data-insert": command,
+                h2 { id: "studio-{command}-title", "{title}" }
+                if command == "link" {
+                    label { class: "studio-field", "链接文字"
+                        input { id: "studio-link-label", placeholder: "留空时显示地址", autocomplete: "off" }
+                    }
+                    label { class: "studio-field", "地址"
+                        input { id: "studio-link-url", required: true, placeholder: "https://", inputmode: "url",
+                            spellcheck: "false", autocapitalize: "none", autocomplete: "off" }
+                    }
+                    small { class: "studio-muted", "支持 HTTP、HTTPS、邮箱、/ 开头的站内路径和 # 锚点。" }
+                } else {
+                    div { class: "studio-md-sizes",
+                        label { class: "studio-field", "列数"
+                            input { id: "studio-table-cols", r#type: "number", inputmode: "numeric", required: true, min: "1", max: "16", value: "3" }
+                        }
+                        label { class: "studio-field", "数据行数"
+                            input { id: "studio-table-rows", r#type: "number", inputmode: "numeric", required: true, min: "1", max: "50", value: "2" }
+                        }
+                    }
+                    label { class: "studio-field", "表头（可选，用逗号分隔）"
+                        input { id: "studio-table-head", placeholder: "表头 1，表头 2，表头 3", autocomplete: "off" }
+                    }
+                }
+                p { role: "alert", class: "studio-muted", hidden: true }
+                div { class: "studio-actions",
+                    imaginarium_ui::ActionButton { class: "studio-button", "data-markdown": "cancel", "取消" }
+                    imaginarium_ui::ActionButton { class: "studio-button", submit: true, primary: true, "插入" }
+                }
+            }
+        }
+    }
+}
+
+fn format_tools(short: bool) -> Element {
     let commands = [
         (
             "heading",
@@ -1040,6 +1082,16 @@ fn article_tools() -> Element {
             "有序列表",
             "M3 6l2-1v5m-2 4a1.5 1.5 0 1 1 2.5 1.5L3 19h3m4-12h11M10 17h11",
         ),
+        (
+            "task",
+            "任务列表",
+            "M3 5h7v7H3zM5 8l1.5 1.5L9 7M13 8h8M3 17h18",
+        ),
+        (
+            "table",
+            "插入表格",
+            "M3 4h18v16H3zM3 9h18M3 14.5h18M9 9v11M15 9v11",
+        ),
         ("code", "行内代码", "m7.5 7-5 5 5 5m9-10 5 5-5 5m-3-13-3 16"),
         (
             "code-block",
@@ -1053,10 +1105,10 @@ fn article_tools() -> Element {
         ),
     ];
     rsx! {
-        div { class: "studio-format-tools", role: "group", aria_label: "Markdown 格式",
-            for (command, label, path) in commands {
+        div { class: if short { "studio-short-tools" } else { "studio-format-tools" }, role: "group", aria_label: "Markdown 格式",
+            for (command, label, path) in commands.into_iter().filter(|(cmd, _, _)| !short || matches!(*cmd, "link" | "table")) {
                 button { r#type: "button", "data-markdown": command, aria_label: label, title: label,
-                    aria_controls: "draft-markdown",
+                    aria_controls: "draft-markdown", aria_haspopup: matches!(command, "link" | "table").then_some("dialog"),
                     svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
                         stroke_width: if command == "bold" { "2.5" } else { "1.85" },
                         stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
@@ -1064,16 +1116,18 @@ fn article_tools() -> Element {
                     }
                 }
             }
-            {choose_image(false)}
+            {choose_image(short)}
         }
-        button { id: "studio-immersive", r#type: "button", "data-markdown": "immersive",
-            aria_label: "沉浸写作", title: "沉浸写作", aria_pressed: "false", aria_controls: "studio-editor-panes",
-            svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
-                stroke_width: "1.8", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                path { d: "M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5" }
-                path { d: "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5" }
+        if !short {
+            button { id: "studio-immersive", r#type: "button", "data-markdown": "immersive",
+                aria_label: "沉浸写作", title: "沉浸写作", aria_pressed: "false", aria_controls: "studio-editor-panes",
+                svg { class: "ui-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
+                    stroke_width: "1.8", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                    path { d: "M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5" }
+                    path { d: "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5" }
+                }
+                span { "退出" }
             }
-            span { "退出" }
         }
     }
 }
@@ -1185,7 +1239,7 @@ fn DraftNavigation(context: ListContext, choices: Vec<DraftChoice>, unavailable:
 
 pub(super) fn preview(context: ListContext, draft: &Draft, reading_font: ReadingFont) -> Element {
     let kind = context.kind;
-    let rendered = markdown::render(&draft.fields.markdown, "");
+    let rendered = markdown::preview(&draft.fields.markdown, true);
     let empty = rendered.html.trim().is_empty();
     rsx! {
         DraftHeading {

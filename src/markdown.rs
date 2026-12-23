@@ -1,7 +1,13 @@
 //! Turns public Markdown into a narrowly controlled HTML fragment and an optional outline.
 use std::{collections::HashMap, fmt};
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
+mod highlight;
+use crate::markdown_links;
+use linkify::{LinkFinder, LinkKind};
+use pulldown_cmark::{
+    Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+    TextMergeStream, html,
+};
 
 use crate::markdown_limits::TOO_COMPLEX;
 pub(crate) use crate::markdown_limits::{MARKDOWN_LIMIT, check_source};
@@ -71,22 +77,9 @@ fn preview_error(message: &'static str) -> Markdown {
     }
 }
 
-pub fn render(source: &str, heading_prefix: &str) -> Markdown {
-    render_markdown(
-        source,
-        heading_prefix,
-        None,
-        true,
-        cfg!(target_arch = "wasm32"),
-        None,
-    )
-    .unwrap_or_else(preview_error)
-}
-
-#[cfg(all(target_arch = "wasm32", feature = "studio-markdown-client"))]
-pub(crate) fn render_live(source: &str, private_media: bool) -> Markdown {
-    render_markdown(source, "studio-live-", None, false, private_media, None)
-        .unwrap_or_else(preview_error)
+// Keep generated IDs clear of Studio controls in live and saved previews.
+pub(crate) fn preview(source: &str, private_media: bool) -> Markdown {
+    render_markdown(source, "md-preview-", None, private_media, None).unwrap_or_else(preview_error)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
@@ -94,7 +87,7 @@ pub(crate) fn render_public(
     source: &str,
     private_link: &dyn Fn(&str) -> bool,
 ) -> Result<Markdown, &'static str> {
-    render_markdown(source, "", Some(private_link), true, false, None)
+    render_markdown(source, "", Some(private_link), false, None)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "studio-worker"))]
@@ -108,7 +101,6 @@ pub(crate) fn render_public_media(
         source,
         heading_prefix,
         Some(private_link),
-        true,
         false,
         Some(image_url),
     )
@@ -117,20 +109,31 @@ pub(crate) fn render_public_media(
 pub(crate) fn parser(source: &str) -> Parser<'_> {
     Parser::new_ext(
         source,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_HEADING_ATTRIBUTES,
+        Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_GFM
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_HEADING_ATTRIBUTES,
     )
 }
+
+type ImageUrl<'a> = dyn FnMut(&str) -> Option<String> + 'a;
 
 fn render_markdown(
     source: &str,
     heading_prefix: &str,
     publication: Option<&dyn Fn(&str) -> bool>,
-    linkify: bool,
     private_media: bool,
-    mut image_url: Option<&mut dyn FnMut(&str) -> Option<String>>,
+    mut image_url: Option<&mut ImageUrl<'_>>,
 ) -> Result<Markdown, &'static str> {
     check_source(source)?;
-    let mut input = parser(source);
+    let input = TextMergeStream::new(parser(source));
+    let mut finder = LinkFinder::new();
+    finder.url_must_have_scheme(false);
+    let mut alignments = Vec::new();
+    let (mut header, mut column) = (false, 0);
+    let mut language = None;
+    let mut highlight_budget = 8192;
     let mut output = Vec::new();
     let mut headings = Vec::new();
     // Remember the next free suffix per base rather than rescanning all
@@ -146,7 +149,7 @@ fn render_markdown(
     let mut links = Vec::new();
     let mut images = Vec::new();
 
-    while let Some(event) = input.next() {
+    for event in input {
         if output.len() >= 128 * 1024 {
             return Err(TOO_COMPLEX);
         }
@@ -164,7 +167,7 @@ fn render_markdown(
                 let index = headings.len() + 1;
                 let base = id
                     .as_deref()
-                    .filter(|id| slug_is_safe(id))
+                    .filter(|id| markdown_links::anchor(id))
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("heading-{index}"));
                 let candidate = format!("{heading_prefix}{base}");
@@ -195,25 +198,72 @@ fn render_markdown(
             Event::End(TagEnd::Heading(level)) => {
                 output.push(Event::End(TagEnd::Heading(level.max(HeadingLevel::H2))));
             }
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
-                if info
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|lang| matches!(lang, "rust" | "rs")) =>
-            {
-                let mut code = String::new();
-                for line in input.by_ref() {
-                    match line {
-                        Event::Text(text) => code.push_str(&text),
-                        Event::End(TagEnd::CodeBlock) => break,
-                        _ => {}
-                    }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let lang = match &kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+                    CodeBlockKind::Indented => "",
+                };
+                // Only a short identifier can become a class. Never copy attributes.
+                let lang = if lang.len() <= 32
+                    && lang
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+#-_".contains(&b))
+                {
+                    lang.to_ascii_lowercase()
+                } else {
+                    String::new()
+                };
+                let lang = highlight::canonical(&lang);
+                language = Some(lang.to_owned());
+                output.push(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(
+                    lang.to_owned().into(),
+                ))));
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                language = None;
+                output.push(event);
+            }
+            Event::Text(text) => {
+                if let Some(lang) = &language {
+                    highlight::emit(&mut output, lang, text, &mut highlight_budget);
+                } else if images.is_empty() && links.is_empty() {
+                    autolink(&mut output, &finder, text, publication)?;
+                } else {
+                    output.push(Event::Text(text));
                 }
-                output.extend([
-                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced("rust".into()))),
-                    Event::Text(code.into()),
-                    Event::End(TagEnd::CodeBlock),
-                ]);
+            }
+            Event::Start(Tag::Table(columns)) => {
+                alignments = columns;
+                output.push(Event::Html(
+                    r#"<div class="md-table" role="region" aria-label="表格" tabindex="0">"#.into(),
+                ));
+                output.push(Event::Start(Tag::Table(Vec::new())));
+            }
+            Event::End(TagEnd::Table) => {
+                output.push(event);
+                output.push(Event::Html("</div>\n".into()));
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                column = 0;
+                header = matches!(event, Event::Start(Tag::TableHead));
+                output.push(event);
+            }
+            // pulldown's inline style attributes are blocked by our CSP.
+            // Emit only static tags here; cell contents follow the usual escaping.
+            Event::Start(Tag::TableCell) => {
+                let tag = match (header, alignments.get(column)) {
+                    (true, Some(Alignment::Center)) => r#"<th scope="col" class="md-center">"#,
+                    (true, Some(Alignment::Right)) => r#"<th scope="col" class="md-right">"#,
+                    (true, _) => r#"<th scope="col">"#,
+                    (false, Some(Alignment::Center)) => r#"<td class="md-center">"#,
+                    (false, Some(Alignment::Right)) => r#"<td class="md-right">"#,
+                    (false, _) => "<td>",
+                };
+                column += 1;
+                output.push(Event::Html(tag.into()));
+            }
+            Event::End(TagEnd::TableCell) => {
+                output.push(Event::Html(if header { "</th>" } else { "</td>" }.into()));
             }
             Event::Start(Tag::Link {
                 link_type,
@@ -225,12 +275,16 @@ fn render_markdown(
                 if private {
                     return Err("正文包含私有 Studio 链接，请移除后再发布。");
                 }
-                let keep = linkify && safe_link(&dest_url);
+                let keep = if link_type == LinkType::Email {
+                    markdown_links::email(&dest_url)
+                } else {
+                    markdown_links::safe(&dest_url)
+                };
                 links.push(keep);
                 if keep {
                     // A note lives alongside other Markdown documents on one page.
                     let dest_url = match dest_url.strip_prefix('#') {
-                        Some(anchor) if !heading_prefix.is_empty() && publication.is_some() => {
+                        Some(anchor) if !heading_prefix.is_empty() => {
                             format!("#{heading_prefix}{anchor}").into()
                         }
                         _ => dest_url,
@@ -317,42 +371,72 @@ fn render_markdown(
     })
 }
 
-pub fn slug_is_safe(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
 fn safe_image(url: &str, private_media: bool) -> bool {
     private_media && crate::studio_identifiers::private_media(url).is_some()
 }
 
-fn safe_link(url: &str) -> bool {
-    if url
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
-        return false;
+// Only run over ordinary merged text, never code, image alt text or link labels.
+// Keep the original text even if a candidate fails destination policy.
+fn autolink<'a>(
+    output: &mut Vec<Event<'a>>,
+    finder: &LinkFinder,
+    text: CowStr<'a>,
+    publication: Option<&dyn Fn(&str) -> bool>,
+) -> Result<(), &'static str> {
+    // linkify accepts Unicode paths, including Chinese sentence punctuation.
+    // Split at prose boundaries while retaining byte offsets into the original.
+    const BREAKS: &[char] = &[
+        '。', '，', '；', '！', '？', '、', '：', '（', '）', '【', '】', '《', '》', '“', '”',
+        '「', '」',
+    ];
+    let mut end = 0;
+    let mut offset = 0;
+    for part in text.split_inclusive(BREAKS) {
+        let base = offset;
+        offset += part.len();
+        if !part.contains(['.', '@', ':']) {
+            continue;
+        }
+        for link in finder.links(part.trim_end_matches(BREAKS)) {
+            let label = link.as_str();
+            let start = base + link.start();
+            let url = match link.kind() {
+                LinkKind::Email => format!("mailto:{label}"),
+                _ if label
+                    .get(..4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("www.")) =>
+                {
+                    format!("https://{label}")
+                }
+                _ if label.contains("://") => label.to_owned(),
+                _ => continue,
+            };
+            if !markdown_links::safe(&url) || publication.is_some_and(|private| private(&url)) {
+                continue;
+            }
+            if output.len() >= 128 * 1024 {
+                return Err(TOO_COMPLEX);
+            }
+            if end < start {
+                output.push(Event::Text(text[end..start].to_owned().into()));
+            }
+            output.extend([
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink,
+                    dest_url: url.into(),
+                    title: "".into(),
+                    id: "".into(),
+                }),
+                Event::Text(label.to_owned().into()),
+                Event::End(TagEnd::Link),
+            ]);
+            end = base + link.end();
+        }
     }
-    if let Some(anchor) = url.strip_prefix('#') {
-        return slug_is_safe(anchor);
+    if end == 0 {
+        output.push(Event::Text(text));
+    } else if end < text.len() {
+        output.push(Event::Text(text[end..].to_owned().into()));
     }
-    if let Some(path) = url.strip_prefix('/') {
-        let path = match path.split_once('#') {
-            Some((path, anchor)) if slug_is_safe(anchor) => path,
-            Some(_) => return false,
-            None => path,
-        };
-        return path.split('/').enumerate().all(|(index, part)| {
-            slug_is_safe(part) || (part.is_empty() && (index > 0 || path.is_empty()))
-        }) && !path.contains("//")
-            && !url.starts_with("//");
-    }
-    ["https://", "http://"].iter().any(|prefix| {
-        url.strip_prefix(prefix).is_some_and(|tail| {
-            let host = tail.split(['/', '#', '?']).next().unwrap_or_default();
-            !host.is_empty() && !host.contains('@')
-        })
-    })
+    Ok(())
 }

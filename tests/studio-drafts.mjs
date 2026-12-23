@@ -2,9 +2,48 @@
 // Use Wrangler's local runtime with ephemeral R2 and no external services.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+
+test("Studio Markdown Wasm escapes source and recognizes common fence aliases", async () => {
+  const { initSync, analyze_markdown } = await import("../target/studio-live/markdown.js");
+  initSync({module: await readFile("target/studio-live/markdown_bg.wasm")});
+  const preview = source => analyze_markdown(source, false, true);
+  for (const [info, language, code] of [
+    ["RS", "rust", "fn main() {}"],
+    ["js", "javascript", "const v = true;"],
+    ["ts", "typescript", "let n: number = 1;"],
+    ["py", "python", "def f(): return 1"],
+    ["sh", "bash", "echo 'hello'"],
+    ["go", "go", "func main() {}"],
+    ["java", "java", "public class Demo {}"],
+    ["c++", "cpp", "int main() {}"],
+    ["c", "c", "int main() {}"],
+    ["cs", "csharp", "public class Demo {}"],
+    ["rb", "ruby", "def f; end"],
+    ["sql", "sql", "SELECT * FROM posts"],
+    ["json", "json", '{"key":true}'],
+    ["yml", "yaml", "key: true"],
+    ["toml", "toml", "n = 1"],
+    ["html", "html", "<script>alert(1)</script>"],
+    ["xml", "xml", "<node/>"],
+    ["css", "css", "p { color: red; }"],
+  ]) {
+    const html = preview("~~~" + info + " linenos\n" + code + "\n~~~");
+    assert.ok(html.startsWith('<pre><code class="language-' + language + '">'), info);
+    assert.match(html, /<span class="md-/);
+    assert.doesNotMatch(html, /<script|linenos/);
+    assert.equal(html.replace(/<[^>]+>/g, "").trim().replaceAll("&lt;", "<").replaceAll("&gt;", ">"), code);
+  }
+  assert.equal(preview("~~~mystery\n<b>\n~~~"), '<pre><code class="language-mystery">&lt;b&gt;\n</code></pre>\n');
+  assert.doesNotMatch(preview("~~~js\n" + "const x = 0;\n".repeat(6000)), /<span/);
+  assert.doesNotMatch(preview('<svg onload="bad()">'), /<svg/);
+  assert.match(preview("> [!NOTE]\n> 提示"), /markdown-alert-note/);
+  assert.match(preview("x".repeat(1024 * 1024 + 1)), /1 MiB/);
+});
+
 
 test("Studio draft lifecycle", async (t) => {
   const username = "writer";
@@ -279,5 +318,69 @@ test("Studio draft lifecycle", async (t) => {
       await request(path + "/publication", {csrf, generation: 1, action: "withdraw"});
     }
     assert.equal((await mf.dispatchFetch(origin + current, {headers})).status, 404);
+  });
+
+  await t.test("Markdown stays safe across saved previews and public articles and notes", async () => {
+    const markdown = [
+      "## 资料 {#guide}", "",
+      '[行内](https://example.org/a(b)?x=1&y=2 "标题") [引用][ref] [目录](#guide)',
+      "[ref][] [ref] <https://example.org/angle> <hi@example.org>",
+      "https://example.org/wiki/A_(B). www.example.org hello@example.org",
+      "参见：https://example.org/abc，后续。 [空格](<https://example.org/a b>)",
+      "[站内](/articles/?q=rust) [https://nested.test](https://example.org/label)",
+      "~~删除~~ ``a`b`` `https://code.test`", "",
+      "[ref]: https://example.org/ref", "",
+      "> 引用", "> > 嵌套", "",
+      "1. 列表", "   - [x] 完成", "   - [ ] 待办", "",
+      "| 左 | 中 | 右 |", "| :-- | :-: | --: |", "| A\\|B | `C\\|D` | 42 |", "",
+      "```JS title=demo", 'const x = "<script>"; // https://code.test', "```", "",
+      "~~~py", "def f(): return 42", "~~~", "",
+      "```rs", 'fn main() { println!("你好"); }', "```", "",
+      '~~~unknown"onclick="bad', "<img onerror=bad>", "~~~", "",
+      "[bad](javascript:alert%281%29) [obfuscated](java&#x73;cript:bad)",
+      "[data](data:text/html,bad) [relative](//host.test) [user](https://user@host.test)",
+    ].join("\n");
+    for (const kind of ["articles", "shorts"]) {
+      const id = randomBytes(16).toString("hex");
+      const base = `/studio/${kind}/${id}`;
+      const fields = {csrf, markdown};
+      if (kind === "articles") Object.assign(fields, {slug: "md", title: "语法", date: "2026/12/18"});
+      await request(`/studio/${kind}/new`, {...fields, draft_id: id});
+      const preview = await request(base + "/preview");
+      for (const unsafe of ['<img src="x" onerror="alert(1)">', "[private](/studio/media/file)"]) {
+        await request(base + "/edit", {...fields, markdown: unsafe, revision: 1, publish: 0}, 422);
+      }
+      await request(base + "/edit", {...fields, revision: 1, publish: 0});
+      const publicPage = await request(kind === "articles" ? "/articles/md/" : "/shorts/");
+      for (const page of [preview, publicPage]) {
+        const start = page.indexOf(">资料</h2>");
+        assert.ok(start > 0);
+        const end = page.indexOf("user</p>", start);
+        assert.ok(end > start);
+        const body = page.slice(start, end + 8);
+        const contains = text => assert.ok(body.includes(text), "missing " + text);
+        contains('href="https://example.org/abc">https://example.org/abc</a>，后续。');
+        contains('href="https://example.org/a%20b"');
+        contains('href="https://example.org/a(b)?x=1&amp;y=2" title="标题"');
+        assert.equal(body.split('href="https://example.org/ref"').length, 4);
+        for (const url of [
+          "https://example.org/angle", "https://example.org/wiki/A_(B)", "https://www.example.org",
+          "mailto:hi@example.org", "mailto:hello@example.org", "/articles/?q=rust",
+        ]) {
+          contains(`href="${url}"`);
+        }
+        const anchor = page.slice(0,start).match(/<h2 id="([^"]+)"$/)[1];
+        contains(`href="#${anchor}"`);
+        for (const text of [
+          "<del>删除</del>", "<code>a`b</code>", "<blockquote>", "<ol>", "<ul>",
+          'type="checkbox" checked', 'class="md-table"', "<td>A|B</td>",
+          '<td class="md-center"><code>C|D</code>', '<td class="md-right">42',
+          'language-javascript', 'language-python', 'language-rust', 'md-keyword">const',
+          'md-number">42', 'md-comment">', '&lt;script&gt;', '&lt;img onerror=bad&gt;',
+          'bad obfuscated\ndata relative user',
+        ]) contains(text);
+        assert.ok(!/style=|<script|<img|href="(?:javascript:|data:|\/\/|https:\/\/(?:nested|code|user))|onclick=/i.test(body));
+      }
+    }
   });
 });

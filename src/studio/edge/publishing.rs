@@ -75,7 +75,7 @@ pub(super) async fn manage(
             .data
             .markdown(kind, id, header)
             .await?
-            .map(|source| crate::markdown::render(&source, "").html)
+            .map(|source| crate::markdown::preview(&source, true).html)
     } else {
         None
     };

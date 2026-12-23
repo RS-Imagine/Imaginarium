@@ -2,8 +2,8 @@ mod content_motion;
 pub(crate) mod liquid_glass;
 mod reader_pages;
 mod search;
-pub use liquid_glass::FILTER_PATH as GLASS_FILTER_PATH;
 pub use imaginarium_ui::optics::optics as glass_optics;
+pub use liquid_glass::FILTER_PATH as GLASS_FILTER_PATH;
 use std::fmt::Write;
 mod nook;
 pub use imaginarium_ui::nook::masks as nook_masks;
@@ -805,53 +805,54 @@ fn markdown_styles(css: &mut String) {
         ".markdown-body ul, .markdown-body ol",
         &[("padding-inline-start", "1.65em")],
     );
-    rule(
-        css,
-        ".markdown-body table",
-        &[
-            ("width", "100%"),
-            ("border-collapse", "collapse"),
-            ("table-layout", "fixed"),
-        ],
-    );
-    rule(
-        css,
-        ".markdown-body th, .markdown-body td",
-        &[
-            ("border", "1px solid var(--line)"),
-            ("padding", ".35rem .6rem"),
-        ],
-    );
-    rule(css, ".markdown-body th", &[("background", "var(--wash)")]);
-    rule(
-        css,
-        ".markdown-body pre",
-        &[
-            ("background", "var(--wash)"),
-            ("border", "1px solid var(--line)"),
-            ("border-radius", ".5rem"),
-            ("padding", ".8rem 1rem"),
-            ("white-space", "pre-wrap"),
-            ("overflow-wrap", "anywhere"),
-            ("line-height", "1.65"),
-        ],
-    );
-    rule(css, ".markdown-body code", &[("font-size", ".92em")]);
-    rule(
-        css,
-        ".markdown-body :not(pre) > code",
-        &[("background", "var(--wash)"), ("padding-inline", ".2em")],
-    );
-    rule(
-        css,
-        ".language-rust .keyword, .language-rust .storage",
-        &[("color", "var(--accent)"), ("font-weight", "700")],
-    );
-    rule(
-        css,
-        ".language-rust .string, .language-rust .comment",
-        &[("color", "var(--muted)")],
-    );
+    css.push_str(r#"
+.markdown-body p:has(a,code) { text-align: start; }
+.markdown-body :is(ul,ol) :is(ul,ol) { margin-block: .2em; padding-inline-start: 1.45em; }
+.markdown-body :is(li,blockquote) > * + * { margin-block-start: .55em; }
+.markdown-body li:has(> input[type=checkbox], > p:first-child > input[type=checkbox]:first-child) { list-style: none; }
+.markdown-body input[type=checkbox] {
+  width: 1em; height: 1em; margin: 0 .4em 0 -1.4em; vertical-align: -.08em;
+  accent-color: var(--accent-fill);
+}
+.markdown-body blockquote[class^=markdown-alert] {
+  background: var(--accent-quiet); padding: .7em 1em; color: var(--text);
+}
+.markdown-body blockquote[class^=markdown-alert]::before { color: var(--accent); font-weight: 700; }
+.markdown-alert-note::before { content: "说明"; }
+.markdown-alert-tip::before { content: "提示"; }
+.markdown-alert-important::before { content: "重要"; }
+.markdown-alert-warning::before { content: "警告"; }
+.markdown-alert-caution::before { content: "注意"; }
+.markdown-body :is(pre,.md-table) {
+  max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain;
+  border: 1px solid var(--line); border-radius: var(--tile-radius);
+}
+.markdown-body table { width: 100%; border-collapse: collapse; line-height: 1.6; }
+.markdown-body :is(th,td) {
+  min-width: 5.5em; max-width: 32em; padding: .55em .8em;
+  text-align: left; overflow-wrap: break-word; vertical-align: top;
+}
+.markdown-body :is(th,td) + :is(th,td) { border-inline-start: 1px solid var(--line); }
+.markdown-body td { border-block-start: 1px solid var(--line); }
+.markdown-body th { background: var(--accent-quiet); color: var(--ink); }
+.markdown-body .md-center { text-align: center; }
+.markdown-body .md-right { text-align: right; }
+.markdown-body code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.markdown-body :not(pre) > code {
+  padding: .12em .35em; border-radius: .35em; font-size: .91em;
+  background: var(--wash); color: var(--accent); overflow-wrap: anywhere;
+}
+.markdown-body pre {
+  margin-inline: 0; padding: clamp(.75rem, 2vw, 1.1rem); background: var(--accent-quiet);
+  white-space: pre; overflow-wrap: normal; tab-size: 4; text-align: left;
+  font-size: clamp(.875rem, .84rem + .18vw, 1rem); line-height: 1.65; color: var(--text);
+}
+.markdown-body .md-keyword { color: var(--accent); font-weight: 700; }
+.markdown-body .md-name { font-weight: 650; color: var(--ink); }
+.markdown-body .md-number { color: var(--accent-focus); }
+.markdown-body .md-comment { color: var(--muted); font-style: italic; }
+.markdown-body .md-string { color: color-mix(in srgb, var(--text) 56%, var(--caramel-deep)); }
+"#);
 }
 
 fn note_styles(css: &mut String) {
@@ -873,7 +874,7 @@ fn note_styles(css: &mut String) {
 .note-body > :last-child { margin-block-end: 0; }
 .note-body > * + * { margin-block-start: .85em; }
 .note-body :is(h2,h3,h4,h5,h6) { font-size: 1.1em; }
-.note-body table { display: block; overflow-x: auto; }
+
 .note-body p { text-align: justify; text-justify: inter-ideograph; text-align-last: start; }
 .short-preview .note-card { padding-block: 0; }
 .note-card:has(.nook-entry) .note-body { padding-inline: 4px; margin-top: var(--card-gap); }

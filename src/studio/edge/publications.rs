@@ -907,7 +907,7 @@ fn snapshot_key(kind: Kind, id: &str, snapshot: &str) -> Result<String> {
 
 pub(super) fn short_excerpt(markdown: &str) -> String {
     let mut excerpt = String::new();
-    for event in pulldown_cmark::Parser::new(markdown) {
+    for event in crate::markdown::parser(markdown) {
         if let pulldown_cmark::Event::Text(text) | pulldown_cmark::Event::Code(text) = event {
             if !excerpt.is_empty() {
                 excerpt.push(' ');

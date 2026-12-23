@@ -582,7 +582,7 @@ fn article_editor(css: &mut String) {
     );
     rule(
         css,
-        ".studio-article-editor .studio-editor, .studio-article-editor .studio-editor-panes, #studio-article-context > *",
+        ".studio-article-editor .studio-editor, .studio-editor-panes, #studio-article-context > *",
         &[("min-width", "0"), ("overflow-wrap", "anywhere")],
     );
     rule(
@@ -1554,7 +1554,7 @@ fn controls(css: &mut String) {
     rule(css, ".studio label", &[("font-weight", "600")]);
     rule(
         css,
-        ".studio :is(input:not([type=hidden]), textarea, select)",
+        ".studio :is(input:not([type=hidden],[type=checkbox]), textarea, select)",
         &[
             ("width", "100%"),
             ("min-width", "0"),
@@ -2199,8 +2199,8 @@ fn article_tools(css: &mut String) {
   gap: .35rem .65rem; min-width: 0;
 }
 .studio-format-tools {
-  display: grid; grid-template-columns: repeat(10,minmax(0,1fr));
-  width: min(100%,28rem); justify-self: end;
+  display: grid; grid-template-columns: repeat(12,minmax(0,1fr));
+  width: min(100%,33rem); justify-self: end;
 }
 .studio-format-tools button, :where(#studio-immersive) {
   border: 0; background: transparent; padding: 0; color: var(--muted); cursor: pointer;
@@ -2233,12 +2233,23 @@ fn article_tools(css: &mut String) {
   .studio-article-editor:has([data-live-view=info]) .studio-format-tools { display: none; }
   .studio-article-editor[data-immersive] .studio-live-switch:not([hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
-@container (width < 41rem) {
+@container (width < 49rem) {
   .studio-article-editor .studio-live-toolbar { grid-template-columns: minmax(0,1fr) auto; }
   .studio-format-tools { grid-column: 1/-1; grid-row: 2; justify-self: center; width: 100%; }
 }
-@container (width < 27.5rem) {
-  .studio-format-tools { grid-template-columns: repeat(5,minmax(0,1fr)); }
+@container (width < 33rem) {
+  .studio-format-tools { grid-template-columns: repeat(6,minmax(0,1fr)); }
+}
+.studio-md-dialog:not([open]) { display: none; }
+.studio-md-dialog[open] { width: min(92vw, 25rem); max-height: 90dvh; padding: 1.25rem; }
+.studio-md-dialog form { display: grid; gap: 1rem; }
+.studio-md-dialog h2 { font: 700 1.25rem var(--rounded); }
+.studio-md-dialog .studio-actions { display: flex; justify-content: end; gap: .5rem; }
+.studio-md-sizes { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.studio-short-tools { display: flex; align-items: center; gap: .3rem; }
+.studio-short-tools button[data-markdown] { min-height: 44px; min-width: 44px; }
+@container (width < 40rem) {
+  .studio-short-editor:has([data-live-view=preview]) .studio-short-tools { display: none; }
 }
 /* Keep the existing form, selection and save feedback. Hidden controls must
    also leave the tab order, even after an in-place autosave updates them. */

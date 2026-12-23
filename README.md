@@ -32,6 +32,14 @@ npx wrangler dev --local --ip 127.0.0.1 --local-protocol https
 
 打开终端给出的本机 HTTPS 地址；本地开发证书可能提示不受信任。数据写入本地 Wrangler 状态，不连接生产 R2。不要提交 `.dev.vars`、备份或构建产物。构建入口是 `build/index.js`；静态资源在 `target/reader-assets`，单独上传后者不是完整网站。
 
+## Markdown 写作
+
+文章和短记共用预览与公开渲染器。选中文字或网址后按 `Ctrl/Cmd + K` 插入链接。表格工具可设置列数、数据行数，选中的逗号分隔文字可直接用作表头。表格内容中的竖线写作 `\|`。
+
+围栏首行填写 `rust`、`js`、`py`、`sql` 等语言标记可启用高亮。未识别的语言及超过 64 KiB 的单个代码块保留纯文本。站内链接使用以 `/` 开头的公开路径或 `#` 锚点，发布时拒绝原始 HTML 和私有 Studio 链接。
+
+构建后运行 `node --test tests/studio-drafts.mjs`，使用本地 Wasm 和临时 R2 验证预览与发布。
+
 ## 代码放哪里
 
 | 目录 | 职责 |

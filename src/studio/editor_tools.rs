@@ -1,5 +1,6 @@
 //! In-place Markdown edits. DOM selection offsets are UTF-16, not Rust byte offsets.
 use super::*;
+use crate::markdown_links;
 use web_sys::{EventInit, FocusOptions, HtmlDocument};
 
 fn split_at_units(text: &str, mut units: u32) -> Option<(&str, &str)> {
@@ -38,7 +39,7 @@ impl Shell {
             && !key.alt_key()
             && !key.shift_key()
             && node(key).is_some_and(|target| target.id() == "draft-markdown")
-            && self.article_form().is_some()
+            && self.doc.get_element_by_id("studio-edit-form").is_some()
         {
             let command = match key.key().to_ascii_lowercase().as_str() {
                 "b" => "bold",
@@ -57,17 +58,81 @@ impl Shell {
         if self.composing.get() {
             return;
         }
-        let Some(form) = self.article_form() else {
+        let Some(form) = self.doc.get_element_by_id("studio-edit-form") else {
             return;
         };
-        let result = if command == "immersive" {
-            self.toggle_immersive(&form)
-        } else {
-            self.format_selection(command)
+        let result = match command {
+            "immersive" => self.toggle_immersive(&form),
+            "cancel" => self.close_insert(),
+            _ => self.format_selection(command),
         };
         if result.is_err() {
             self.error("未能完成编辑，请重新选择正文后再试。");
         }
+    }
+
+    fn close_insert(&self) -> Result<()> {
+        self.doc
+            .query_selector(".studio-md-dialog[open]")?
+            .ok_or("dialog")?
+            .dyn_into::<HtmlDialogElement>()?
+            .close();
+        Ok(())
+    }
+
+    fn insert_field(&self, name: &str) -> Result<HtmlInputElement> {
+        Ok(self
+            .doc
+            .get_element_by_id(&format!("studio-{name}"))
+            .ok_or("field")?
+            .dyn_into()?)
+    }
+
+    fn show_insert(&self, command: &str, text: &str) -> Result<()> {
+        let dialog = self
+            .doc
+            .get_element_by_id(&format!("studio-{command}-dialog"))
+            .ok_or("dialog")?
+            .dyn_into::<HtmlDialogElement>()?;
+        let alert = dialog.query_selector("[role=alert]")?.ok_or("alert")?;
+        alert.set_attribute("hidden", "")?;
+        let target = if command == "link" {
+            let url = self.insert_field("link-url")?;
+            let label = self.insert_field("link-label")?;
+            if let Some(address) = destination(text.trim()) {
+                url.set_value(&address);
+                label.set_value("");
+                label
+            } else {
+                label.set_value(&text.replace('\n', " "));
+                url.set_value("");
+                if text.is_empty() { label } else { url }
+            }
+        } else {
+            let head = self.insert_field("table-head")?;
+            let headers = text.trim().replace(['\t', '\n'], ",");
+            head.set_value(&headers);
+            let cols = if headers.is_empty() {
+                3
+            } else {
+                headers.split([',', '，']).count().min(16)
+            };
+            self.insert_field("table-cols")?
+                .set_value(&cols.to_string());
+            self.insert_field("table-rows")?.set_value("2");
+            self.insert_field("table-cols")?
+        };
+        dialog.show_modal()?;
+        focus(&target)
+    }
+
+    fn insert_error(&self, message: &str) -> Result<()> {
+        let alert = self
+            .doc
+            .query_selector(".studio-md-dialog[open] [role=alert]")?
+            .ok_or("alert")?;
+        alert.set_text_content(Some(message));
+        alert.remove_attribute("hidden")
     }
 
     fn toggle_immersive(&self, form: &Element) -> Result<()> {
@@ -130,6 +195,7 @@ impl Shell {
             (format!("{left}{text}{right}"), units(left), units(text))
         };
         let (edit, offset, length) = match command {
+            "link" | "table" => return self.show_insert(command, text),
             "bold" | "italic" => {
                 let (mark, label) = if command == "bold" {
                     ("**", "粗体")
@@ -183,22 +249,58 @@ impl Shell {
                     wrap(&fence, text, &fence)
                 }
             }
-            "link" => {
-                if (text.starts_with("https://") || text.starts_with("http://"))
-                    && !text.contains(['\n', '<', '>'])
-                {
-                    wrap("[", "链接文字", &format!("](<{text}>)"))
-                } else if text.is_empty() {
-                    wrap("[", "链接文字", "](https://)")
+            "insert-link" => {
+                let address = self.insert_field("link-url")?.value();
+                let Some(url) = destination(address.trim()) else {
+                    return self.insert_error("请检查链接地址或协议，不能使用私有路径。");
+                };
+                let label = self.insert_field("link-label")?.value();
+                let label = if label.trim().is_empty() {
+                    &url
                 } else {
-                    let label = text
-                        .replace('\\', "\\\\")
-                        .replace('[', "\\[")
-                        .replace(']', "\\]");
-                    wrap(&format!("[{label}]("), "https://", ")")
-                }
+                    label.trim()
+                };
+                let escaped = literal(label);
+                // Angle delimiters protect unbalanced parentheses, and escaped
+                // ampersands preserve query parameters that resemble entities.
+                let edit = format!("[{escaped}](<{}>)", url.replace('&', r"\&"));
+                self.close_insert()?;
+                let len = units(&edit);
+                (edit, len, 0)
             }
-            "heading" | "quote" | "list" | "ordered" => {
+            "insert-table" => {
+                let count = |field: &str, max: usize| -> Result<usize> {
+                    self.insert_field(field)?
+                        .value()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|v| (1..=max).contains(v))
+                        .ok_or("size".into())
+                };
+                let cols = count("table-cols", 16)?;
+                let rows = count("table-rows", 50)?;
+                let headers = self.insert_field("table-head")?.value();
+                let names: Vec<_> = headers.split([',', '，']).map(str::trim).collect();
+                if names.len() > cols {
+                    return self.insert_error("表头数量超过列数，请调整列数或表头。");
+                }
+                let mut edit = block_gap(before.chars().rev()).to_owned();
+                edit.push('|');
+                for i in 0..cols {
+                    let name = names
+                        .get(i)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| format!("表头 {}", i + 1), |s| literal(s));
+                    edit.push_str(&format!(" {name} |"));
+                }
+                edit.push_str(&format!("\n|{}", " --- |".repeat(cols)));
+                let offset = units(&edit) + 3;
+                edit.push_str(&format!("\n|{}", "   |".repeat(cols)).repeat(rows));
+                edit.push_str(block_gap(after.chars()));
+                self.close_insert()?;
+                (edit, offset, 0)
+            }
+            "heading" | "quote" | "list" | "ordered" | "task" => {
                 // Insert markers at line starts, even for partial-line selections.
                 let first = before.rsplit('\n').next().unwrap_or_default();
                 start -= units(first);
@@ -206,6 +308,7 @@ impl Shell {
                     "heading" => "## ",
                     "quote" => "> ",
                     "list" => "- ",
+                    "task" => "- [ ] ",
                     _ => "1. ",
                 };
                 let mut edit = format!("{marker}{first}");
@@ -255,4 +358,35 @@ impl Shell {
             &direction,
         )
     }
+}
+
+fn block_gap(mut adjacent: impl Iterator<Item = char>) -> &'static str {
+    match (adjacent.next(), adjacent.next()) {
+        (None, _) | (Some('\n'), Some('\n')) => "",
+        (Some('\n'), _) => "\n",
+        _ => "\n\n",
+    }
+}
+
+fn literal(text: &str) -> String {
+    let mut escaped = String::new();
+    for c in text.chars() {
+        if r"\[]!*_~`|<>&".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+fn destination(text: &str) -> Option<String> {
+    let url = if markdown_links::email(text) {
+        format!("mailto:{text}")
+    } else if text.starts_with("www.") {
+        format!("https://{text}")
+    } else {
+        text.to_owned()
+    };
+    let url = url.replace(' ', "%20").replace('|', "%7C");
+    markdown_links::safe(&url).then_some(url)
 }

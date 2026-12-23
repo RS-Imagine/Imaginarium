@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 default = ["studio-worker"]
 studio-worker = [
     "dep:imaginarium-ui",
-    "dep:worker", "dep:pulldown-cmark", "dep:png", "dep:image", "dep:zip", "dep:chrono", "dep:serde_json",
+    "dep:worker", "dep:linkify", "dep:pulldown-cmark", "dep:png", "dep:image", "dep:zip", "dep:chrono", "dep:serde_json",
     "dep:dioxus", "dep:dioxus-ssr", "dep:http", "dep:blake3", "dep:serde",
     "dep:serde_urlencoded", "dep:subtle", "dep:zeroize", "dep:futures-util",
     "dep:getrandom", "dep:sha2",
@@ -26,7 +26,7 @@ studio-live-client = [
     "web-sys/IntersectionObserver", "web-sys/IntersectionObserverInit", "web-sys/IntersectionObserverEntry",
 ]
 
-studio-markdown-client = ["dep:pulldown-cmark", "dep:wasm-bindgen"]
+studio-markdown-client = ["dep:linkify", "dep:pulldown-cmark", "dep:wasm-bindgen"]
 
 [workspace.dependencies]
 imaginarium-ui = { path = "ui", default-features = false }
@@ -57,6 +57,7 @@ chrono.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+linkify = { version = "0.12", optional = true }
 pulldown-cmark = { version = "0.13", optional = true, default-features = false, features = ["html"] }
 
 # Keep server rendering and storage dependencies out of the Studio preview build.

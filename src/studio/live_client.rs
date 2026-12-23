@@ -499,6 +499,16 @@ impl Shell {
         ) else {
             return;
         };
+        // Keep the current draft mounted when testing a preview link.
+        if link.closest("#studio-live-output").ok().flatten().is_some()
+            && !link
+                .get_attribute("href")
+                .is_some_and(|url| url.starts_with('#'))
+        {
+            let _ = link.set_attribute("target", "_blank");
+            let _ = link.set_attribute("rel", "noopener noreferrer");
+            return;
+        }
         let editor = link.get_attribute("data-article-editor");
         let Some(href) = editor.clone().or_else(|| link.get_attribute("href")) else {
             return;
@@ -590,6 +600,11 @@ impl Shell {
             return;
         };
         if event.default_prevented() || form.closest(".studio-shell").ok().flatten().is_none() {
+            return;
+        }
+        if let Some(command) = form.get_attribute("data-insert") {
+            event.prevent_default();
+            self.markdown_action(&format!("insert-{command}"));
             return;
         }
         if form.class_name() == "studio-media-delete" {
